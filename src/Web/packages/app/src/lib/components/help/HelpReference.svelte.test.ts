@@ -1,7 +1,7 @@
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { HelpReferenceFacts } from "#lib/api/generated/nocturne-api-client.js";
+import type { HelpReferenceFacts } from "@nocturne/api-client";
 import HelpReference from "./HelpReference.svelte";
 import { glucoseUnits } from "#lib/stores/appearance-store.svelte.js";
 

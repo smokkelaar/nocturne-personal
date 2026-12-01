@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using OpenApi.Remote.Attributes;
@@ -92,7 +93,7 @@ public class ConnectorAdminController : ControllerBase
 
         _logger.LogInformation(
             "Platform admin cursor reset requested for tenant {TenantId} (from {From})",
-            tenantId, request.From?.ToString("o") ?? "beginning");
+            tenantId, request.From?.ToString("o", CultureInfo.InvariantCulture) ?? "beginning");
 
         var job = await _resetJobService.StartResetAsync(
             tenantId, request.From, request.DataTypes, ct);
@@ -154,7 +155,8 @@ public class ConnectorAdminController : ControllerBase
 public class AdminResetCursorsRequest
 {
     /// <summary>
-    /// Optional lower bound for the re-pull. When null, all available history is re-ingested.
+    /// Optional lower bound for the re-pull. When null, it re-pulls from the beginning
+    /// (<see cref="SyncRequest.From"/>).
     /// </summary>
     public DateTime? From { get; init; }
 

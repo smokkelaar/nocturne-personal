@@ -11,6 +11,7 @@ using Moq;
 using Nocturne.API.Attributes;
 using Nocturne.API.Authorization;
 using Nocturne.API.Controllers.V4.Analytics;
+using Nocturne.API.Models.Requests.V4;
 using Nocturne.API.Services.Analytics;
 using Nocturne.API.Services.Glucose;
 using Nocturne.API.Tests.TestDoubles;
@@ -265,7 +266,7 @@ public partial class AnalyticsReadScopeGuardTests
                 It.IsAny<long>(), It.IsAny<long>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(OneRecordPerCategory());
 
-        var controller = new ChartDataController(service.Object, NullLogger<ChartDataController>.Instance)
+        var controller = new ChartDataController(service.Object)
         {
             ControllerContext = ContextWith(Granted(Scope.GlucoseRead)),
         };

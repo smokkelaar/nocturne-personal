@@ -142,6 +142,8 @@ public class CompatibilityAnalysisDetailTests : IDisposable
         new(
             Mock.Of<IDiscrepancyPersistenceService>(),
             CreateRepository(),
+            Mock.Of<IHttpClientFactory>(),
+            new CredentialPathRedactor(),
             Options.Create(new CompatibilityProxyConfiguration()),
             Mock.Of<ILogger<CompatibilityController>>());
 

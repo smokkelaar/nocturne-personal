@@ -1,6 +1,6 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Nocturne.Connectors.CareLink.Configurations;
 using Nocturne.Connectors.CareLink.Mappers;
@@ -13,6 +13,8 @@ using Nocturne.Connectors.Core.Utilities;
 using Nocturne.Core.Constants;
 using Nocturne.Core.Contracts.Connectors;
 using Nocturne.Core.Contracts.Timezones;
+using Nocturne.Core.Contracts.V4;
+using Nocturne.Core.Models;
 
 namespace Nocturne.Connectors.CareLink.Services;
 
@@ -29,15 +31,14 @@ public class CareLinkConnectorService
     private readonly CareLinkSensorGlucoseMapper _sgMapper;
 
     private string? _cachedBleVersion;
-    private string? _lastAlarmKey;
     private string? _initialRefreshToken;
-    private string? _accessToken;
+    private TokenSession? _session;
 
     public CareLinkConnectorService(
         HttpClient httpClient,
         IConnectorServerResolver<CareLinkConnectorConfiguration> serverResolver,
         CareLinkAuthTokenProvider tokenProvider,
-        IConnectorConfigurationService configService,
+        [FromKeyedServices(ConnectorServiceKeys.Configuration)] IConnectorConfigurationService configService,
         ILogger<CareLinkConnectorService> logger,
         IRetryDelayStrategy retryDelayStrategy,
         IConnectorPublisher? publisher = null,
@@ -53,7 +54,7 @@ public class CareLinkConnectorService
 
     public override string ServiceName => ServiceNames.CareLinkConnector;
 
-    private async Task<bool> AuthenticateWithConfigAsync(
+    protected override async Task PrepareSignInAsync(
         CareLinkConnectorConfiguration config, CancellationToken cancellationToken)
     {
         // Seed the token provider with persisted secrets so refresh is available immediately
@@ -69,34 +70,20 @@ public class CareLinkConnectorService
             savedTokenUrl,
             savedAudience);
         _initialRefreshToken = TokenProvider.CurrentRefreshToken;
-
-        var token = await ValidTokenAsync(config, cancellationToken);
-        if (token is null)
-            return false;
-
-        // Store the token for per-request use; never mutate DefaultRequestHeaders
-        _accessToken = token;
-        TrackSuccessfulRequest();
-        return true;
     }
 
     /// <inheritdoc />
-    protected override async Task<SyncResult> PerformSyncInternalAsync(
+    protected override async Task<SyncResult> SyncWithTokenAsync(
         SyncRequest request,
         CareLinkConnectorConfiguration config,
+        TokenSession session,
         CancellationToken cancellationToken)
     {
         var result = new SyncResult { Success = true };
 
-        // Authenticate with per-tenant config
-        if (!await AuthenticateWithConfigAsync(config, cancellationToken))
-            return AuthenticationFailedResult();
-
-        if (string.IsNullOrEmpty(_accessToken))
-        {
-            _logger.LogError("[{ConnectorSource}] No access token available — authentication must succeed before sync", ConnectorSource);
-            return AuthenticationFailedResult();
-        }
+        // Held for per-request use; never mutate DefaultRequestHeaders
+        _session = session;
+        TrackSuccessfulRequest();
 
         // Authentication is where Auth0 rotates the refresh token, and a sync that then finds no
         // readable data still has to keep the new one: the old one is spent.
@@ -118,12 +105,13 @@ public class CareLinkConnectorService
 
         var activeTypes = ResolveActiveTypes(request, config);
         var isStale = IsDataStale(data);
-        var now = Clock.GetUtcNow().UtcDateTime;
 
-        await PublishSensorGlucoseStepAsync(data, config, activeTypes, isStale, now, result, cancellationToken);
-        await PublishDeviceStatusStepAsync(data, config, activeTypes, now, result, cancellationToken);
-        await PublishAlarmStepAsync(data, config, activeTypes, now, result, cancellationToken);
-        await PublishTreatmentsStepAsync(data, config, activeTypes, now, result, cancellationToken);
+        await PublishSensorGlucoseStepAsync(data, config, activeTypes, isStale, result, cancellationToken);
+        await PublishDeviceStatusStepAsync(data, config, activeTypes, result, cancellationToken);
+        await PublishAlarmStepAsync(data, config, activeTypes, result, cancellationToken);
+        await PublishLevelRiseStepAsync(CareLinkLevelRise.Reservoir, data, config, activeTypes, result, cancellationToken);
+        await PublishLevelRiseStepAsync(CareLinkLevelRise.PumpBattery, data, config, activeTypes, result, cancellationToken);
+        await PublishTreatmentsStepAsync(data, config, activeTypes, result, cancellationToken);
 
         return result;
     }
@@ -233,7 +221,6 @@ public class CareLinkConnectorService
         CareLinkConnectorConfiguration config,
         HashSet<SyncDataType> activeTypes,
         bool isStale,
-        DateTime now,
         SyncResult result,
         CancellationToken cancellationToken)
     {
@@ -253,7 +240,7 @@ public class CareLinkConnectorService
         try
         {
             await PublishRecordTypeAsync(result, activeTypes,
-                _sgMapper.Map(data, now), config, cancellationToken);
+                _sgMapper.Map(data), config, cancellationToken);
         }
         catch (HttpRequestException ex)
         {
@@ -276,7 +263,6 @@ public class CareLinkConnectorService
         CareLinkData data,
         CareLinkConnectorConfiguration config,
         HashSet<SyncDataType> activeTypes,
-        DateTime now,
         SyncResult result,
         CancellationToken cancellationToken)
     {
@@ -287,7 +273,7 @@ public class CareLinkConnectorService
         try
         {
             List<Nocturne.Core.Models.DeviceStatus> deviceStatuses =
-                CareLinkDeviceStatusMapper.Map(data, now) is { } deviceStatus ? [deviceStatus] : [];
+                CareLinkDeviceStatusMapper.Map(data) is { } deviceStatus ? [deviceStatus] : [];
 
             await PublishRecordTypeAsync(result, activeTypes,
                 deviceStatuses, config, cancellationToken);
@@ -307,16 +293,15 @@ public class CareLinkConnectorService
     }
 
     /// <summary>
-    ///     Publishes the latest alarm as a SystemEvent, deduped by datetime+code. An alarm that did
-    ///     not reach the tenant leaves the dedup key behind so the next cycle retries it;
-    ///     a transport exception is only logged, matching the pre-existing policy for this step.
+    ///     Publishes the latest alarm as a SystemEvent on every sync; the store upserts it by its legacy
+    ///     id (the alarm code and time), so a repeat offer updates the one row. A transport exception is
+    ///     only logged, matching the pre-existing policy for this step.
     ///     System events gate and count under <see cref="SyncDataType.DeviceEvents"/>.
     /// </summary>
     private async Task PublishAlarmStepAsync(
         CareLinkData data,
         CareLinkConnectorConfiguration config,
         HashSet<SyncDataType> activeTypes,
-        DateTime now,
         SyncResult result,
         CancellationToken cancellationToken)
     {
@@ -325,18 +310,13 @@ public class CareLinkConnectorService
 
         try
         {
-            var alarmKey = $"{data.LastAlarm.Datetime}_{data.LastAlarm.Code}";
-            if (alarmKey != _lastAlarmKey)
-            {
-                var pumpOffsetMs = Utilities.CareLinkTimestampParser.CalculatePumpOffsetMs(
-                    data.MedicalDeviceTime ?? "", data.CurrentServerTime);
-                var systemEvent = CareLinkSystemEventMapper.Map(data.LastAlarm, pumpOffsetMs, data.CurrentServerTime, now);
-                if (systemEvent != null
-                    && await PublishRecordTypeAsync(result, activeTypes,
-                        [systemEvent], config, cancellationToken,
-                        context: "from the last alarm"))
-                    _lastAlarmKey = alarmKey;
-            }
+            var pumpOffsetMs = Utilities.CareLinkTimestampParser.CalculatePumpOffsetMs(
+                data.MedicalDeviceTime ?? "", data.CurrentServerTime);
+            var systemEvent = CareLinkSystemEventMapper.Map(data.LastAlarm, pumpOffsetMs, data.CurrentServerTime);
+            if (systemEvent != null)
+                await PublishRecordTypeAsync(result, activeTypes,
+                    [systemEvent], config, cancellationToken,
+                    context: "from the last alarm");
         }
         catch (HttpRequestException ex)
         {
@@ -349,6 +329,81 @@ public class CareLinkConnectorService
     }
 
     /// <summary>
+    ///     Publishes the change <paramref name="rise"/> reads (<see cref="CareLinkLevelRise"/>) when the
+    ///     level rose since the last pump upload the connector remembers, then remembers this one.
+    ///     Without a state store there is no earlier reading and nothing is published.
+    /// </summary>
+    /// <remarks>
+    ///     The remembered reading moves on only once the change it shows has reached the tenant, and
+    ///     not at all when it could not be read: writing then would put the new level over the one
+    ///     the rise is measured from. The change is written as live whatever the source has stored,
+    ///     because it is always a current one and a backfill write starts no tracker.
+    /// </remarks>
+    private async Task PublishLevelRiseStepAsync(
+        CareLinkLevelRise rise,
+        CareLinkData data,
+        CareLinkConnectorConfiguration config,
+        HashSet<SyncDataType> activeTypes,
+        SyncResult result,
+        CancellationToken cancellationToken)
+    {
+        if (!activeTypes.Contains(SyncDataType.DeviceEvents))
+            return;
+
+        if (rise.Read(data) is not { } current)
+            return;
+
+        var (wasRead, previous) = await ReadStateBestEffortAsync<(bool, CareLinkLevelReading?)>(
+            $"read the last {rise.Consumable} level; recording no {rise.Consumable} change",
+            (false, null),
+            async () => (true, await VendorStateAsync<CareLinkLevelReading>(rise.StateKey, cancellationToken)),
+            cancellationToken);
+
+        if (!wasRead || !rise.IsNewer(previous, current))
+            return;
+
+        if (rise.Map(previous, current, data.MedicalDeviceFamily) is { } change)
+        {
+            _logger.LogInformation(
+                "[{ConnectorSource}] The {Consumable} level rose from {Before} to {After} {Unit}; recording a {EventType}",
+                ConnectorSource, rise.Consumable, previous!.Level, current.Level, rise.Unit, change.EventType);
+
+            try
+            {
+                var published = await PublishRecordTypeAsync(result, activeTypes,
+                    new List<Nocturne.Core.Models.V4.DeviceEvent> { change }, config, cancellationToken,
+                    context: $"from a rise in the {rise.Consumable} level",
+                    origin: WriteOrigin.Live);
+                if (!published)
+                    return;
+            }
+            catch (HttpRequestException ex)
+            {
+                FailLevelRise(rise, ex, result);
+                return;
+            }
+            catch (InvalidOperationException ex)
+            {
+                FailLevelRise(rise, ex, result);
+                return;
+            }
+        }
+
+        if (rise.ShouldRemember(previous, current))
+            await WriteStateBestEffortAsync(
+                $"record the {rise.Consumable} level",
+                () => SetVendorStateAsync(rise.StateKey, current, cancellationToken),
+                cancellationToken);
+    }
+
+    private void FailLevelRise(CareLinkLevelRise rise, Exception ex, SyncResult result)
+    {
+        _logger.LogError(ex, "[{ConnectorSource}] Error publishing the {Consumable} change", ConnectorSource, rise.Consumable);
+        result.Success = false;
+        result.Errors.Add($"{char.ToUpperInvariant(rise.Consumable[0])}{rise.Consumable[1..]} change error: {ex.Message}");
+    }
+
+    /// <summary>
     ///     Publishes treatments (boluses, carbs, temp basals) plus notification events from the
     ///     periodic payload. These are historical markers with their own timestamps, so staleness
     ///     does not apply.
@@ -357,7 +412,6 @@ public class CareLinkConnectorService
         CareLinkData data,
         CareLinkConnectorConfiguration config,
         HashSet<SyncDataType> activeTypes,
-        DateTime now,
         SyncResult result,
         CancellationToken cancellationToken)
     {
@@ -367,16 +421,16 @@ public class CareLinkConnectorService
                 data.MedicalDeviceTime ?? "", data.CurrentServerTime);
 
             await PublishRecordTypeAsync(result, activeTypes,
-                CareLinkTreatmentMapper.MapBoluses(data, pumpOffsetMs, now), config, cancellationToken);
+                CareLinkTreatmentMapper.MapBoluses(data, pumpOffsetMs), config, cancellationToken);
 
             await PublishRecordTypeAsync(result, activeTypes,
-                CareLinkTreatmentMapper.MapCarbIntakes(data, pumpOffsetMs, now), config, cancellationToken);
+                CareLinkTreatmentMapper.MapCarbIntakes(data, pumpOffsetMs), config, cancellationToken);
 
             await PublishRecordTypeAsync(result, activeTypes,
-                CareLinkTreatmentMapper.MapTempBasals(data, pumpOffsetMs, now), config, cancellationToken);
+                CareLinkTreatmentMapper.MapTempBasals(data, pumpOffsetMs), config, cancellationToken);
 
             await PublishRecordTypeAsync(result, activeTypes,
-                CareLinkSystemEventMapper.MapNotifications(data.NotificationHistory, pumpOffsetMs, now),
+                CareLinkSystemEventMapper.MapNotifications(data.NotificationHistory, pumpOffsetMs),
                 config, cancellationToken,
                 context: "from notification history");
         }
@@ -420,7 +474,7 @@ public class CareLinkConnectorService
             if (seeded)
                 _logger.LogInformation("[{ConnectorSource}] Seeded timezone timeline origin: {Zone}", ConnectorSource, iana);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || ConnectorFaults.IsTimeout(ex, ct))
+        catch (Exception ex) when (CallerCancellation.IsNot(ex, ct))
         {
             // Never fail a sync over timeline setup.
             _logger.LogWarning(ex, "[{ConnectorSource}] Failed to configure timezone timeline", ConnectorSource);
@@ -751,18 +805,18 @@ public class CareLinkConnectorService
             _logger.LogInformation("[{ConnectorSource}] Persisted updated refresh token", ConnectorSource);
             _initialRefreshToken = currentRefreshToken;
         }
-        catch (InvalidOperationException ex)
+        catch (Exception ex) when (ConnectorFaults.IsStoreFailure(ex, ct))
         {
             _logger.LogWarning(ex, "[{ConnectorSource}] Failed to persist refresh token", ConnectorSource);
         }
     }
 
     /// <summary>
-    ///     Returns a per-request Authorization header dictionary using the token obtained during
-    ///     <see cref="AuthenticateAsync"/>. Avoids mutating <c>DefaultRequestHeaders</c> which is not thread-safe.
+    ///     Returns a per-request Authorization header dictionary using the run's token. Avoids
+    ///     mutating <c>DefaultRequestHeaders</c> which is not thread-safe.
     /// </summary>
     private Dictionary<string, string> AuthHeaders() =>
-        new() { ["Authorization"] = $"Bearer {_accessToken}" };
+        new() { ["Authorization"] = $"Bearer {_session!.Token}" };
 
     private async Task<HttpResponseMessage> AuthenticatedGetAsync(string url, CancellationToken ct)
     {

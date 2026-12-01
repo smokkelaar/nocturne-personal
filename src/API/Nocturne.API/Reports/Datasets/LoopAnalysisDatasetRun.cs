@@ -118,10 +118,8 @@ internal static class LoopAnalysisDatasetRun
         return !response.NarrowerThanHistoryWindow || response.PrimaryRange is not { } range
             ? "This token reads only the last 24 hours, so the analysis covers that window and has no comparison."
             : "This token reads only the last 24 hours, so the analysis covers only the part of the range in that window, "
-                + $"{ReportFacts.Window(Utc(range.From), Utc(range.To), clock)}, and has no comparison.";
+                + $"{ReportFacts.Window(ReportTime.Utc(range.From), ReportTime.Utc(range.To), clock)}, and has no comparison.";
     }
-
-    private static DateTimeOffset Utc(DateTime at) => new(DateTime.SpecifyKind(at, DateTimeKind.Utc));
 
     /// <summary>The scope that withholds a series from a caller; the first one when several do.</summary>
     public static string ScopeOf(LoopAnalysisSeries series) => series switch
@@ -143,7 +141,7 @@ internal static class LoopAnalysisDatasetRun
     public static double? Glucose(double? mgdl, bool useMmol) => mgdl is { } v ? ReportGlucose.Scale(v, useMmol) : null;
 
     /// <summary>A figure rounded for the rows.</summary>
-    public static double? Round(double? value, int digits = 2) => value is { } v ? Math.Round(v, digits) : null;
+    public static double? Round(double? value, int digits = 2) => value is { } v ? ScaledRounding.Round(v, digits) : null;
 
     /// <summary>A local time of day, HH:mm, for minutes after midnight.</summary>
     public static string Clock(int minuteOfDay) =>

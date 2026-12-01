@@ -1,13 +1,18 @@
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
+using Nocturne.API.Services.Auth;
 using Nocturne.API.Services.Demo;
 using Nocturne.API.Tests.Infrastructure;
 using Nocturne.Core.Contracts.Auth;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Models.Authorization;
+using Nocturne.Core.Models.Demo;
+using Nocturne.Core.Models.Identity;
 using Nocturne.Infrastructure.Data;
 using Nocturne.Infrastructure.Data.Entities;
 using Nocturne.Infrastructure.Data.Entities.V4;
@@ -16,6 +21,7 @@ using Nocturne.Tests.Shared.Infrastructure;
 using Xunit;
 using Nocturne.API.Services.Caching;
 using Nocturne.Infrastructure.Data.Repositories;
+using Nocturne.API.Tests.Services.Identity;
 
 namespace Nocturne.API.Tests.Services.Demo;
 
@@ -27,6 +33,7 @@ public class DemoTenantServiceResetTests : IDisposable
 {
     private const string DemoSlug = "demo";
     private const string ShareToken = "sharetoken123";
+    private static readonly DateTime NextVisitorReset = new(2031, 5, 6, 8, 0, 0, DateTimeKind.Utc);
 
     private readonly SqliteTestDatabase _db;
     private readonly Mock<ITenantService> _tenantService = new();
@@ -48,14 +55,54 @@ public class DemoTenantServiceResetTests : IDisposable
             .Setup(t => t.SeedAfterResetAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .Returns((Guid tenantId, CancellationToken _) => SeedRolesAndPublicMemberAsync(tenantId));
 
+        // Every reset provisions the clinic, which makes each person's tenant through this.
+        _tenantService
+            .Setup(t => t.CreateWithoutOwnerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns((string slug, string name, CancellationToken _) => CreateTenantAsync(slug, name));
+
+        var views = new Mock<Nocturne.Core.Contracts.Identity.IPeopleViewRepository>();
+        views.Setup(v => v.GetOfSubjectAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<Nocturne.Core.Models.Identity.PeopleView>());
+        var rules = new Mock<Nocturne.Core.Contracts.Identity.IFlagRuleRepository>();
+        rules.Setup(r => r.GetOfSubjectAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<Nocturne.Core.Models.Identity.FlagRule>());
+
+        var contexts = dbFactory.Object.AsNocturneFactory();
+        var members = new TenantMembershipRepository(contexts, AccountLinkRoutes.Off);
+        var subjects = new SubjectRepository(contexts, AccountLinkRoutes.Off);
+        var deletion = new SubjectDeletion(
+            contexts, subjects, AccountLinkRoutes.Off,
+            new GrantRevocationService(new GuestSessionCacheService(new MemoryCache(new MemoryCacheOptions()))),
+            Mock.Of<IAuthAuditService>(), _time, InertTeamStaff.Announcer(), InertTeamStaff.Sites(), NullLogger<SubjectDeletion>.Instance);
         _service = new DemoTenantService(
-            dbFactory.Object.AsNocturneFactory(), new TenantRepository(dbFactory.Object.AsNocturneFactory()), new TenantMembershipRepository(dbFactory.Object.AsNocturneFactory()), new SubjectRepository(dbFactory.Object.AsNocturneFactory()),
+            contexts, new TenantRepository(contexts), members, subjects, deletion,
             new EfFirstPartyTokenRepository(dbFactory.Object.AsNocturneFactory()),
             _tenantService.Object,
             TestPublicAccessCache.Create(),
             Mock.Of<ITenantCache>(),
             _time,
-            _logger.Object);
+            _logger.Object, AccountLinkRoutes.Off,
+            new Nocturne.API.Services.Auth.GrantRevocationService(new Nocturne.API.Services.Auth.GuestSessionCacheService(new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions()))),
+            new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions()),
+            views.Object,
+            rules.Object);
+    }
+
+    [Fact]
+    public async Task IsClinicPersonaAsync_IsTrueOnlyForThePersonaTheClinicProvisionRecorded()
+    {
+        var tenantId = SeedDemoTenant();
+        await _service.ResetAsync();
+
+        var host = (await _service.FindDemoTenantAsync())!;
+        var persona = await _service.FindClinicPersonaAsync(host);
+        var member = await _service.FindDemoMemberSubjectIdAsync(tenantId);
+
+        persona.Should().NotBeNull();
+        (await _service.IsClinicPersonaAsync(persona!.Value)).Should().BeTrue();
+        (await _service.IsClinicPersonaAsync(Guid.CreateVersion7())).Should().BeFalse();
+        if (member is { } memberId)
+            (await _service.IsClinicPersonaAsync(memberId)).Should().BeFalse();
     }
 
     [Fact]
@@ -114,6 +161,7 @@ public class DemoTenantServiceResetTests : IDisposable
         await using var db = _db.CreateContext();
         var config = await db.Set<TenantDemoConfigEntity>().SingleAsync(c => c.TenantId == tenantId);
         config.ResetIntervalMinutes.Should().Be(1440);
+        config.NextVisitorResetAt.Should().Be(NextVisitorReset);
         config.BackfillDays.Should().Be(90);
         config.LastResetAt.Should().NotBeNull();
     }
@@ -155,7 +203,9 @@ public class DemoTenantServiceResetTests : IDisposable
             .Where(m => m.TenantId == tenantId)
             .ToListAsync();
 
-        members.Should().HaveCount(2, "only the Public subject and the demo member remain");
+        members.Select(m => m.Subject!.Name).Should().BeEquivalentTo(
+            [PublicSubjectFilter.PublicSubjectName, DemoTenantService.DemoMemberName, DemoClinic.PersonaName],
+            "only the Public subject, the demo member and the rebuilt clinic persona remain");
 
         var publicMember = members.Single(m => m.Subject!.IsSystemSubject);
         publicMember.LimitTo24Hours.Should().BeFalse();
@@ -165,7 +215,7 @@ public class DemoTenantServiceResetTests : IDisposable
         publicMember.MemberRoles.Should().BeEmpty(
             "the Public subject must not hold the demo member's write and administration atoms");
 
-        var demoMember = members.Single(m => !m.Subject!.IsSystemSubject);
+        var demoMember = members.Single(m => m.Username == DemoTenantService.DemoMemberUsername);
         demoMember.Username.Should().Be(DemoTenantService.DemoMemberUsername);
         demoMember.MemberRoles.Should().HaveCount(1);
     }
@@ -247,6 +297,40 @@ public class DemoTenantServiceResetTests : IDisposable
         row.ActorSubjectId.Should().BeNull();
         row.ActorCredential.Should().Be("system");
         row.TargetSubjectId.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ConfigureAccessAsync_WhenATeamHoldsTheDemoRole_LogsTheOutcomeOfTheEditThatDidNotChangeIt()
+    {
+        var tenantId = SeedDemoTenant();
+        await using (var db = _db.CreateContext())
+        {
+            var role = await db.TenantRoles.SingleAsync(r => r.TenantId == tenantId && r.Slug == "demo-visitor");
+            role.Permissions = [Scope.DemoVisitorPermissions.First()];
+            var team = new TeamEntity { Id = Guid.CreateVersion7(), Name = "Clinic" };
+            var access = new TeamTenantAccessEntity { Id = Guid.CreateVersion7(), TeamId = team.Id, TenantId = tenantId };
+            db.Teams.Add(team);
+            db.TeamTenantAccess.Add(access);
+            db.TeamTenantAccessRoles.Add(new TeamTenantAccessRoleEntity
+            {
+                Id = Guid.CreateVersion7(), TeamTenantAccessId = access.Id, TenantRoleId = role.Id,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await _service.ConfigureAccessAsync(tenantId);
+
+        _logger.Verify(
+            l => l.Log(
+                LogLevel.Warning,
+                It.IsAny<EventId>(),
+                It.Is<It.IsAnyType>((state, _) => state!.ToString()!.Contains(tenantId.ToString())),
+                null,
+                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.Once);
+        await using var read = _db.CreateContext();
+        (await read.TenantRoles.AsNoTracking().SingleAsync(r => r.TenantId == tenantId && r.Slug == "demo-visitor"))
+            .Permissions.Should().Equal([Scope.DemoVisitorPermissions.First()], "the refused edit left the role as it was");
     }
 
     [Fact]
@@ -444,6 +528,42 @@ public class DemoTenantServiceResetTests : IDisposable
     }
 
     [Fact]
+    public async Task ResetAsync_RevokesTheGuestLinksTheRetiredDemoMemberMadeElsewhere()
+    {
+        var tenantId = SeedDemoTenant();
+        var subjectId = (await _service.FindDemoMemberSubjectIdAsync(tenantId))!.Value;
+
+        var otherTenantId = Guid.CreateVersion7();
+        var dataOwnerId = Guid.CreateVersion7();
+        var linkId = Guid.CreateVersion7();
+        using (var db = _db.CreateContext())
+        {
+            db.Add(new TenantEntity { Id = otherTenantId, Slug = "alice", DisplayName = "Alice", IsActive = true });
+            db.Subjects.Add(new SubjectEntity { Id = dataOwnerId, Name = "Alice", IsActive = true });
+            db.TenantMembers.Add(new TenantMemberEntity { Id = Guid.CreateVersion7(), TenantId = otherTenantId, SubjectId = subjectId });
+            db.OAuthGrants.Add(new OAuthGrantEntity
+            {
+                Id = linkId,
+                TenantId = otherTenantId,
+                SubjectId = dataOwnerId,
+                CreatedBySubjectId = subjectId,
+                GrantType = OAuthGrantTypes.Guest,
+                Scopes = [Scope.GlucoseRead],
+                TokenHash = linkId.ToString("N"),
+                ExpiresAt = _time.GetUtcNow().UtcDateTime.AddDays(7),
+            });
+            db.SaveChanges();
+        }
+
+        await _service.ResetAsync();
+
+        await using var check = _db.CreateContext();
+        var link = await check.OAuthGrants.IgnoreQueryFilters().SingleAsync(g => g.Id == linkId);
+        link.RevokedAt.Should().NotBeNull("a link the publicly-obtainable account handed out must not outlive it");
+        (await check.Subjects.AnyAsync(s => s.Id == subjectId)).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task ResetAsync_ReturnsNull_WhenNoDemoTenantExists()
     {
         var result = await _service.ResetAsync();
@@ -474,6 +594,7 @@ public class DemoTenantServiceResetTests : IDisposable
         {
             TenantId = tenant.Id,
             ResetIntervalMinutes = 1440,
+            NextVisitorResetAt = NextVisitorReset,
             BackfillDays = 90,
             IntervalMinutes = 5,
         });
@@ -534,6 +655,19 @@ public class DemoTenantServiceResetTests : IDisposable
         });
 
         db.SaveChanges();
+    }
+
+    private async Task<TenantCreatedDto> CreateTenantAsync(string slug, string name)
+    {
+        var tenant = new TenantEntity { Id = Guid.CreateVersion7(), Slug = slug, DisplayName = name, IsActive = true };
+        await using (var db = _db.CreateContext())
+        {
+            db.Add(tenant);
+            await db.SaveChangesAsync();
+        }
+
+        await SeedRolesAndPublicMemberAsync(tenant.Id);
+        return new TenantCreatedDto(tenant.Id, slug, name, true, DateTime.UtcNow);
     }
 
     /// <summary>

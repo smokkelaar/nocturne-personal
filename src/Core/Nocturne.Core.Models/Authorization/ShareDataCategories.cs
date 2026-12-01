@@ -47,6 +47,7 @@ public static class ShareDataCategories
                 "device_status_extras",
                 "pump_snapshots",
                 "uploader_snapshots",
+                "sensor_state_reports",
                 "aps_snapshots",
             },
             [Scope.AlertsRead] = new[]
@@ -96,6 +97,7 @@ public static class ShareDataCategories
             ["device_status_extras"] = "timestamp",
             ["pump_snapshots"] = "timestamp",
             ["uploader_snapshots"] = "timestamp",
+            ["sensor_state_reports"] = "timestamp",
             ["aps_snapshots"] = "timestamp",
             ["heart_rates"] = "timestamp",
             ["step_counts"] = "timestamp",
@@ -223,6 +225,7 @@ public static class ShareDataCategories
             ["sleep_stages"] = new("sleep_sessions", "sleep_session_id"),
             ["sleep_biometric_samples"] = new("sleep_sessions", "sleep_session_id"),
             ["alert_excursion_mutes"] = new("alert_excursions", "alert_excursion_id"),
+            ["alert_excursion_events"] = new("alert_excursions", "alert_excursion_id"),
             ["alert_deliveries"] = new("alert_instances", "alert_instance_id"),
         };
 

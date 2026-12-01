@@ -31,6 +31,7 @@ jobs:
       e2e: ${{ steps.filter.outputs.e2e == 'true' || github.event_name != 'pull_request' }}
       migrations: ${{ steps.filter.outputs.migrations == 'true' || github.event_name != 'pull_request' }}
       crates: ${{ steps.filter.outputs.crates == 'true' || github.event_name != 'pull_request' }}
+      alertsSwift: ${{ steps.filter.outputs.alertsSwift == 'true' || github.event_name != 'pull_request' }}
       desktop: ${{ steps.filter.outputs.desktop == 'true' || github.event_name != 'pull_request' }}
       composeBundle: ${{ steps.filter.outputs.composeBundle == 'true' || github.event_name != 'pull_request' }}
       sdk: ${{ steps.filter.outputs.sdk == 'true' || github.event_name != 'pull_request' }}
@@ -88,9 +89,14 @@ jobs:
               - *alert-crates
               - *crates-workspace
               - 'crates/clippy.toml'
+              - 'crates/rust-toolchain.toml'
               - 'src/API/**'
               - 'tests/Parity/**'
               - 'tests/Unit/Nocturne.Alerts.Native.Tests/**'
+            alertsSwift:
+              - '.github/workflows/tests.yml'
+              - 'crates/**'
+              - 'tests/Parity/AlertEngineCorpus/**'
             desktop:
               - *shared
               - 'src/Web/packages/desktop/src-tauri/**'
@@ -234,6 +240,7 @@ jobs:
         with:
           name: api-client
           path: |
+            src/Web/packages/api-client/src/
             src/Web/packages/app/src/lib/api/generated/
             src/Web/packages/app/src/lib/api/api-client.generated.ts
           if-no-files-found: error
@@ -315,6 +322,42 @@ jobs:
           cargo clippy --workspace --all-targets --all-features -- -D warnings
           cargo fmt --check -p nocturne-alerts-core -p nocturne-alerts-ffi
 
+  # The alert engine as a Swift package: the UniFFI bindings and static libraries for the Apple
+  # targets, assembled into an xcframework, then one corpus scenario replayed through the generated
+  # Swift. macOS, because xcodebuild and the Apple SDKs exist nowhere else.
+  alerts-swift:
+    needs: changes
+    if: needs.changes.outputs.alertsSwift == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: stable
+      - name: Cache cargo
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/target
+            !crates/target/swift
+          # Sources, not just the lockfile: see the alerts-ffi-parity job. The script rebuilds
+          # crates/target/swift, which would only duplicate every static library in the cache.
+          key: cargo-swift-${{ runner.os }}-${{ hashFiles('crates/Cargo.lock', 'crates/nocturne-alerts-*/**/*.rs', 'crates/**/Cargo.toml', 'crates/nocturne-alerts-ffi/scripts/build-xcframework.sh') }}
+      - name: Build the xcframework and Swift bindings
+        run: crates/nocturne-alerts-ffi/scripts/build-xcframework.sh
+      - name: Swift package tests
+        working-directory: crates/nocturne-alerts-ffi/swift
+        run: swift test
+      - name: Link the iOS Simulator slice
+        working-directory: crates/nocturne-alerts-ffi/swift
+        run: xcodebuild build-for-testing -scheme NocturneAlerts -destination 'generic/platform=iOS Simulator'
+      - name: Build against the iOS device slice
+        working-directory: crates/nocturne-alerts-ffi/swift
+        run: xcodebuild build -scheme NocturneAlerts -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
+
   # The desktop Companion's Tauri crate. Windows only: tauri-winrt-notification's `windows`
   # dependency does not compile elsewhere (see desktop-release.yml). generate_context! embeds
   # frontendDist at compile time, so an empty one stands in for the web build no test reads.
@@ -385,7 +428,26 @@ jobs:
         uses: actions/download-artifact@v5
         with:
           name: api-client
-          path: src/Web/packages/app/src/lib/api
+          path: src/Web/packages
+      # translator-merge.yml reads and writes catalogs with a vendored copy of the pofile Wuchale
+      # uses, since it installs nothing, and copies a few of Wuchale's loading rules. This keeps the
+      # copy identical to the installed one and fails on a Wuchale upgrade, so the rules are rechecked.
+      - name: Translator merge
+        if: ${{ !cancelled() }}
+        run: |
+          wuchale=$(node -p 'require("fs").realpathSync("node_modules/wuchale")')
+          installed=$(node -p 'require("module").createRequire(process.argv[1] + "/package.json").resolve("pofile")' "$wuchale")
+          cmp "$installed" ../../.github/scripts/vendor/pofile/po.js || {
+            echo "::error::Wuchale's pofile ($installed) differs from .github/scripts/vendor/pofile/po.js. Copy it there."
+            exit 1
+          }
+          version=$(node -p 'require(process.argv[1] + "/package.json").version' "$wuchale")
+          expected=$(node -p 'require("../../.github/scripts/translator-merge.cjs").WUCHALE_VERSION')
+          [ "$version" = "$expected" ] || {
+            echo "::error::Wuchale is $version; translator-merge.cjs copies the loading rules of $expected. Check itemKey and readCatalog against wuchale/dist/pofile.js and adapters.js, then update WUCHALE_VERSION."
+            exit 1
+          }
+          node --test ../../.github/scripts/translator-merge.test.cjs
       - name: Typecheck Svelte packages
         if: ${{ !cancelled() && steps.client.outcome == 'success' }}
         run: |
@@ -460,6 +522,62 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # The docs alert simulator runs the alert engine compiled to WebAssembly from crates/. This builds
+  # it as the portal build does and runs the simulator's condition trees through it
+  # (engine.wasm.test.ts), so a change to the simulator's tree builders or to the engine that makes
+  # them disagree fails here. web-static runs the same file without the engine, which skips it; a crates-only
+  # change runs no web-static, so this job runs for either filter.
+  portal-alerts-engine:
+    needs: changes
+    if: needs.changes.outputs.web == 'true' || needs.changes.outputs.crates == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: src/Web
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-pnpm
+        with:
+          install: src/Web
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          targets: wasm32-unknown-unknown
+      # The key and paths of portal-pages.yml's WebAssembly build, so a pull request restores the
+      # cache main's portal deploy saved. Sources, not just the lockfile: see the alerts-ffi-parity job.
+      - name: Cache cargo
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/target
+            src/Web/vendor/water-ui/target
+          key: cargo-wasm-${{ runner.os }}-${{ hashFiles('crates/Cargo.lock', 'crates/**/*.rs', 'crates/**/Cargo.toml') }}
+      # The build script installs the wasm-bindgen CLI that matches Cargo.lock into
+      # crates/target/tools when it is missing. The cache above misses on every crates change, so the
+      # CLI has its own key, which changes only with its version.
+      - name: wasm-bindgen version
+        id: wasm-bindgen
+        working-directory: crates
+        run: |
+          version=$(awk '$0 == "name = \"wasm-bindgen\"" { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Cache the wasm-bindgen CLI
+        uses: actions/cache@v5
+        with:
+          path: crates/target/tools
+          key: wasm-bindgen-cli-${{ runner.os }}-${{ steps.wasm-bindgen.outputs.version }}
+      - name: Build the alert engine for WebAssembly
+        run: pnpm --filter @nocturne/portal run alerts-engine
+      - name: Simulator trees in the engine
+        env:
+          ALERTS_ENGINE_REQUIRED: "true"
+        run: |
+          pnpm --filter @nocturne/portal exec svelte-kit sync
+          pnpm --filter @nocturne/portal exec vitest run src/lib/components/docs/alert-simulator/engine.wasm.test.ts
+
   # Lints every user-facing string against the ASD-STE100 rules in .vale/styles/Nocturne (the
   # simple-english skill). wuchale extracts the strings from source into locales/en.po first, so the
   # check reads this commit's strings, not the catalog the sync job last committed. Errors fail.
@@ -484,7 +602,7 @@ jobs:
           curl -sSL "https://github.com/errata-ai/vale/releases/download/v${VALE_VERSION}/vale_${VALE_VERSION}_Linux_64-bit.tar.gz"             | sudo tar -xz -C /usr/local/bin vale
           vale --version
       - name: Lint UI copy
-        run: pnpm run lint:copy --min=error
+        run: pnpm run lint:copy --min=error --gate-docs
 
   integration-db:
     needs: [changes, build]
@@ -522,6 +640,16 @@ jobs:
             --collect "XPlat Code Coverage" \
             --test-adapter-path .coverlet \
             --results-directory TestResults/integration
+      - name: Integration tests (Infrastructure.Data unit project, real Postgres)
+        run: |
+          dotnet test tests/Unit/Nocturne.Infrastructure.Data.Tests/Nocturne.Infrastructure.Data.Tests.csproj \
+            --no-build \
+            --filter "Category=Integration" \
+            --logger "trx;LogFileName=integration-data-unit.trx" \
+            --settings tests/coverage.runsettings \
+            --collect "XPlat Code Coverage" \
+            --test-adapter-path .coverlet \
+            --results-directory TestResults/integration
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -553,7 +681,7 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           name: api-client
-          path: src/Web/packages/app/src/lib/api
+          path: src/Web/packages
       - uses: ./.github/actions/setup-playwright
         with:
           working-directory: src/Web/packages/app
@@ -590,6 +718,9 @@ jobs:
           dotnet test tests/Integration/Nocturne.API.Tests/Nocturne.API.Tests.csproj --no-build \
             --filter "$(tests/quarantine.sh exclude)" \
             --logger "trx;LogFileName=integration-api.trx" \
+            --settings tests/coverage.runsettings \
+            --collect "XPlat Code Coverage" \
+            --test-adapter-path .coverlet \
             --results-directory TestResults/integration-api
       # tests/quarantine.txt: tests failing on a known product bug. Run so they stay visible, and
       # never fail the job; a quarantined test that passes means its line can go.
@@ -601,6 +732,13 @@ jobs:
             --filter "$(tests/quarantine.sh include)" \
             --logger "trx;LogFileName=integration-api-quarantine.trx" \
             --results-directory TestResults/integration-api-quarantine
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: coverage-dotnet-integration-api
+          path: TestResults/integration-api/**/coverage.cobertura.xml
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
@@ -745,7 +883,7 @@ jobs:
   # request's sticky comment, and applies the patch coverage gate. A fork's pull request runs with
   # a read-only token, so its comment is posted by coverage-comment.yml from the uploaded report.
   coverage:
-    needs: [changes, unit, integration-db, web-static, web-app-tests, desktop-rust]
+    needs: [changes, unit, integration-db, integration-api, web-static, web-app-tests, desktop-rust]
     if: >-
       ${{ !cancelled() && (needs.changes.outputs.dotnet == 'true' || needs.changes.outputs.web == 'true'
       || needs.changes.outputs.desktop == 'true') }}
@@ -934,9 +1072,9 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           name: api-client
-          path: src/Web/packages/app/src/lib/api
+          path: src/Web/packages
       - name: Filter spec to SDK endpoints (V4 + OAuth)
-        run: node sdk/filter-v4-spec.js src/Web/packages/app/src/lib/api/generated/openapi.json sdk/openapi-v4.json
+        run: node sdk/filter-v4-spec.js src/Web/packages/api-client/src/openapi.json sdk/openapi-v4.json
       - name: Generate Java SDK
         uses: docker://openapitools/openapi-generator-cli:v7.21.0
         with:
@@ -957,8 +1095,10 @@ jobs:
       - build
       - unit
       - alerts-ffi-parity
+      - alerts-swift
       - desktop-rust
       - web-static
+      - portal-alerts-engine
       - web-app-tests
       - ui-copy
       - integration-db

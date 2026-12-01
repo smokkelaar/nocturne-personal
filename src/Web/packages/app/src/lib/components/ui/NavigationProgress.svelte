@@ -59,5 +59,8 @@
 		.completing .bar {
 			transition: none;
 		}
+		.completing {
+			animation: none;
+		}
 	}
 </style>

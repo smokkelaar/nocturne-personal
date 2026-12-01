@@ -8664,9 +8664,8 @@ msgstr "Nocturne ist eine selbstgehostete Open-Source-Plattform für das Diabete
 msgid "Because Nocturne is self-hosted, we (the Nocturne project developers) do not have access to your data. Specifically:"
 msgstr "Da Nocturne selbstgehostet ist, haben wir (die Nocturne-Projektentwickler) keinen Zugriff auf deine Daten. Im Einzelnen:"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "<0>No analytics:</0> Nocturne does not send usage analytics or telemetry to us by default."
-msgstr "<0>Keine Analysen:</0> Nocturne sendet standardmäßig keine Nutzungsanalysen oder Telemetriedaten an uns."
+#~ msgid "<0>No analytics:</0> Nocturne does not send usage analytics or telemetry to us by default."
+#~ msgstr "<0>Keine Analysen:</0> Nocturne sendet standardmäßig keine Nutzungsanalysen oder Telemetriedaten an uns."
 
 #~ msgid "<0>No tracking:</0> We don't track your usage, browsing, or behavior."
 #~ msgstr "<0>Kein Tracking:</0> Wir verfolgen weder deine Nutzung, dein Surfverhalten noch dein Verhalten."
@@ -8781,17 +8780,14 @@ msgstr "Andere über Community-Plugins"
 #~ msgid "In the future, Nocturne may offer optional, opt-in features for:"
 #~ msgstr "In Zukunft könnte Nocturne optionale Opt-in-Funktionen anbieten für:"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "<0>Error reporting:</0> Send crash reports and error logs to help us improve Nocturne"
-msgstr "<0>Fehlerberichte:</0> Sende Absturzberichte und Fehlerprotokolle, um uns zu helfen, Nocturne zu verbessern"
+#~ msgid "<0>Error reporting:</0> Send crash reports and error logs to help us improve Nocturne"
+#~ msgstr "<0>Fehlerberichte:</0> Sende Absturzberichte und Fehlerprotokolle, um uns zu helfen, Nocturne zu verbessern"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "<0>Anonymous usage analytics:</0> Aggregated, anonymized usage statistics"
-msgstr "<0>Anonyme Nutzungsanalysen:</0> Aggregierte, anonymisierte Nutzungsstatistiken"
+#~ msgid "<0>Anonymous usage analytics:</0> Aggregated, anonymized usage statistics"
+#~ msgstr "<0>Anonyme Nutzungsanalysen:</0> Aggregierte, anonymisierte Nutzungsstatistiken"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "If we add these features:"
-msgstr "Wenn wir diese Funktionen hinzufügen:"
+#~ msgid "If we add these features:"
+#~ msgstr "Wenn wir diese Funktionen hinzufügen:"
 
 #: src/routes/(legal)/privacy/+page.svelte
 msgid "They will be <0>opt-in only</0> - disabled by default"
@@ -8811,9 +8807,8 @@ msgstr "Daten werden, wann immer möglich, anonymisiert und aggregiert"
 msgid "No health data or personally identifiable information will be included"
 msgstr "Es werden keine Gesundheitsdaten oder personenbezogenen Daten enthalten sein"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "<0>Current status:</0> As of this writing, Nocturne does not include any analytics or error reporting features."
-msgstr "<0>Aktueller Status:</0> Zum Zeitpunkt des Schreibens enthält Nocturne keine Analyse- oder Fehlerberichtsfunktionen."
+#~ msgid "<0>Current status:</0> As of this writing, Nocturne does not include any analytics or error reporting features."
+#~ msgstr "<0>Aktueller Status:</0> Zum Zeitpunkt des Schreibens enthält Nocturne keine Analyse- oder Fehlerberichtsfunktionen."
 
 #~ msgid "6. Your Rights and Data Control"
 #~ msgstr "6. Deine Rechte und Datenkontrolle"
@@ -33179,13 +33174,11 @@ msgstr "Datenschutzerklärung"
 msgid "4. Third-party services and connectors"
 msgstr "4. Drittanbieter-Dienste und Connectoren"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "5. Optional analytics and error reporting"
-msgstr "5. Optionale Analysen und Fehlerberichte"
+#~ msgid "5. Optional analytics and error reporting"
+#~ msgstr "5. Optionale Analysen und Fehlerberichte"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "In the future, Nocturne will possibly offer optional, opt-in features for:"
-msgstr "In Zukunft bietet Nocturne möglicherweise optionale Funktionen an, die du selbst aktivieren kannst:"
+#~ msgid "In the future, Nocturne will possibly offer optional, opt-in features for:"
+#~ msgstr "In Zukunft bietet Nocturne möglicherweise optionale Funktionen an, die du selbst aktivieren kannst:"
 
 #: src/routes/(legal)/privacy/+page.svelte
 msgid "6. Your rights and data control"
@@ -63459,4 +63452,24 @@ msgstr ""
 
 #: src/lib/components/layout/AppSidebarHarness.test.svelte
 msgid "Underlying report"
+msgstr ""
+
+#: src/routes/(legal)/privacy/+page.svelte
+msgid "<0>No external analytics:</0> Nocturne does not send usage analytics or telemetry to the project developers by default."
+msgstr ""
+
+#: src/routes/(legal)/privacy/+page.svelte
+msgid "5. Optional local page counts and error reporting"
+msgstr ""
+
+#: src/routes/(legal)/privacy/+page.svelte
+msgid "An operator can enable local page counts. When enabled, Nocturne records the app page's route ID and a daily aggregate count across the instance. It does not keep a user identity with a count or send these counts to the project developers. Page counts are disabled by default and stored counts expire after 400 days."
+msgstr ""
+
+#: src/routes/(legal)/privacy/+page.svelte
+msgid "Nocturne may offer optional error reporting in the future. If we add a feature that sends data outside your server:"
+msgstr ""
+
+#: src/routes/(legal)/privacy/+page.svelte
+msgid "<0>Current status:</0> Local page counts are available only when the operator enables them. Nocturne does not send error reports to the project developers by default."
 msgstr ""

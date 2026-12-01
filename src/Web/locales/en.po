@@ -8664,9 +8664,8 @@ msgstr "Nocturne is a self-hosted, open-source diabetes data management platform
 msgid "Because Nocturne is self-hosted, we (the Nocturne project developers) do not have access to your data. Specifically:"
 msgstr "Because Nocturne is self-hosted, we (the Nocturne project developers) do not have access to your data. Specifically:"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "<0>No analytics:</0> Nocturne does not send usage analytics or telemetry to us by default."
-msgstr "<0>No analytics:</0> Nocturne does not send usage analytics or telemetry to us by default."
+#~ msgid "<0>No analytics:</0> Nocturne does not send usage analytics or telemetry to us by default."
+#~ msgstr "<0>No analytics:</0> Nocturne does not send usage analytics or telemetry to us by default."
 
 #~ msgid "<0>No tracking:</0> We don't track your usage, browsing, or behavior."
 #~ msgstr "<0>No tracking:</0> We don't track your usage, browsing, or behavior."
@@ -8781,17 +8780,14 @@ msgstr "Others via community plugins"
 #~ msgid "In the future, Nocturne may offer optional, opt-in features for:"
 #~ msgstr "In the future, Nocturne may offer optional, opt-in features for:"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "<0>Error reporting:</0> Send crash reports and error logs to help us improve Nocturne"
-msgstr "<0>Error reporting:</0> Send crash reports and error logs to help us improve Nocturne"
+#~ msgid "<0>Error reporting:</0> Send crash reports and error logs to help us improve Nocturne"
+#~ msgstr "<0>Error reporting:</0> Send crash reports and error logs to help us improve Nocturne"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "<0>Anonymous usage analytics:</0> Aggregated, anonymized usage statistics"
-msgstr "<0>Anonymous usage analytics:</0> Aggregated, anonymized usage statistics"
+#~ msgid "<0>Anonymous usage analytics:</0> Aggregated, anonymized usage statistics"
+#~ msgstr "<0>Anonymous usage analytics:</0> Aggregated, anonymized usage statistics"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "If we add these features:"
-msgstr "If we add these features:"
+#~ msgid "If we add these features:"
+#~ msgstr "If we add these features:"
 
 #: src/routes/(legal)/privacy/+page.svelte
 msgid "They will be <0>opt-in only</0> - disabled by default"
@@ -8811,9 +8807,8 @@ msgstr "Data will be anonymized and aggregated when possible"
 msgid "No health data or personally identifiable information will be included"
 msgstr "No health data or personally identifiable information will be included"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "<0>Current status:</0> As of this writing, Nocturne does not include any analytics or error reporting features."
-msgstr "<0>Current status:</0> As of this writing, Nocturne does not include any analytics or error reporting features."
+#~ msgid "<0>Current status:</0> As of this writing, Nocturne does not include any analytics or error reporting features."
+#~ msgstr "<0>Current status:</0> As of this writing, Nocturne does not include any analytics or error reporting features."
 
 #~ msgid "6. Your Rights and Data Control"
 #~ msgstr "6. Your Rights and Data Control"
@@ -33179,13 +33174,11 @@ msgstr "Privacy policy"
 msgid "4. Third-party services and connectors"
 msgstr "4. Third-party services and connectors"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "5. Optional analytics and error reporting"
-msgstr "5. Optional analytics and error reporting"
+#~ msgid "5. Optional analytics and error reporting"
+#~ msgstr "5. Optional analytics and error reporting"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "In the future, Nocturne will possibly offer optional, opt-in features for:"
-msgstr "In the future, Nocturne will possibly offer optional, opt-in features for:"
+#~ msgid "In the future, Nocturne will possibly offer optional, opt-in features for:"
+#~ msgstr "In the future, Nocturne will possibly offer optional, opt-in features for:"
 
 #: src/routes/(legal)/privacy/+page.svelte
 msgid "6. Your rights and data control"
@@ -63460,3 +63453,23 @@ msgstr "<0/> Close help with the book beside Nocturne, the close button, or Esca
 #: src/lib/components/layout/AppSidebarHarness.test.svelte
 msgid "Underlying report"
 msgstr "Underlying report"
+
+#: src/routes/(legal)/privacy/+page.svelte
+msgid "<0>No external analytics:</0> Nocturne does not send usage analytics or telemetry to the project developers by default."
+msgstr "<0>No external analytics:</0> Nocturne does not send usage analytics or telemetry to the project developers by default."
+
+#: src/routes/(legal)/privacy/+page.svelte
+msgid "5. Optional local page counts and error reporting"
+msgstr "5. Optional local page counts and error reporting"
+
+#: src/routes/(legal)/privacy/+page.svelte
+msgid "An operator can enable local page counts. When enabled, Nocturne records the app page's route ID and a daily aggregate count across the instance. It does not keep a user identity with a count or send these counts to the project developers. Page counts are disabled by default and stored counts expire after 400 days."
+msgstr "An operator can enable local page counts. When enabled, Nocturne records the app page's route ID and a daily aggregate count across the instance. It does not keep a user identity with a count or send these counts to the project developers. Page counts are disabled by default and stored counts expire after 400 days."
+
+#: src/routes/(legal)/privacy/+page.svelte
+msgid "Nocturne may offer optional error reporting in the future. If we add a feature that sends data outside your server:"
+msgstr "Nocturne may offer optional error reporting in the future. If we add a feature that sends data outside your server:"
+
+#: src/routes/(legal)/privacy/+page.svelte
+msgid "<0>Current status:</0> Local page counts are available only when the operator enables them. Nocturne does not send error reports to the project developers by default."
+msgstr "<0>Current status:</0> Local page counts are available only when the operator enables them. Nocturne does not send error reports to the project developers by default."

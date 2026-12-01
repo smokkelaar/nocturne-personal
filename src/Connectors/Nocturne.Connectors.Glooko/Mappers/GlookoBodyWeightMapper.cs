@@ -93,6 +93,7 @@ public class GlookoBodyWeightMapper(string connectorSource, GlookoTimeMapper tim
             Mills = mills,
             WeightKg = weightKg,
             BodyFatPercent = bodyFat,
+            DataSource = _connectorSource,
             Device = _connectorSource,
             EnteredBy = _connectorSource,
         };

@@ -1,4 +1,4 @@
-import type { GlycemicThresholds } from "#lib/api/generated/nocturne-api-client.js";
+import type { GlycemicThresholds } from "@nocturne/api-client";
 
 export function glucoseBands(t: GlycemicThresholds) {
   return [

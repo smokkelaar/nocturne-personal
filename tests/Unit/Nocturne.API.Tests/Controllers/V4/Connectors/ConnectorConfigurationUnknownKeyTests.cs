@@ -51,7 +51,7 @@ public class ConnectorConfigurationUnknownKeyTests : IDisposable
 
         _service = new ConnectorConfigurationService(
             new ConnectorConfigurationRepository(_dbContext.AsFactory()),
-            new SubjectRepository(_dbContext.AsFactory()),
+            new SubjectRepository(_dbContext.AsFactory(), AccountLinkRoutes.Off),
             new OAuthGrantRepository(_dbContext.AsFactory()),
             Mock.Of<ISecretEncryptionService>(),
             Mock.Of<ISignalRBroadcastService>(),
@@ -59,6 +59,7 @@ public class ConnectorConfigurationUnknownKeyTests : IDisposable
             new ConfigurationBuilder().Build(),
             Mock.Of<IHostEnvironment>(),
             Enumerable.Empty<IConnectorCacheInvalidator>(),
+            TimeProvider.System,
             NullLogger<ConnectorConfigurationService>.Instance);
 
         _controller = new ConfigurationController(_service, NullLogger<ConfigurationController>.Instance)
@@ -85,12 +86,32 @@ public class ConnectorConfigurationUnknownKeyTests : IDisposable
     }
 
     [Fact]
+    public async Task Save_RefusesWithAValidationProblemKeyedByTheRefusedField()
+    {
+        var result = await SaveAsync("""{"username":"u","isActive":false,"serverr":"US"}""");
+
+        var problem = result.Result.ShouldBeProblem(StatusCodes.Status400BadRequest)
+            .Should().BeOfType<ValidationProblemDetails>().Subject;
+        problem.Errors.Keys.Should().BeEquivalentTo(["isActive", "serverr"]);
+        problem.Errors["isActive"].Should().ContainSingle().Which.Should().Contain("isActive");
+    }
+
+    [Fact]
     public async Task Save_NamesEveryUnknownKey()
     {
         var result = await SaveAsync("""{"username":"u","isActive":false,"serverr":"US"}""");
 
         var body = JsonSerializer.Serialize(result.Result.Should().BeOfType<BadRequestObjectResult>().Subject.Value);
         body.Should().Contain("isActive").And.Contain("serverr");
+    }
+
+    [Fact]
+    public async Task SaveSecrets_WithoutEncryptionConfigured_ThrowsTheDedicatedException()
+    {
+        var save = () => _service.SaveSecretsAsync(
+            ConnectorName, new Dictionary<string, string> { ["password"] = "p" }, "tester", null, CancellationToken.None);
+
+        await save.Should().ThrowAsync<SecretEncryptionNotConfiguredException>();
     }
 
     [Fact]
@@ -158,9 +179,9 @@ public class ConnectorConfigurationUnknownKeyTests : IDisposable
     public void EveryBoundPropertyTypeOfEveryConnectorConfigurationConverts()
     {
         var unconvertible = new List<string>();
-        foreach (var path in Directory.GetFiles(AppContext.BaseDirectory, "Nocturne.Connectors.*.dll"))
+        foreach (var assembly in ConnectorAssemblies.Load())
         {
-            var configTypes = Assembly.LoadFrom(path).GetExportedTypes()
+            var configTypes = assembly.GetExportedTypes()
                 .Where(t => t.GetCustomAttribute<ConnectorRegistrationAttribute>(inherit: false) is not null);
             foreach (var configType in configTypes)
                 foreach (var (key, type) in ConnectorConfigurationBinder.BoundKeyTypes(configType))
@@ -173,7 +194,7 @@ public class ConnectorConfigurationUnknownKeyTests : IDisposable
     }
 
     private static IEnumerable<string> Samples(Type type) =>
-        ["\"a\"", "1", "1.5", "true", ..type.IsEnum ? Enum.GetNames(type).Select(name => $"\"{name}\"") : []];
+        ["\"a\"", "1", "1.5", "true", .. type.IsEnum ? Enum.GetNames(type).Select(name => $"\"{name}\"") : []];
 
     [Fact]
     public async Task Save_AcceptsTheEnabledFlagInAnyCasing()

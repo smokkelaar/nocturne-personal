@@ -56,6 +56,7 @@ public class GlookoBodyWeightMapperTests
 
         result.Should().ContainSingle();
         result[0].WeightKg.Should().Be(68m);
+        result[0].DataSource.Should().Be("glooko-connector");
     }
 
     [Fact]

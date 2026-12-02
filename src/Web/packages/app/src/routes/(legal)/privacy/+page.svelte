@@ -22,14 +22,14 @@
   This privacy policy explains what data Nocturne collects (very little), how it is stored, and your rights.
 </p>
 
-<h2>2. Data we DON'T collect</h2>
+<h2>2. Data we do not collect</h2>
 
 <p>
   Because Nocturne is self-hosted, we (the Nocturne project developers) do not have access to your data. Specifically:
 </p>
 
 <ul>
-  <li><strong>No analytics:</strong> Nocturne does not send usage analytics or telemetry to us by default.</li>
+  <li><strong>No external analytics:</strong> Nocturne does not send usage analytics or telemetry to the project developers by default.</li>
   <li><strong>No tracking:</strong> We do not track your usage, browsing, or behavior.</li>
   <li><strong>No data collection:</strong> Your glucose readings, treatments, meals, and health data never leave your server unless you choose to share them.</li>
   <li><strong>No selling data:</strong> We do not sell your data because we do not have access to it.</li>
@@ -87,19 +87,14 @@
   <li>Others via community plugins</li>
 </ul>
 
-<h2>5. Optional analytics and error reporting</h2>
+<h2>5. Optional local page counts and error reporting</h2>
 
 <p>
-  In the future, Nocturne will possibly offer optional, opt-in features for:
+  An operator can enable local page counts. When enabled, Nocturne records the app page's route ID and a daily aggregate count across the instance. It does not keep a user identity with a count or send these counts to the project developers. Page counts are disabled by default and stored counts expire after 400 days.
 </p>
 
-<ul>
-  <li><strong>Error reporting:</strong> Send crash reports and error logs to help us improve Nocturne</li>
-  <li><strong>Anonymous usage analytics:</strong> Aggregated, anonymized usage statistics</li>
-</ul>
-
 <p>
-  If we add these features:
+  Nocturne may offer optional error reporting in the future. If we add a feature that sends data outside your server:
 </p>
 
 <ul>
@@ -111,7 +106,7 @@
 </ul>
 
 <p>
-  <strong>Current status:</strong> As of this writing, Nocturne does not include any analytics or error reporting features.
+  <strong>Current status:</strong> Local page counts are available only when the operator enables them. Nocturne does not send error reports to the project developers by default.
 </p>
 
 <h2>6. Your rights and data control</h2>

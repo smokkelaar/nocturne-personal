@@ -35,6 +35,42 @@ export function readingGuides(): Record<string, ReadingGuide> {
         ],
       ]
     ),
+    "/goals": entry(
+      "trend",
+      ["/settings/members", "/reports"],
+      [
+        [
+          "Choose a goal",
+          "Select an active goal or proposal to see its measure, target, time window, and history.",
+        ],
+        [
+          "Read the progress",
+          "Compare the recorded result with the target and check whether enough data is available to assess it.",
+        ],
+        [
+          "Review the next step",
+          "A permitted member can answer a proposal or add a next step. A trend is based on past records.",
+        ],
+      ]
+    ),
+    "/people": entry(
+      "grid",
+      ["/settings/members", "/goals"],
+      [
+        [
+          "Choose whose data to see",
+          "Use Everyone, a group, or a saved view. Search and filters can narrow the list further.",
+        ],
+        [
+          "Choose a time view",
+          "Now shows current facts. Review shows the selected period and the columns you choose.",
+        ],
+        [
+          "Open a person",
+          "Select a row for details. If a person is missing, check the filters and their sharing permissions.",
+        ],
+      ]
+    ),
     "/reports/loop-analysis": entry(
       "trend",
       ["/settings/connectors", "/settings/profile"],
@@ -1058,6 +1094,24 @@ export function readingGuides(): Record<string, ReadingGuide> {
         [
           "Complete or restart",
           "Complete it when you change the item, or let a device event restart it.",
+        ],
+      ]
+    ),
+    "/settings/teams": entry(
+      "flow",
+      ["/settings/members", "/settings/access"],
+      [
+        [
+          "Find your team",
+          "The list shows the teams you belong to. Select one to review its groups and your access.",
+        ],
+        [
+          "Check your role",
+          "A manager can change team settings and invitations. Other members see only the actions their role allows.",
+        ],
+        [
+          "Check shared access",
+          "Team membership alone does not open a person's records. Their site must also grant access.",
         ],
       ]
     ),

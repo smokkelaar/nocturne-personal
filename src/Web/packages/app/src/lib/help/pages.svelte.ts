@@ -32,6 +32,26 @@ export function pageArticles(): HelpArticle[] {
         "/alerts",
       ]
     ),
+    guide(
+      "/goals",
+      "Goals",
+      "See a person's active goals, proposed changes, and progress over time.",
+      "Each goal uses the person's recorded glucose and treatment data for one measure, target value, and time window. The server calculates whether it is met, its distance from the target, and its change.",
+      "Select a goal in the strip to inspect its trajectory and record. People with the required access can set or propose a goal, answer a proposal, add a next step, or retire a goal. Past goals and declined proposals are in the history sheet.",
+      "Goals give context to the person's reports and can appear under report figures. A proposal does not become an active goal until someone with permission accepts it.",
+      "A goal can be uncheckable when the reader lacks access to the underlying data or when there are too few records. A trend describes recorded data. It does not predict future results or replace clinical advice.",
+      ["/reports", "/settings/members", "/help/getting-started"]
+    ),
+    guide(
+      "/people",
+      "People",
+      "Find the people who share their sites with you and review the information you can access.",
+      "The list comes from the sites you follow, your team groups, and each person's sharing permissions. Review columns use records available to your account for the selected period.",
+      "Choose Everyone, a group, or a saved view. Search, filter, sort, and choose columns. Switch between Now and Review, then select a person to open their details. You can save your own view and manage flag rules here.",
+      "A person's shared records can lead you to their site, reports, and goals. Saved views keep your search, filters, sort, period, and columns for later visits.",
+      "A person may be absent because they have not shared access with you or because a filter excludes them. A group can hide people when their site does not grant you access. Missing uploads can leave review facts unavailable.",
+      ["/goals", "/settings/members", "/reports"]
+    ),
     withDetails(
       guide(
         "/calendar",

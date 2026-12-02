@@ -7,7 +7,7 @@
   import { TextureSwatch } from "@nocturne/charts/print";
   import TIRStackedChart from "#lib/components/reports/TIRStackedChart.svelte";
   import ConnectionStatusLabel from "#lib/components/connectors/ConnectionStatusLabel.svelte";
-  import { ConnectionStatus } from "#lib/api/generated/nocturne-api-client.js";
+  import { ConnectionStatus } from "@nocturne/api-client";
   import { googleHealthDataTypeLabel } from "#lib/components/connectors/google-health-labels.svelte.js";
   import { Button } from "#lib/components/ui/button/index.js";
   import * as Table from "#lib/components/ui/table/index.js";

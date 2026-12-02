@@ -27,6 +27,16 @@ export function settingsArticles(): HelpArticle[] {
         "/settings/members",
       ]
     ),
+    guide(
+      "/settings/teams",
+      "Teams",
+      "See the teams you belong to and open a team to manage its shared work.",
+      "The list comes from your team memberships. Each team has its own managers, groups, invitations, and access rules.",
+      "Select a team to review its details. If your account can create teams, enter a name to start one. Team managers can manage members, groups, invitations, and rules on the team page.",
+      "Teams help people follow the sites they have permission to see. Their groups can also organize the People page.",
+      "A team membership does not grant access to every person's records. Each person's site controls what the team and its members may see. Some controls are available only to managers.",
+      ["/people", "/settings/members", "/settings/access"]
+    ),
     withDetails(
       guide(
         "/settings/account",

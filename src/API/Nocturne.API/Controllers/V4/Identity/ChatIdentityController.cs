@@ -124,6 +124,7 @@ public class ChatIdentityController : ControllerBase
     /// 500.
     /// </remarks>
     [HttpPost("links/claim")]
+    [RequireInteractiveSession]
     [RemoteCommand(Invalidates = ["GetLinks"])]
     [ProducesResponseType(typeof(ChatIdentityLinkResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
@@ -131,6 +132,9 @@ public class ChatIdentityController : ControllerBase
     public async Task<ActionResult<ChatIdentityLinkResponse>> ClaimLink(
         [FromBody] ClaimChatIdentityLinkRequest body, CancellationToken ct)
     {
+        if (await HttpContext.IsCallerInactiveAsync(ct))
+            return Challenge();
+
         var tenantId = _tenantAccessor.TenantId;
         var userId = GetUserIdOrThrow();
         try

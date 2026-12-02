@@ -3,6 +3,7 @@ using Nocturne.API.Attributes;
 using Nocturne.API.Authorization;
 using Nocturne.API.Controllers.V4.Base;
 using Nocturne.API.Extensions;
+using Nocturne.API.Models.Requests.V4;
 using Nocturne.API.Services.Analytics;
 using Nocturne.Core.Clinical.LoopAnalysis;
 using Nocturne.Core.Contracts.Analytics;
@@ -223,7 +224,7 @@ public class LoopAnalysisController(
         CancellationToken cancellationToken = default)
     {
         if (events.Problem() is { } problem)
-            return BadRange(problem);
+            return this.BadRequestProblem(problem);
 
         var granted = HttpContext.GetGrantedScopes();
         var definition = events.ToDefinition();
@@ -280,7 +281,7 @@ public class LoopAnalysisController(
         LoopAnalysisQuery query, CancellationToken ct)
     {
         if (LoopAnalysisRequestResolver.Problem(query) is { } problem)
-            return (BadRange(problem), null);
+            return (this.BadRequestProblem(problem), null);
 
         var request = await _resolver.ResolveAsync(
             query,
@@ -290,6 +291,4 @@ public class LoopAnalysisController(
             ct);
         return (null, request);
     }
-
-    private ObjectResult BadRange(string detail) => Problem(detail: detail, statusCode: 400, title: "Bad Request");
 }

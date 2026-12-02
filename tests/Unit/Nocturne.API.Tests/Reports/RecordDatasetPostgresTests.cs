@@ -35,33 +35,23 @@ public class RecordDatasetPostgresTests(RecordDatasetPostgresTests.Database data
     private static readonly string[] Scopes =
         [Scope.GlucoseRead, Scope.AlertsRead, Scope.SleepRead, Scope.TherapyRead, Scope.HeartRateRead];
 
-    public sealed class Database : IAsyncLifetime
+    public sealed class Database() : MigratedDatabase("report_records")
     {
-        public string AppConnectionString { get; private set; } = string.Empty;
-        public string MigratorConnectionString { get; private set; } = string.Empty;
-
         /// <summary>Two tenants seeded alike, so a read that crossed tenants would count each row twice.</summary>
         public Guid Tenant { get; private set; }
         public Guid Other { get; private set; }
         public DateTimeOffset Now { get; private set; }
 
-        public async Task InitializeAsync()
+        public override async Task InitializeAsync()
         {
-            var db = await SharedPostgres.CreateMigratedDatabaseAsync("report_records");
-            AppConnectionString = db.AppConnectionString;
-            MigratorConnectionString = db.MigratorConnectionString;
+            await base.InitializeAsync();
             Now = DateTimeOffset.UtcNow;
             Tenant = await SeedTenantAsync();
             Other = await SeedTenantAsync();
         }
 
-        public Task DisposeAsync() => Task.CompletedTask;
-
         public DbContextOptions<NocturneDbContext> Options =>
-            new DbContextOptionsBuilder<NocturneDbContext>()
-                .UseNpgsql(AppConnectionString)
-                .AddInterceptors(new TenantConnectionInterceptor())
-                .Options;
+            TestContexts.Options(AppConnectionString);
 
         private async Task<Guid> SeedTenantAsync()
         {
@@ -69,14 +59,7 @@ public class RecordDatasetPostgresTests(RecordDatasetPostgresTests.Database data
             await using (var conn = new NpgsqlConnection(MigratorConnectionString))
             {
                 await conn.OpenAsync();
-                await using var cmd = conn.CreateCommand();
-                cmd.CommandText = """
-                    INSERT INTO tenants (id, slug, display_name, is_active, sys_created_at, sys_updated_at)
-                    VALUES (@id, @slug, 'report-records-test', true, now(), now())
-                    """;
-                cmd.Parameters.AddWithValue("id", tenant);
-                cmd.Parameters.AddWithValue("slug", $"report-records-{tenant:N}");
-                await cmd.ExecuteNonQueryAsync();
+                await conn.SeedTenantAsync(tenant, $"report-records-{tenant:N}", "report-records-test");
             }
 
             var now = Now.UtcDateTime;
@@ -117,6 +100,26 @@ public class RecordDatasetPostgresTests(RecordDatasetPostgresTests.Database data
                 new AlertInstanceEntity
                 {
                     Id = Guid.CreateVersion7(), AlertExcursionId = open.Id, TriggeredAt = now.AddHours(-30), ResolvedAt = now.AddHours(-1), Status = "resolved",
+                });
+
+            // Neither a standing notice that the rule cannot be evaluated nor a test fire is a time the
+            // alert was raised, so neither changes any count below.
+            var notice = new AlertExcursionEntity
+            {
+                Id = Guid.CreateVersion7(), AlertRuleId = rule.Id, StartedAt = now.AddHours(-2),
+                EndedAt = AlertExcursionEntity.NoticeStandingEnd, UnevaluableConditionVersion = "v1",
+            };
+            var testFire = new AlertExcursionEntity
+            {
+                Id = Guid.CreateVersion7(), AlertRuleId = rule.Id, StartedAt = now.AddHours(-2), EndedAt = now.AddHours(-2),
+            };
+            db.AlertExcursions.AddRange(notice, testFire);
+            db.AlertInstances.AddRange(
+                new AlertInstanceEntity { Id = Guid.CreateVersion7(), AlertExcursionId = notice.Id, TriggeredAt = now.AddHours(-2) },
+                new AlertInstanceEntity
+                {
+                    Id = Guid.CreateVersion7(), AlertExcursionId = testFire.Id, TriggeredAt = now.AddHours(-2),
+                    ResolvedAt = now.AddHours(-2), Status = "test", IsTest = true,
                 });
 
             // A window on now, one that ran out three days ago, one turned off three days ago with no expiry (hidden from
@@ -237,6 +240,7 @@ public class RecordDatasetPostgresTests(RecordDatasetPostgresTests.Database data
             .AddSingleton<Nocturne.Core.Contracts.Repositories.ISystemEventRepository>(new SystemEventRepository(factory))
             .AddSingleton<Nocturne.Core.Contracts.Alerts.IDndWindowRepository>(new DndWindowRepository(factory))
             .AddSingleton<Nocturne.Core.Contracts.Repositories.ISleepSessionRepository>(new SleepSessionRepository(factory))
+            .AddSingleton<Nocturne.Core.Contracts.Repositories.ITrackerRepository>(new TrackerRepository(factory))
             .AddSingleton<Nocturne.Core.Contracts.Repositories.IBodyWeightRepository>(
                 new Nocturne.Infrastructure.Data.Repositories.Health.BodyWeightRepository(factory, TimeProvider.System))
             .BuildServiceProvider();
@@ -255,14 +259,7 @@ public class RecordDatasetPostgresTests(RecordDatasetPostgresTests.Database data
         await using (var conn = new NpgsqlConnection(database.MigratorConnectionString))
         {
             await conn.OpenAsync();
-            await using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
-                INSERT INTO tenants (id, slug, display_name, is_active, sys_created_at, sys_updated_at)
-                VALUES (@id, @slug, 'report-records-more', true, now(), now())
-                """;
-            cmd.Parameters.AddWithValue("id", tenant);
-            cmd.Parameters.AddWithValue("slug", $"report-records-{tenant:N}");
-            await cmd.ExecuteNonQueryAsync();
+            await conn.SeedTenantAsync(tenant, $"report-records-{tenant:N}", "report-records-more");
         }
         if (seed is not null)
         {
@@ -414,14 +411,7 @@ public class RecordDatasetPostgresTests(RecordDatasetPostgresTests.Database data
         await using (var conn = new NpgsqlConnection(database.MigratorConnectionString))
         {
             await conn.OpenAsync();
-            await using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
-                INSERT INTO tenants (id, slug, display_name, is_active, sys_created_at, sys_updated_at)
-                VALUES (@id, @slug, 'report-records-empty', true, now(), now())
-                """;
-            cmd.Parameters.AddWithValue("id", empty);
-            cmd.Parameters.AddWithValue("slug", $"report-records-{empty:N}");
-            await cmd.ExecuteNonQueryAsync();
+            await conn.SeedTenantAsync(empty, $"report-records-{empty:N}", "report-records-empty");
         }
 
         foreach (var name in Names)

@@ -39,7 +39,7 @@ export function pageArticles(): HelpArticle[] {
       "Each goal uses the person's recorded glucose and treatment data for one measure, target value, and time window. The server calculates whether it is met, its distance from the target, and its change.",
       "Select a goal in the strip to inspect its trajectory and record. People with the required access can set or propose a goal, answer a proposal, add a next step, or retire a goal. Past goals and declined proposals are in the history sheet.",
       "Goals give context to the person's reports and can appear under report figures. A proposal does not become an active goal until someone with permission accepts it.",
-      "A goal can be uncheckable when the reader lacks access to the underlying data or when there are too few records. A trend describes recorded data; it does not predict future results or replace clinical advice.",
+      "A goal can be uncheckable when the reader lacks access to the underlying data or when there are too few records. A trend describes recorded data. It does not predict future results or replace clinical advice.",
       ["/reports", "/settings/members", "/help/getting-started"]
     ),
     withDetails(

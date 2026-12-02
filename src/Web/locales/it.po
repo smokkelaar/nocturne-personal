@@ -63491,6 +63491,9 @@ msgstr ""
 msgid "Goals give context to the person's reports and can appear under report figures. A proposal does not become an active goal until someone with permission accepts it."
 msgstr ""
 
+#~ msgid "A goal can be uncheckable when the reader lacks access to the underlying data or when there are too few records. A trend describes recorded data; it does not predict future results or replace clinical advice."
+#~ msgstr ""
+
 #: src/lib/help/pages.svelte.ts
-msgid "A goal can be uncheckable when the reader lacks access to the underlying data or when there are too few records. A trend describes recorded data; it does not predict future results or replace clinical advice."
+msgid "A goal can be uncheckable when the reader lacks access to the underlying data or when there are too few records. A trend describes recorded data. It does not predict future results or replace clinical advice."
 msgstr ""

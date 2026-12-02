@@ -1,12 +1,9 @@
-using Microsoft.Extensions.DependencyInjection;
-using Nocturne.API.Configuration;
 using Nocturne.API.Services.Alerts.Conditions;
 using Nocturne.API.Services.Glucose;
 using Nocturne.API.Services.Monitoring;
 using Nocturne.Core.Clinical.LoopAnalysis;
 using Nocturne.Core.Constants;
 using Nocturne.Core.Contracts.Alerts;
-using Nocturne.Core.Contracts.Glucose;
 using Nocturne.Core.Contracts.Treatments;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Alerts;
@@ -605,7 +602,7 @@ internal sealed class SensorContextEnricher : ISensorContextEnricher
         try
         {
             var result = await _deps.Iob.CalculateTotalAsync(
-                inputs.Boluses, inputs.TempBasals, now.ToMills(), live: live, ct: ct);
+                inputs.Boluses, inputs.TempBasals, inputs.Suspensions, now.ToMills(), live: live, ct: ct);
             _logger.LogDebug(
                 "IOB compute @ {Now}: boluses={BolusCount}, tempBasals={TempBasalCount}, result.Iob={Iob}, source={Source}",
                 now, inputs.Boluses.Count, inputs.TempBasals.Count, result.Iob, result.Source ?? "(none)");
@@ -623,7 +620,7 @@ internal sealed class SensorContextEnricher : ISensorContextEnricher
         try
         {
             var result = await _deps.Cob.CalculateTotalAsync(
-                inputs.CarbIntakes, inputs.Boluses, inputs.TempBasals, now.ToMills(), live: live, ct: ct);
+                inputs.CarbIntakes, inputs.Boluses, inputs.TempBasals, inputs.Suspensions, now.ToMills(), live: live, ct: ct);
             _logger.LogDebug(
                 "COB compute @ {Now}: carbIntakes={CarbCount}, result.Cob={Cob}, source={Source}",
                 now, inputs.CarbIntakes.Count, result.Cob, result.Source ?? "(none)");

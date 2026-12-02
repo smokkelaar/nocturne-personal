@@ -1,14 +1,10 @@
-using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
-using Moq;
 using Nocturne.API.Services.ChartData;
 using Nocturne.API.Services.V4;
 using Nocturne.Core.Clinical.LoopAnalysis;
 using Nocturne.Core.Contracts.Profiles.Resolvers;
-using Nocturne.Core.Models;
 using Nocturne.Core.Models.Basal;
 using Nocturne.Core.Models.V4;
-using Xunit;
 
 namespace Nocturne.API.Tests.Services.Analytics;
 
@@ -30,7 +26,7 @@ public class LoopAnalysisTempBasalCancelTests
             correlationId: null);
 
         var (clipped, evidence) = NetInsulinAboveSchedule.ClipTempBasals(
-            [Temp(From, 30), cancel, Temp(From + 40 * Minute, 20)], To);
+            [Temp(From, 30), cancel, Temp(From + 40 * Minute, 20)], PumpSuspensions.None, To);
         var settings = new Mock<ITherapySettingsResolver>();
         settings.Setup(s => s.HasDataAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
         var schedule = new Mock<IBasalSegmentService>();

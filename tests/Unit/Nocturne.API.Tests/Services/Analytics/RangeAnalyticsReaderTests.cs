@@ -1,17 +1,14 @@
-using FluentAssertions;
 using Microsoft.Extensions.Logging;
-using Moq;
 using Nocturne.API.Services.Analytics;
 using Nocturne.API.Tests.TestDoubles;
 using Nocturne.Core.Clinical.Statistics;
 using Nocturne.Core.Contracts.Profiles.Resolvers;
 using Nocturne.Core.Contracts.Repositories;
 using Nocturne.Core.Contracts.V4.Repositories;
-using Nocturne.Core.Models;
 using Nocturne.Core.Models.V4;
 using Nocturne.Infrastructure.Data.Services;
+using Nocturne.Tests.Shared.Mocks;
 using Npgsql;
-using Xunit;
 
 namespace Nocturne.API.Tests.Services.Analytics;
 
@@ -27,7 +24,7 @@ public class RangeAnalyticsReaderTests
     private readonly Mock<ICarbIntakeRepository> _carbs = new();
     private readonly Mock<ITempBasalRepository> _tempBasals = new();
     private readonly Mock<IBasalInjectionRepository> _injections = new();
-    private readonly Mock<IStateSpanRepository> _stateSpans = new();
+    private readonly Mock<IStateSpanRepository> _stateSpans = MockStateSpans.Empty();
     private readonly Mock<ITherapySettingsResolver> _therapy = new();
     private readonly Mock<IActiveProfileResolver> _profiles = new();
     private readonly Mock<ITargetRangeScheduleRepository> _targetRanges = new();
@@ -228,7 +225,9 @@ public class RangeAnalyticsReaderTests
         var unfilled = _insulinDelivery.Calculate(await _insulinDelivery.ReadDeliveryRecordsAsync(Start, End, CancellationToken.None), Start, End);
 
         _therapy.Verify(r => r.HasDataAsync(It.IsAny<CancellationToken>()), Times.Never);
-        _stateSpans.Invocations.Should().BeEmpty();
+        _stateSpans.Verify(r => r.GetByCategories(
+            It.Is<IEnumerable<StateSpanCategory>>(c => c.Contains(StateSpanCategory.Override)),
+            It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()), Times.Never);
         unfilled.Should().BeEquivalentTo(filled, options => options
             .Excluding(s => s.ScheduledBasal)
             .Excluding(s => s.AdditionalBasal)

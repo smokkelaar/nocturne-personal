@@ -1,6 +1,7 @@
-using Nocturne.Core.Contracts.Analytics;
+using Nocturne.Core.Clinical.LoopAnalysis;
 using Nocturne.Core.Clinical.Statistics;
 using Nocturne.Core.Clinical.Treatments;
+using Nocturne.Core.Contracts.Analytics;
 using Nocturne.Core.Contracts.Profiles.Resolvers;
 using Nocturne.Core.Contracts.Repositories;
 using Nocturne.Core.Contracts.V4.Repositories;
@@ -10,10 +11,12 @@ using Nocturne.Core.Models.V4;
 
 namespace Nocturne.API.Services.Analytics;
 
+/// <summary>The insulin records of a read; <see cref="Suspensions"/> cover the time <see cref="TempBasals"/> were read over.</summary>
 public readonly record struct InsulinRecords(
     List<Bolus> ManualBoluses,
     List<Bolus> AlgorithmBoluses,
     List<TempBasal> TempBasals,
+    PumpSuspensions Suspensions,
     List<BasalInjection> BasalInjections);
 
 /// <summary>The records <see cref="InsulinDeliveryReader.Calculate"/> computes the insulin delivery figures from.</summary>
@@ -115,6 +118,11 @@ public sealed class InsulinDeliveryReader(
     public Task<IEnumerable<TempBasal>> ReadTempBasalsAsync(DateTime from, DateTime to, CancellationToken ct) =>
         ReadTempBasalsAsync(tempBasalRepository, from, to, ct);
 
+    /// <inheritdoc cref="StatisticsService.ReadPumpSuspensionsAsync"/>
+    public Task<PumpSuspensions> ReadPumpSuspensionsAsync(DateTime windowStart, DateTime to, CancellationToken ct) =>
+        StatisticsService.ReadPumpSuspensionsAsync(
+            stateSpanRepository, tempBasalRepository, bolusRepository, windowStart, to, ct);
+
     /// <inheritdoc cref="ReadTempBasalsAsync(DateTime, DateTime, CancellationToken)"/>
     public static Task<IEnumerable<TempBasal>> ReadTempBasalsAsync(
         ITempBasalRepository repository, DateTime from, DateTime to, CancellationToken ct) =>
@@ -133,6 +141,47 @@ public sealed class InsulinDeliveryReader(
         CancellationToken ct,
         IEnumerable<ScaleFactorInterval>? overrides = null) =>
         new(profile, overrides ?? await ScheduledBasal.OverridesAsync(stateSpans, from, to, ct));
+
+    /// <summary>
+    /// One <see cref="TempBasalOrigin.Scheduled"/> temp basal per step of <see cref="ScheduledBasal"/> over
+    /// <c>[startUtc, endUtc]</c>, leaving out the time of <paramref name="suspensions"/>: a suspended pump
+    /// delivers nothing, and <see cref="StatisticsService.ClipOverlappingTempBasals"/> reads a suspension as
+    /// no delivery; <paramref name="untilMills"/> bounds a suspension still open. The schedule is the
+    /// profile's, read by <see cref="ReadProfileBasalSegmentsAsync"/> unless the caller passes
+    /// <paramref name="profileSegments"/>, under the override scale factors, which the caller may pass as
+    /// <paramref name="overrides"/>.
+    /// </summary>
+    public async Task<List<TempBasal>> ScheduledBasalPiecesAsync(
+        DateTime startUtc,
+        DateTime endUtc,
+        PumpSuspensions suspensions,
+        long untilMills,
+        CancellationToken ct,
+        IReadOnlyList<BasalSegment>? profileSegments = null,
+        IReadOnlyList<ScaleFactorInterval>? overrides = null)
+    {
+        var scheduled = await ScheduledBasalAsync(
+            stateSpanRepository,
+            profileSegments ?? await ReadProfileBasalSegmentsAsync(startUtc, endUtc, ct),
+            startUtc.ToMills(),
+            endUtc.ToMills(),
+            ct,
+            overrides);
+        var suspended = IntervalSet.Of(
+            suspensions.Until(untilMills).Select(s => new MillsInterval(s.StartMills, s.EndMills!.Value)));
+        var pieces = new List<TempBasal>();
+        foreach (var step in scheduled.Segments([]))
+        {
+            suspended.ForEachGap(step.Start, step.End, (start, end) => pieces.Add(new TempBasal
+            {
+                StartTimestamp = start.ToUtcDateTime(),
+                EndTimestamp = end.ToUtcDateTime(),
+                Rate = step.Rate,
+                Origin = TempBasalOrigin.Scheduled,
+            }));
+        }
+        return pieces;
+    }
 
     /// <summary>
     /// Reads the profile's basal schedule over the window, none when the tenant has no therapy
@@ -214,6 +263,7 @@ public sealed class InsulinDeliveryReader(
             records.Insulin.ManualBoluses,
             records.Insulin.AlgorithmBoluses,
             records.Insulin.TempBasals,
+            records.Insulin.Suspensions,
             records.Carbs,
             startDate,
             endDate,
@@ -244,13 +294,15 @@ public sealed class InsulinDeliveryReader(
     {
         var algorithmTask = bolusRepository.GetAsync(from, to, null, null, int.MaxValue, descending: false, kind: BolusKind.Algorithm, ct: ct);
         var tempBasalTask = ReadTempBasalsAsync(from, to, ct);
+        var suspensionTask = ReadPumpSuspensionsAsync(from, to, ct);
 
-        await Task.WhenAll([manualTask, algorithmTask, tempBasalTask, injectionTask, .. alongside]);
+        await Task.WhenAll([manualTask, algorithmTask, tempBasalTask, suspensionTask, injectionTask, .. alongside]);
 
         return new InsulinRecords(
             (await manualTask).ToList(),
             (await algorithmTask).ToList(),
             (await tempBasalTask).ToList(),
+            await suspensionTask,
             (await injectionTask).ToList());
     }
 }

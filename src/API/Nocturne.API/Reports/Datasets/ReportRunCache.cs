@@ -3,7 +3,6 @@ using Nocturne.API.Controllers.V4.Base;
 using Nocturne.API.Services.Analytics;
 using Nocturne.Core.Clinical.Statistics;
 using Nocturne.Core.Contracts.Analytics;
-using Nocturne.Core.Contracts.Glucose;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.V4;
@@ -12,7 +11,7 @@ namespace Nocturne.API.Reports.Datasets;
 
 /// <summary>
 /// What one report run has read, so a query is read once however many panels, layers and derived
-/// sources name it: a dataset query by its key (<see cref="ReportReadKey"/>), and below that the
+/// sources name it: a dataset query by its key (<see cref="ReportSpecValidator.ReadKey"/>), and below that the
 /// readings and their analysis (<see cref="RangeAnalyticsReader.Analyse"/>) and the dashboard chart payload by range,
 /// which several datasets share. The audit counts each read once. One per run (<see cref="ReportRunContext.Cache"/>);
 /// the layers run in turn, so it is not locked.
@@ -47,16 +46,17 @@ internal sealed class ReportRunCache
     internal static readonly TimeSpan MaxGlucoseReadSpan = TimeSpan.FromDays(V4ReadLimits.MaxAnalyticsSpanDays);
 
     /// <summary>
-    /// The most raw glucose readings one run holds (<see cref="GlucoseAsync"/>), counted over every read it keeps. It is
+    /// The most glucose points one run holds, counted over every read it keeps: the raw readings (<see cref="GlucoseAsync"/>)
+    /// and the glucose points of every chart payload (<see cref="ChartAsync"/>), against one budget. It is
     /// sized for the longest read a run makes, a <c>rolling_figures</c> range of
     /// <see cref="RollingFiguresParameters.MaxRangeDays"/> days and a window of <see cref="RollingFiguresParameters.MaxWindowDays"/>
     /// (273 days), from a sensor that reads each minute, with one more day of readings for the read's inclusive ends and
     /// a sensor that reads a little more often. A read that would hold more is refused (<see cref="ReportReadTooLargeException"/>).
     /// </summary>
     /// <remarks>
-    /// It bounds this list only. The chart payload (<see cref="ChartAsync"/>), the dataset outputs and the insulin and
-    /// carb records are held outside it. A pump records insulin and carbs at most each few minutes, and counting them
-    /// would refuse the read the limit is sized for, for a reader of treatments.
+    /// The chart payload's IOB, COB and basal series and markers, the dataset outputs and the insulin and carb records are
+    /// held outside it. A pump records insulin and carbs at most each few minutes, and counting them would refuse the read
+    /// the limit is sized for, for a reader of treatments.
     /// </remarks>
     internal const int MaxHeldReadings = (RollingFiguresParameters.MaxRangeDays + RollingFiguresParameters.MaxWindowDays + 1) * 24 * 60;
 
@@ -66,6 +66,7 @@ internal sealed class ReportRunCache
     private Task<TargetRangeSchedule?>? _schedule;
     private readonly Dictionary<(long From, long To), ExtendedGlucoseAnalytics> _analysis = [];
     private readonly Dictionary<(long From, long To), DashboardChartData> _chart = [];
+    private readonly HashSet<(long From, long To)> _chartRefused = [];
     private TenantClock? _clock;
     private IServiceProvider? _reader;
 
@@ -88,6 +89,8 @@ internal sealed class ReportRunCache
     /// that failed or ran out of time stays so for every layer that names it; it is not read again.
     /// </summary>
     /// <param name="countKey">The key the read counts under (<see cref="ReportSpecValidator.CountKey"/>).</param>
+    /// <param name="key">The key the read is held under, which every layer naming the same query shares.</param>
+    /// <param name="read">Reads the output; run only when no earlier call named <paramref name="key"/>.</param>
     public Task<ReportDatasetOutput> ReadAsync(string key, string countKey, Func<Task<ReportDatasetOutput>> read)
     {
         _counted.Add(countKey);
@@ -122,8 +125,8 @@ internal sealed class ReportRunCache
     /// <see cref="ReportDatasetRequest.MaxWholeRows"/> rows. Every row filter the repository applies is a property of the
     /// row alone, so the rows of a range inside a read are the rows a read of that range returns.
     /// </remarks>
-    /// <exception cref="ReportReadTooLargeException">The read, with the reads it does not replace, holds more than
-    /// <see cref="MaxHeldReadings"/> readings.</exception>
+    /// <exception cref="ReportReadTooLargeException">The read, with the reads it does not replace and the chart payloads
+    /// held, holds more than <see cref="MaxHeldReadings"/> glucose points.</exception>
     public async Task<IReadOnlyList<SensorGlucose>> GlucoseAsync(ReportDatasetRequest request, CancellationToken cancellationToken)
     {
         var services = ReaderOf(request);
@@ -132,7 +135,7 @@ internal sealed class ReportRunCache
         if (_glucose.Find(r => r.From <= from && to <= r.To) is { } held)
             return held.Slice(from, to);
 
-        var kept = _glucose.Where(r => !(from <= r.From && r.To <= to)).Sum(r => r.Rows.Length);
+        var kept = _glucose.Where(r => !(from <= r.From && r.To <= to)).Sum(r => r.Rows.Length) + ChartGlucosePoints;
         var rows = await ReadGlucoseAsync(
             services.GetRequiredService<ISensorGlucoseRepository>(), from, to, _maxHeldReadings - kept, cancellationToken);
         if (rows.Length > 0)
@@ -219,7 +222,7 @@ internal sealed class ReportRunCache
     }
 
     /// <summary>
-    /// The insulin and carb records over the request's range as <see cref="InsulinDeliveryReader.ReadDeliveryRecordsAsync"/>
+    /// The insulin and carb records over the request's range as <see cref="InsulinDeliveryReader.ReadDeliveryRecordsAsync(DateTime, DateTime, CancellationToken)"/>
     /// reads them. A range inside one already read is taken from that read; any other is read, and recorded for the
     /// audit, once.
     /// </summary>
@@ -257,6 +260,7 @@ internal sealed class ReportRunCache
                     Within(insulin.ManualBoluses, b => b.Timestamp, from),
                     Within(insulin.AlgorithmBoluses, b => b.Timestamp, from),
                     Within(insulin.TempBasals, t => t.StartTimestamp, StatisticsService.TempBasalReadStart(from)),
+                    insulin.Suspensions,
                     Within(insulin.BasalInjections, i => i.Timestamp, from)),
                 Within(Records.Carbs, c => c.Timestamp, from));
         }
@@ -301,21 +305,33 @@ internal sealed class ReportRunCache
     /// for the caller as its endpoint redacts (<see cref="ChartDataReadScopeGuard"/>). Nothing is
     /// recorded here: each dataset records what it serves of it.
     /// </summary>
+    /// <exception cref="ReportReadTooLargeException">The payload's glucose points, with the readings and chart payloads
+    /// held, are more than <see cref="MaxHeldReadings"/>; the payload is not kept, and asking for the range again is refused
+    /// without reading it.</exception>
     public async Task<DashboardChartData> ChartAsync(ReportDatasetRequest request, CancellationToken cancellationToken)
     {
         ReaderOf(request);
         var key = Key(request);
         if (_chart.TryGetValue(key, out var cached))
             return cached;
+        if (_chartRefused.Contains(key))
+            throw new ReportReadTooLargeException();
 
         var data = await request.Services.GetRequiredService<IChartDataService>().GetDashboardChartDataAsync(
             request.From.ToUnixTimeMilliseconds(), request.To.ToUnixTimeMilliseconds(), ChartIntervalMinutes,
             includeHealthSeries: false, cancellationToken);
         data = ChartDataReadScopeGuard.Redact(data, request.GrantedScopes);
         data.TrackerMarkers = [];
+        if (_glucose.Sum(r => r.Rows.Length) + ChartGlucosePoints + data.GlucoseData.Count > _maxHeldReadings)
+        {
+            _chartRefused.Add(key);
+            throw new ReportReadTooLargeException();
+        }
         _chart[key] = data;
         return data;
     }
+
+    private int ChartGlucosePoints => _chart.Values.Sum(c => c.GlucoseData.Count);
 
     private static (long, long) Key(ReportDatasetRequest request) =>
         (request.From.ToUnixTimeMilliseconds(), request.To.ToUnixTimeMilliseconds());

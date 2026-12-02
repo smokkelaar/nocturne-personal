@@ -46,6 +46,7 @@ public class IobCalculator(
     public async Task<IobResult> CalculateTotalAsync(
         List<Bolus> boluses,
         List<TempBasal>? tempBasals,
+        PumpSuspensions suspensions,
         long time,
         long? deliveredUntil = null,
         bool live = false,
@@ -68,19 +69,25 @@ public class IobCalculator(
             return deviceResult;
         }
 
-        return await LocalTotalAsync(bolusResult, tempBasals, time, deliveredUntil, ct);
+        return await LocalTotalAsync(bolusResult, tempBasals, suspensions, time, deliveredUntil, ct);
     }
 
     /// <inheritdoc />
     public Task<IobResult> CalculateFromTreatmentsAsync(
-        List<Bolus> boluses, List<TempBasal>? tempBasals, long time, CancellationToken ct = default) =>
-        LocalTotalAsync(boluses?.Any() == true ? FromBoluses(boluses, time) : null, tempBasals, time, null, ct);
+        List<Bolus> boluses, List<TempBasal>? tempBasals, PumpSuspensions suspensions, long time, CancellationToken ct = default) =>
+        LocalTotalAsync(boluses?.Any() == true ? FromBoluses(boluses, time) : null, tempBasals, suspensions, time, null, ct);
 
     private async Task<IobResult> LocalTotalAsync(
-        IobResult? bolusResult, List<TempBasal>? tempBasals, long time, long? deliveredUntil, CancellationToken ct)
+        IobResult? bolusResult,
+        List<TempBasal>? tempBasals,
+        PumpSuspensions suspensions,
+        long time,
+        long? deliveredUntil,
+        CancellationToken ct)
     {
-        var basalResult = tempBasals?.Any() == true
-            ? await FromTempBasalsAsync(tempBasals, time, Math.Min(deliveredUntil ?? time, time), ct)
+        var cutoff = Math.Min(deliveredUntil ?? time, time);
+        var basalResult = tempBasals?.Any() == true || suspensions.Until(cutoff).Any()
+            ? await FromTempBasalsAsync(tempBasals ?? [], suspensions, time, cutoff, ct)
             : null;
 
         return Total(bolusResult, basalResult);
@@ -279,9 +286,9 @@ public class IobCalculator(
     }
 
     private async Task<IobResult> FromTempBasalsAsync(
-        List<TempBasal> tempBasals, long time, long cutoff, CancellationToken ct)
+        List<TempBasal> tempBasals, PumpSuspensions suspensions, long time, long cutoff, CancellationToken ct)
     {
-        var pieces = StatisticsService.ClipOverlappingTempBasals(tempBasals, cutoff);
+        var pieces = StatisticsService.ClipOverlappingTempBasals(tempBasals, suspensions, cutoff);
         if (pieces.Count == 0 || pieces[0].StartMills >= cutoff)
         {
             return FromTempBasalsCore([], time, cutoff, 0, 0, (_, _) => 0);
@@ -308,6 +315,11 @@ public class IobCalculator(
     }
 
     /// <param name="pieces">As <see cref="StatisticsService.ClipOverlappingTempBasals"/> returns them: ordered by start, each with an end.</param>
+    /// <param name="time">The instant the IOB is read at; the insulin curve is evaluated here.</param>
+    /// <param name="cutoff">Where delivery stops, in Unix milliseconds; no later than <paramref name="time"/>.</param>
+    /// <param name="profileDia">The profile DIA in hours, which a piece with a curve of its own overrides.</param>
+    /// <param name="sens">The insulin sensitivity the net basal converts to glucose by.</param>
+    /// <param name="scheduledUnder">The scheduled rate under a piece at an instant.</param>
     private static IobResult FromTempBasalsCore(
         List<TempBasal> pieces,
         long time,

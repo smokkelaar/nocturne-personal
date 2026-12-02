@@ -54781,6 +54781,7 @@ msgstr "Goal: at least {0}, {1}. This report shows {2}."
 #: src/lib/components/people/PersonGoals.svelte
 #: src/lib/components/people/ReviewRow.svelte
 #: src/lib/components/people/people-column-text.svelte.ts
+#: src/lib/help/pages.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 msgid "Goals"
 msgstr "Goals"
@@ -63473,3 +63474,23 @@ msgstr "Nocturne may offer optional error reporting in the future. If we add a f
 #: src/routes/(legal)/privacy/+page.svelte
 msgid "<0>Current status:</0> Local page counts are available only when the operator enables them. Nocturne does not send error reports to the project developers by default."
 msgstr "<0>Current status:</0> Local page counts are available only when the operator enables them. Nocturne does not send error reports to the project developers by default."
+
+#: src/lib/help/pages.svelte.ts
+msgid "See a person's active goals, proposed changes, and progress over time."
+msgstr "See a person's active goals, proposed changes, and progress over time."
+
+#: src/lib/help/pages.svelte.ts
+msgid "Each goal uses the person's recorded glucose and treatment data for one measure, target value, and time window. The server calculates whether it is met, its distance from the target, and its change."
+msgstr "Each goal uses the person's recorded glucose and treatment data for one measure, target value, and time window. The server calculates whether it is met, its distance from the target, and its change."
+
+#: src/lib/help/pages.svelte.ts
+msgid "Select a goal in the strip to inspect its trajectory and record. People with the required access can set or propose a goal, answer a proposal, add a next step, or retire a goal. Past goals and declined proposals are in the history sheet."
+msgstr "Select a goal in the strip to inspect its trajectory and record. People with the required access can set or propose a goal, answer a proposal, add a next step, or retire a goal. Past goals and declined proposals are in the history sheet."
+
+#: src/lib/help/pages.svelte.ts
+msgid "Goals give context to the person's reports and can appear under report figures. A proposal does not become an active goal until someone with permission accepts it."
+msgstr "Goals give context to the person's reports and can appear under report figures. A proposal does not become an active goal until someone with permission accepts it."
+
+#: src/lib/help/pages.svelte.ts
+msgid "A goal can be uncheckable when the reader lacks access to the underlying data or when there are too few records. A trend describes recorded data; it does not predict future results or replace clinical advice."
+msgstr "A goal can be uncheckable when the reader lacks access to the underlying data or when there are too few records. A trend describes recorded data; it does not predict future results or replace clinical advice."

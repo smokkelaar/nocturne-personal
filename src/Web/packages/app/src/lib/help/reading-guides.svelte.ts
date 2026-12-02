@@ -1097,6 +1097,24 @@ export function readingGuides(): Record<string, ReadingGuide> {
         ],
       ]
     ),
+    "/settings/teams": entry(
+      "flow",
+      ["/settings/members", "/settings/access"],
+      [
+        [
+          "Find your team",
+          "The list shows the teams you belong to. Select one to review its groups and your access.",
+        ],
+        [
+          "Check your role",
+          "A manager can change team settings and invitations. Other members see only the actions their role allows.",
+        ],
+        [
+          "Check shared access",
+          "Team membership alone does not open a person's records. Their site must also grant access.",
+        ],
+      ]
+    ),
     "/settings/access": entry(
       "flow",
       ["/settings/account", "/settings/connectors", "/settings/members"],

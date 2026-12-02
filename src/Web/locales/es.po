@@ -18885,6 +18885,7 @@ msgstr "Oura"
 #~ msgstr ""
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/settings-navigation.svelte.ts
 #: src/routes/(authenticated)/settings/admin/invites/+page.svelte
 #: src/routes/(authenticated)/settings/teams/+page.svelte
@@ -64504,4 +64505,48 @@ msgstr ""
 
 #: src/lib/help/pages.svelte.ts
 msgid "A person may be absent because they have not shared access with you or because a filter excludes them. A group can hide people when their site does not grant you access. Missing uploads can leave review facts unavailable."
+msgstr ""
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Find your team"
+msgstr ""
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "The list shows the teams you belong to. Select one to review its groups and your access."
+msgstr ""
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Check your role"
+msgstr ""
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "A manager can change team settings and invitations. Other members see only the actions their role allows."
+msgstr ""
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Check shared access"
+msgstr ""
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Team membership alone does not open a person's records. Their site must also grant access."
+msgstr ""
+
+#: src/lib/help/settings.svelte.ts
+msgid "See the teams you belong to and open a team to manage its shared work."
+msgstr ""
+
+#: src/lib/help/settings.svelte.ts
+msgid "The list comes from your team memberships. Each team has its own managers, groups, invitations, and access rules."
+msgstr ""
+
+#: src/lib/help/settings.svelte.ts
+msgid "Select a team to review its details. If your account can create teams, enter a name to start one. Team managers can manage members, groups, invitations, and rules on the team page."
+msgstr ""
+
+#: src/lib/help/settings.svelte.ts
+msgid "Teams help people follow the sites they have permission to see. Their groups can also organize the People page."
+msgstr ""
+
+#: src/lib/help/settings.svelte.ts
+msgid "A team membership does not grant access to every person's records. Each person's site controls what the team and its members may see. Some controls are available only to managers."
 msgstr ""

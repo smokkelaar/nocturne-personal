@@ -45663,6 +45663,7 @@ msgstr "Nur Mitglieder, die die Einstellungen dieser Website verwalten dürfen, 
 
 #: src/lib/components/people/PeoplePage.svelte
 #: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/help/pages.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 msgid "People"
 msgstr "Personen"
@@ -63496,4 +63497,72 @@ msgstr ""
 
 #: src/lib/help/pages.svelte.ts
 msgid "A goal can be uncheckable when the reader lacks access to the underlying data or when there are too few records. A trend describes recorded data. It does not predict future results or replace clinical advice."
+msgstr ""
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Choose a goal"
+msgstr ""
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Select an active goal or proposal to see its measure, target, time window, and history."
+msgstr ""
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Read the progress"
+msgstr ""
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Compare the recorded result with the target and check whether enough data is available to assess it."
+msgstr ""
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Review the next step"
+msgstr ""
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "A permitted member can answer a proposal or add a next step. A trend is based on past records."
+msgstr ""
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Choose whose data to see"
+msgstr ""
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Use Everyone, a group, or a saved view. Search and filters can narrow the list further."
+msgstr ""
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Choose a time view"
+msgstr ""
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Now shows current facts. Review shows the selected period and the columns you choose."
+msgstr ""
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Open a person"
+msgstr ""
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Select a row for details. If a person is missing, check the filters and their sharing permissions."
+msgstr ""
+
+#: src/lib/help/pages.svelte.ts
+msgid "Find the people who share their sites with you and review the information you can access."
+msgstr ""
+
+#: src/lib/help/pages.svelte.ts
+msgid "The list comes from the sites you follow, your team groups, and each person's sharing permissions. Review columns use records available to your account for the selected period."
+msgstr ""
+
+#: src/lib/help/pages.svelte.ts
+msgid "Choose Everyone, a group, or a saved view. Search, filter, sort, and choose columns. Switch between Now and Review, then select a person to open their details. You can save your own view and manage flag rules here."
+msgstr ""
+
+#: src/lib/help/pages.svelte.ts
+msgid "A person's shared records can lead you to their site, reports, and goals. Saved views keep your search, filters, sort, period, and columns for later visits."
+msgstr ""
+
+#: src/lib/help/pages.svelte.ts
+msgid "A person may be absent because they have not shared access with you or because a filter excludes them. A group can hide people when their site does not grant you access. Missing uploads can leave review facts unavailable."
 msgstr ""

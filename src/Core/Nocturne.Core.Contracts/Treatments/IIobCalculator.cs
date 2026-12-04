@@ -38,7 +38,12 @@ public interface IIobCalculator
         List<Bolus> boluses, List<TempBasal>? tempBasals, PumpSuspensions suspensions, long time, CancellationToken ct = default);
 
     IobResult FromBoluses(List<Bolus> boluses, long currentTime);
-    IobContribution CalcBolus(Bolus bolus, long currentTime);
+
+    /// <summary>
+    /// What remains of <paramref name="bolus"/> at <paramref name="currentTime"/>; null when it has no
+    /// curve of its own and no insulin action time is set.
+    /// </summary>
+    IobContribution? CalcBolus(Bolus bolus, long currentTime);
 
     // --- Async-free overloads for the chart IOB/COB tick loop ---
     // These resolve DIA, peak and sensitivity from a pre-built, in-memory <see cref="TherapySnapshot"/>
@@ -47,7 +52,7 @@ public interface IIobCalculator
     // round trip; see IobCobSeries.
 
     /// <inheritdoc cref="CalcBolus(Bolus, long)"/>
-    IobContribution CalcBolus(Bolus bolus, TherapySnapshot snapshot, long time);
+    IobContribution? CalcBolus(Bolus bolus, TherapySnapshot snapshot, long time);
 
     /// <inheritdoc cref="FromBoluses(List{Bolus}, long)"/>
     IobResult FromBoluses(List<Bolus> boluses, TherapySnapshot snapshot, long time);
@@ -60,14 +65,15 @@ public interface IIobCalculator
     /// does not clip, since the tick loop calls it for every tick over the same pieces.</param>
     /// <param name="scheduledUnder">The scheduled rate under a piece at an instant, as
     /// <c>ScheduledBasal.Under</c> gives it. It is read under every chunk delivered before
-    /// <paramref name="deliveredUntil"/>.</param>
+    /// <paramref name="deliveredUntil"/>; null where no schedule is in force, and that chunk then adds
+    /// no net basal (see <c>IobCalculator.CalcNetBasal</c>).</param>
     /// <param name="snapshot">The therapy settings in force at <paramref name="time"/>.</param>
     /// <param name="time">The instant IOB is read at, in Unix milliseconds.</param>
     /// <param name="deliveredUntil">When delivery stops, in Unix milliseconds.</param>
     IobResult FromTempBasals(
         List<TempBasal> pieces,
         TherapySnapshot snapshot,
-        Func<TempBasal, long, double> scheduledUnder,
+        Func<TempBasal, long, double?> scheduledUnder,
         long time,
         long deliveredUntil);
 }

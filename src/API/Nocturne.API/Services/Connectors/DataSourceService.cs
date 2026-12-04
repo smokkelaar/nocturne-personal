@@ -503,6 +503,13 @@ public class DataSourceService : IDataSourceService
             },
             new()
             {
+                Id = "rockit",
+                Platform = UploaderPlatform.Mobile,
+                Category = UploaderCategory.AidSystem,
+                Icon = "device",
+            },
+            new()
+            {
                 Id = "nightscout-uploader",
                 Platform = UploaderPlatform.Android,
                 Category = UploaderCategory.Uploader,
@@ -661,6 +668,14 @@ public class DataSourceService : IDataSourceService
             info.Category = "aid-system";
             info.Icon = "iaps";
             info.Description = "iAPS iOS AID System";
+        }
+        else if (lowerDevice.Contains("rockit"))
+        {
+            info.Name = "Rockit";
+            info.SourceType = "rockit";
+            info.Category = "aid-system";
+            info.Icon = "device";
+            info.Description = "Rockit AID System";
         }
         else if (lowerDevice.Contains("dexcom"))
         {
@@ -1192,9 +1207,10 @@ public class DataSourceService : IDataSourceService
         CancellationToken cancellationToken = default
     )
     {
-        var sgTimestamp = await _sensorGlucose.GetLatestTimestampAsync(dataSource, cancellationToken);
-        var mgTimestamp = await _meterGlucose.GetLatestTimestampAsync(dataSource, cancellationToken);
-        var calTimestamp = await _calibrations.GetLatestTimestampAsync(dataSource, cancellationToken);
+        var notAfter = DeviceClockSkew.LatestCredible(_time.GetUtcNow().UtcDateTime);
+        var sgTimestamp = await _sensorGlucose.GetLatestTimestampAsync(dataSource, notAfter, cancellationToken);
+        var mgTimestamp = await _meterGlucose.GetLatestTimestampAsync(dataSource, notAfter, cancellationToken);
+        var calTimestamp = await _calibrations.GetLatestTimestampAsync(dataSource, notAfter, cancellationToken);
 
         return new[] { sgTimestamp, mgTimestamp, calTimestamp }
             .Where(t => t.HasValue)

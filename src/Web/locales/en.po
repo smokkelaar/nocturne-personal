@@ -505,9 +505,9 @@ msgstr "Or enter this secret manually:"
 #: src/lib/components/account/TotpSetupDialog.svelte
 #: src/lib/components/alerts/ChannelsSection.svelte
 #: src/lib/components/members/CreateInviteCard.svelte
+#: src/lib/components/teams/InviteDialog.svelte
 #: src/routes/(authenticated)/settings/account/+page.svelte
 #: src/routes/(authenticated)/settings/admin/invites/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
 msgid "Label (optional)"
 msgstr "Label (optional)"
 
@@ -562,7 +562,12 @@ msgstr "Verification code"
 #: src/lib/components/settings/LinkedOidcIdentities.svelte
 #: src/lib/components/settings/LinkedOidcIdentities.svelte
 #: src/lib/components/support/IssueCreatorDialog.svelte
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/AddToGroupDialog.svelte
+#: src/lib/components/teams/InviteDialog.svelte
+#: src/lib/components/teams/InviteDialog.svelte
+#: src/lib/components/teams/StaffReachLine.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
+#: src/lib/components/teams/TeamGroupsList.svelte
 #: src/lib/components/teams/TeamStaffSection.svelte
 #: src/lib/components/tenants/SiteAddressCard.svelte
 #: src/lib/components/trackers/CreateTrackersFromLegacyDialog.svelte
@@ -589,6 +594,7 @@ msgstr "Verification code"
 #: src/routes/(authenticated)/settings/account/+page.svelte
 #: src/routes/(authenticated)/settings/admin/tenants/+page.svelte
 #: src/routes/(authenticated)/settings/admin/tenants/+page.svelte
+#: src/routes/(authenticated)/settings/teams/+page.svelte
 #: src/routes/(authenticated)/trackers/+page.svelte
 #: src/routes/(unauthenticated)/setup/hub/HubBasics.svelte
 msgid "Cancel"
@@ -753,6 +759,7 @@ msgstr "Enable"
 #: src/lib/components/admin/OidcProvidersTabContent.svelte
 #: src/lib/components/members/MemberCard.svelte
 #: src/lib/components/reports/ReportPageSwitcher.svelte
+#: src/lib/components/teams/TeamStaffSection.svelte
 #: src/routes/(authenticated)/clock/+page.svelte
 #: src/routes/(authenticated)/settings/integrations/discord/+page.svelte
 msgid "Edit"
@@ -842,7 +849,6 @@ msgstr "Update role details and permissions."
 #: src/routes/(authenticated)/community/translations/[locale]/+page.svelte
 #: src/routes/(authenticated)/reports/custom/+page.svelte
 #: src/routes/(authenticated)/reports/custom/[id]/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
 msgid "Name"
 msgstr "Name"
 
@@ -1021,7 +1027,7 @@ msgstr "Connection test failed"
 #. 0: formatList((team.roles ?? []).flatMap((r) => r.name ?? []))
 #. 0: formatList(site.roleNames ?? [])
 #: src/lib/components/members/TeamAccessCard.svelte
-#: src/lib/components/teams/TeamSitesSection.svelte
+#: src/lib/components/teams/TeamSiteTerms.svelte
 msgid "Roles: {0}"
 msgstr "Roles: {0}"
 
@@ -1173,6 +1179,7 @@ msgstr "Previous"
 #: ../cms/src/translations/TranslationEditor.svelte
 #: src/lib/coach-marks/copy.svelte.ts
 #: src/lib/components/alerts/AlertHistoryCard.svelte
+#: src/lib/components/teams/InviteDialog.svelte
 #: src/routes/(authenticated)/alerts/history/+page.svelte
 #: src/routes/(unauthenticated)/start/+page@.svelte
 #: src/routes/(unauthenticated)/start/+page@.svelte
@@ -1215,13 +1222,9 @@ msgstr "<0/> Acknowledge"
 msgid "No condition configured"
 msgstr "No condition configured"
 
-#. 0: mins
 #. 0: facts.googleHealthSyncIntervalMinutes
-#. 0: minutes
 #. 0: toleranceMinutes
-#: src/lib/components/alerts/DndPanel.svelte
 #: src/lib/components/help/HelpReference.svelte
-#: src/lib/components/reports/custom/workspace/workspace.svelte.ts
 #: src/routes/(authenticated)/reports/data-quality/cgm-comparison/+page.svelte
 msgid "{0} minutes"
 msgstr "{0} minutes"
@@ -1362,7 +1365,7 @@ msgstr "Severity"
 #: src/lib/components/reports/custom/workspace/SaveControl.svelte
 #: src/lib/components/settings/ClientDevices.svelte
 #: src/lib/components/settings/ConnectorConfigForm.svelte
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
 #: src/lib/components/teams/TeamStaffSection.svelte
 #: src/routes/(authenticated)/alerts/[id]/+page.svelte
 #: src/routes/(authenticated)/alerts/dnd/+page.svelte
@@ -1632,6 +1635,7 @@ msgstr "<0/> Continue with passkey"
 
 #: src/lib/coach-marks/copy.svelte.ts
 #: src/lib/components/auth/LoginForm.svelte
+#: src/lib/components/teams/InviteDialog.svelte
 msgid "Back"
 msgstr "Back"
 
@@ -1877,8 +1881,6 @@ msgstr "Avg TDD"
 #: src/lib/components/reports/RetrospectiveStats.svelte
 #: src/routes/(authenticated)/reports/+page.svelte
 #: src/routes/(authenticated)/reports/agp/+page.svelte
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
 #: src/routes/(authenticated)/settings/migration/NightscoutTransitionStatus.svelte
 msgid "No data"
 msgstr "No data"
@@ -1942,9 +1944,8 @@ msgstr "<0/> Copy recovery codes"
 msgid "Last pump sync"
 msgstr "Last pump sync"
 
-#: src/lib/components/reports/BasalRateChart.svelte
-msgid "BASAL"
-msgstr "BASAL"
+#~ msgid "BASAL"
+#~ msgstr "BASAL"
 
 #~ msgid "Add Element"
 #~ msgstr "Add Element"
@@ -2044,14 +2045,8 @@ msgstr "Show units"
 msgid "Hours"
 msgstr "Hours"
 
-#. 0: mins / 60; 1: mins > 60 ? "s" \\: ""
-#. 0: h; 1: h > 1 ? "s" \\: ""
-#. 0: h; 1: h > 1 ? "s" \\: ""
-#: src/lib/components/alerts/DndPanel.svelte
-#: src/lib/components/clock-builder/ElementInspector.svelte
-#: src/lib/components/clock-builder/ElementInspector.svelte
-msgid "{0} hour{1}"
-msgstr "{0} hour{1}"
+#~ msgid "{0} hour{1}"
+#~ msgstr "{0} hour{1}"
 
 #~ msgid "Format"
 #~ msgstr "Format"
@@ -2171,8 +2166,8 @@ msgstr "Height: {0}px"
 #: src/lib/components/reports/custom/workspace/ReportWorkspace.svelte
 #: src/lib/components/settings/RecoveryEmailSection.svelte
 #: src/lib/components/settings/TrustedDevices.svelte
+#: src/lib/components/teams/TeamManagersSection.svelte
 #: src/lib/components/teams/TeamStaffSection.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
 msgid "<0/> Remove"
 msgstr "<0/> Remove"
 
@@ -3085,6 +3080,7 @@ msgstr "Safe to run multiple times"
 #: src/lib/components/members/GuestLinksSection.svelte
 #: src/lib/components/reports/custom/workspace/SignalCatalogue.svelte
 #: src/lib/components/settings/ApiTokenCreateDialog.svelte
+#: src/lib/components/teams/InviteDialog.svelte
 #: src/lib/components/trackers/CreateTrackersFromLegacyDialog.svelte
 #: src/routes/(authenticated)/community/translations/[locale]/+page.svelte
 #: src/routes/(authenticated)/settings/account/+page.svelte
@@ -3404,7 +3400,10 @@ msgstr "IOB only"
 #: src/lib/components/dashboard/PredictionSettings.svelte
 #: src/lib/components/dashboard/glucose-chart/dialogs/DeliveryInspectionDialog.svelte
 #: src/lib/components/dashboard/glucose-chart/dialogs/DeliveryInspectionDialog.svelte
+#: src/lib/components/dashboard/glucose-chart/dialogs/DeliveryInspectionDialog.svelte
 #: src/lib/components/dashboard/glucose-chart/dialogs/GlucoseInspectionDialog.svelte
+#: src/lib/components/dashboard/glucose-chart/dialogs/GlucoseInspectionDialog.svelte
+#: src/lib/components/dashboard/glucose-chart/dialogs/TreatmentInspectionDialog.svelte
 #: src/lib/components/dashboard/glucose-chart/dialogs/TreatmentInspectionDialog.svelte
 #: src/lib/components/reports/RetrospectiveStats.svelte
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
@@ -3434,7 +3433,6 @@ msgid "30 min"
 msgstr "30 min"
 
 #: src/lib/components/dashboard/PredictionSettings.svelte
-#: src/lib/components/reports/custom/workspace/workspace.svelte.ts
 msgid "1 hour"
 msgstr "1 hour"
 
@@ -4066,6 +4064,7 @@ msgstr "Boost"
 #: src/lib/components/dashboard/glucose-chart/chart-labels.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
+#: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/therapy-timeline/TimelineStage.svelte
 #: src/lib/constants/scope-labels.svelte.ts
 #: src/lib/help/data-routes.svelte.ts
@@ -4284,7 +4283,6 @@ msgstr "Clock"
 
 #: src/lib/navigation/app-navigation.svelte.ts
 #: src/routes/(authenticated)/compatibility/[id]/+page.svelte
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
 msgid "Overview"
 msgstr "Overview"
 
@@ -4768,9 +4766,7 @@ msgstr "Accessed {0}{1}"
 #: src/lib/components/connectors/ConnectionDetailDialog.svelte
 #: src/lib/components/members/GuestLinksSection.svelte
 #: src/lib/components/settings/ClientDevices.svelte
-#: src/lib/components/teams/AccessLinksSection.svelte
-#: src/lib/components/teams/StaffInvitesSection.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/WaitingLinks.svelte
 msgid "<0/> Revoke"
 msgstr "<0/> Revoke"
 
@@ -5512,14 +5508,11 @@ msgstr "No basal or bolus treatments found in this period"
 
 #. 0: basalRate.toFixed(2)
 #. 0: basalRate.toFixed(2)
-#. 0: defaultRate.toFixed(2)
 #: src/lib/components/dashboard/glucose-chart/dialogs/DeliveryInspectionDialog.svelte
 #: src/lib/components/dashboard/glucose-chart/dialogs/GlucoseInspectionDialog.svelte
-#: src/lib/components/reports/BasalRateChart.svelte
 msgid "{0} U/hr"
 msgstr "{0} U/hr"
 
-#: src/lib/components/reports/BasalRateChart.svelte
 #: src/lib/components/reports/BasalRatePercentileChart.svelte
 msgid "No basal data available"
 msgstr "No basal data available"
@@ -5940,6 +5933,7 @@ msgstr "<0/> Try again"
 #: src/lib/components/people/PersonPanel.svelte
 #: src/lib/components/people/PersonProfile.svelte
 #: src/lib/components/reports/ResourceGuard.svelte
+#: src/lib/components/teams/PersonStaffPanel.svelte
 #: src/routes/(authenticated)/calendar/+page.svelte
 #: src/routes/(authenticated)/reports/+page.svelte
 #: src/routes/(authenticated)/settings/connectors/+page.svelte
@@ -6105,7 +6099,6 @@ msgstr "g/U <0/>"
 #~ msgstr "6PM"
 
 #: src/lib/components/reports/SiteChangeImpactChart.svelte
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
 msgid "Median glucose"
 msgstr "Median glucose"
 
@@ -8615,9 +8608,7 @@ msgstr "Coming soon"
 #~ msgid "<0>{0} readings</0> from {0} to {1} <1/> Last updated {2}"
 #~ msgstr "<0>{0} readings</0> from {0} to {1} <1/> Last updated {2}"
 
-#. 0: days
 #. 0: span
-#: src/routes/(authenticated)/reports/+layout.svelte
 #: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
 msgid "Last {0} days"
 msgstr "Last {0} days"
@@ -9652,10 +9643,8 @@ msgstr "No data for 90-day average"
 #~ msgid "<0/> No {0} data"
 #~ msgstr "<0/> No {0} data"
 
-#. 0: days.filter((d) => (d.totalCount ?? 0) > 0).length
-#: src/lib/components/reports/year-overview/YearHeatmap.svelte
-msgid "{0} days with data"
-msgstr "{0} days with data"
+#~ msgid "{0} days with data"
+#~ msgstr "{0} days with data"
 
 #. 0: average
 #. 0: unitLabel
@@ -10030,10 +10019,8 @@ msgstr "days"
 msgid "spare"
 msgstr "spare"
 
-#. 0: hintInterval
-#: src/lib/components/tools/packing/supply-item.svelte
-msgid "Your average change interval is {0} days"
-msgstr "Your average change interval is {0} days"
+#~ msgid "Your average change interval is {0} days"
+#~ msgstr "Your average change interval is {0} days"
 
 #: src/lib/components/tools/packing/supply-item.svelte
 msgid "u per container"
@@ -10527,28 +10514,10 @@ msgstr "Enter the code shown on your device"
 msgid "Summary <0/>"
 msgstr "Summary <0/>"
 
-#. 0: formatNumber(days)
 #. 0: facts.googleHealthDefaultHistoryDays
 #. 0: expiresInDays
-#. 0: days
-#. 0: minutes / 1440
-#. 0: days
-#. 0: days
-#. 0: dayCount
-#. 0: dateInfo.dayCount
-#. 0: dayCount
-#. 0: dayCount
-#: src/lib/components/goals/GoalEditorForm.svelte
 #: src/lib/components/help/HelpReference.svelte
 #: src/lib/components/members/CreateInviteCard.svelte
-#: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
-#: src/lib/components/reports/custom/workspace/workspace.svelte.ts
-#: src/lib/components/ui/duration-input/duration-input.svelte
-#: src/lib/components/ui/duration-input/duration-input.svelte
-#: src/routes/(authenticated)/reports/agp/+page.svelte
-#: src/routes/(authenticated)/reports/basal-analysis/BasalAnalysisContent.svelte
-#: src/routes/(authenticated)/reports/idp/+page.svelte
-#: src/routes/(authenticated)/reports/insulin-delivery/+page.svelte
 msgid "{0} days"
 msgstr "{0} days"
 
@@ -10868,10 +10837,8 @@ msgstr "charge time"
 #~ msgid "In Progress"
 #~ msgstr "In Progress"
 
-#. 0: allDevices.length; 1: allDevices.length !== 1 ? "s" \\: ""; 2: reportsParams.dayCount
-#: src/routes/(authenticated)/reports/battery/+page.svelte
-msgid "Data collected from {0} device{1} over {2} days"
-msgstr "Data collected from {0} device{1} over {2} days"
+#~ msgid "Data collected from {0} device{1} over {2} days"
+#~ msgstr "Data collected from {0} device{1} over {2} days"
 
 #~ msgid "Error Loading Data Quality Report"
 #~ msgstr "Error Loading Data Quality Report"
@@ -11328,12 +11295,8 @@ msgstr "Understanding your bolus insulin usage"
 #~ msgid "Total Boluses"
 #~ msgstr "Total Boluses"
 
-#. 0: dayCount
-#. 0: dayCount
-#: src/routes/(authenticated)/reports/executive-summary/+page.svelte
-#: src/routes/(authenticated)/reports/insulin-delivery/+page.svelte
-msgid "Over {0} days"
-msgstr "Over {0} days"
+#~ msgid "Over {0} days"
+#~ msgstr "Over {0} days"
 
 #~ msgid "Meal Boluses"
 #~ msgstr "Meal Boluses"
@@ -11583,10 +11546,8 @@ msgstr "Analyze glucose patterns before and after pump site changes"
 #~ msgid "<0/> Back to Reports"
 #~ msgstr "<0/> Back to Reports"
 
-#. 0: dayCount
-#: src/routes/(authenticated)/reports/site-change-impact/+page.svelte
-msgid "({0} days)"
-msgstr "({0} days)"
+#~ msgid "({0} days)"
+#~ msgstr "({0} days)"
 
 #: src/routes/(authenticated)/reports/site-change-impact/+page.svelte
 msgid "site changes analyzed"
@@ -11660,6 +11621,7 @@ msgstr "Daily step patterns with glucose overlay"
 
 #: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/lib/components/help/HelpHarness.test.svelte
+#: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/wizard/WizardProgress.svelte
 #: src/lib/help/data-routes.svelte.ts
@@ -12157,19 +12119,9 @@ msgid "Default chart range"
 msgstr "Default chart range"
 
 #. 0: period
-#. 0: minutes / 60
-#. 0: Math.abs(hoursUntil).toFixed(1)
-#. 0: absHours
 #. 0: focusHours
-#. 0: therapy.dia ?? "-"
-#. 0: therapy.dia ?? "-"
 #: src/lib/components/help/HelpDashboard.svelte
-#: src/lib/components/reports/custom/workspace/workspace.svelte.ts
-#: src/lib/components/trackers/TrackerStartDialog.svelte
-#: src/lib/components/ui/duration-input/duration-input.svelte
 #: src/routes/(authenticated)/settings/appearance/+page.svelte
-#: src/routes/(authenticated)/settings/profile/+page.svelte
-#: src/routes/(authenticated)/settings/profile/+page.svelte
 msgid "{0} hours"
 msgstr "{0} hours"
 
@@ -12759,7 +12711,6 @@ msgstr "Role deleted successfully."
 #: src/lib/components/members/RolesSection.svelte
 #: src/lib/components/reports/custom/workspace/ReportWorkspace.svelte
 #: src/lib/components/schedule/TargetRangeCard.svelte
-#: src/lib/components/teams/TeamStaffSection.svelte
 #: src/routes/(authenticated)/reports/custom/[id]/+page.svelte
 #: src/routes/(authenticated)/settings/admin/tenants/+page.svelte
 #: src/routes/(unauthenticated)/clock/[id]/+page@.svelte
@@ -14310,6 +14261,7 @@ msgstr "Do Not Disturb"
 #: src/lib/components/people/PeopleFilters.svelte
 #: src/lib/components/people/PeoplePage.svelte
 #: src/lib/components/people/PersonPanel.svelte
+#: src/lib/components/teams/PersonStaffPanel.svelte
 #: src/lib/components/therapy-timeline/ChangeDetail.svelte
 #: src/routes/(unauthenticated)/setup/(guided)/alerts/+page.svelte
 msgid "Loading…"
@@ -14591,7 +14543,6 @@ msgstr "Group actions"
 #~ msgstr "Unwrap (when single child)"
 
 #: src/lib/components/alerts/RuleBuilderRow.svelte
-#: src/lib/components/teams/TeamGroupsSection.svelte
 msgid "<0/> Remove group"
 msgstr "<0/> Remove group"
 
@@ -14623,6 +14574,7 @@ msgstr "for at least"
 
 #: src/lib/components/alerts/RuleBuilderAddPicker.svelte
 #: src/lib/components/people/PeopleFilters.svelte
+#: src/routes/(authenticated)/people/teams/[teamId]/groups/[groupId]/+page.svelte
 msgid "Group"
 msgstr "Group"
 
@@ -14776,6 +14728,7 @@ msgid "Data exclusion"
 msgstr "Data exclusion"
 
 #: src/lib/components/alerts/alert-labels.svelte.ts
+#: src/lib/components/dashboard/glucose-chart/chart-labels.svelte.ts
 #: src/lib/components/reports/loop-analysis/event-labels.svelte.ts
 #: src/lib/components/therapy-timeline/TimelineStage.svelte
 msgid "Temporary target"
@@ -14855,9 +14808,8 @@ msgstr "Prior {0} days"
 #~ msgid "This Month vs Last Month"
 #~ msgstr "This Month vs Last Month"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Variability (CV)"
-msgstr "Variability (CV)"
+#~ msgid "Variability (CV)"
+#~ msgstr "Variability (CV)"
 
 #~ msgid "Glycemic Risk Index"
 #~ msgstr "Glycemic Risk Index"
@@ -14907,9 +14859,8 @@ msgstr "vs"
 #~ msgid "Time in Range — stacked comparison"
 #~ msgstr "Time in Range — stacked comparison"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Vertical stacked bars showing the full TIR breakdown for each period."
-msgstr "Vertical stacked bars showing the full TIR breakdown for each period."
+#~ msgid "Vertical stacked bars showing the full TIR breakdown for each period."
+#~ msgstr "Vertical stacked bars showing the full TIR breakdown for each period."
 
 #: src/routes/(authenticated)/alerts/simulator/+page.svelte
 msgid "Alert simulator · Nocturne"
@@ -16363,7 +16314,7 @@ msgstr "Limit public viewers to recent data only. Older history stays private."
 
 #: src/lib/components/members/PublicAccessCard.svelte
 #: src/lib/components/members/TeamAccessCard.svelte
-#: src/lib/components/teams/TeamSitesSection.svelte
+#: src/lib/components/teams/TeamSiteTerms.svelte
 msgid "All history"
 msgstr "All history"
 
@@ -16709,7 +16660,6 @@ msgid "Revoke this device? It will stop receiving alerts until it re-registers."
 msgstr "Revoke this device? It will stop receiving alerts until it re-registers."
 
 #: src/lib/components/settings/ClientDevices.svelte
-#: src/lib/components/teams/TeamGroupsSection.svelte
 #: src/routes/(authenticated)/reports/custom/[id]/+page.svelte
 msgid "<0/> Rename"
 msgstr "<0/> Rename"
@@ -16804,10 +16754,8 @@ msgstr "Sign in to Nocturne with an external identity provider such as Google, M
 
 #. 0: data.tempBasal.duration
 #. 0: data.tempBasal.remaining
-#. 0: Math.abs(Math.round(hoursUntil * 60))
 #: src/lib/components/status-pills/BasalPill.svelte
 #: src/lib/components/status-pills/BasalPill.svelte
-#: src/lib/components/trackers/TrackerStartDialog.svelte
 msgid "{0} mins"
 msgstr "{0} mins"
 
@@ -16983,9 +16931,7 @@ msgstr "Windows where readings oscillate in a way that is unlikely to be physiol
 #~ msgid "Error Loading Comparison"
 #~ msgstr "Error Loading Comparison"
 
-#. 0: signed(v, d)
 #. 0: signedNumber(priorWeek.tirDelta)
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
 #: src/routes/(authenticated)/reports/sleep/+page.svelte
 msgid "{0} pp"
 msgstr "{0} pp"
@@ -17820,10 +17766,8 @@ msgstr "<0/> Units (U)"
 msgid "Search event types..."
 msgstr "Search event types..."
 
-#. 0: days; 1: remainingHours
-#: src/lib/components/ui/duration-input/duration-input.svelte
-msgid "{0} days {1} hours"
-msgstr "{0} days {1} hours"
+#~ msgid "{0} days {1} hours"
+#~ msgstr "{0} days {1} hours"
 
 #~ msgid "{0}={1}; path=/; max-age={2}"
 #~ msgstr "{0}={1}; path=/; max-age={2}"
@@ -18544,6 +18488,7 @@ msgstr "Oura"
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
 #: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/settings-navigation.svelte.ts
+#: src/routes/(authenticated)/people/teams/[teamId]/+layout.svelte
 #: src/routes/(authenticated)/settings/admin/invites/+page.svelte
 #: src/routes/(authenticated)/settings/teams/+page.svelte
 msgid "Teams"
@@ -19879,7 +19824,6 @@ msgstr "{0} · last 14 days"
 #: src/lib/utils/insight-messages.svelte.ts
 #: src/routes/(authenticated)/reports/+page.svelte
 #: src/routes/(authenticated)/reports/agp/+page.svelte
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
 #: src/routes/(authenticated)/reports/executive-summary/+page.svelte
 #: src/routes/(authenticated)/reports/idp/+page.svelte
 #: src/routes/(authenticated)/reports/year-overview/+page.svelte
@@ -22313,16 +22257,16 @@ msgstr "Protein <0>optional</0>"
 #. 0: food.current?.name ?? 'food'
 #. 0: layer.name
 #. 0: signalPhrase(id)
-#. 0: member.displayName
 #. 0: manager.displayName
+#. 0: member.displayName
 #. 0: item.l
 #: ../portal/src/lib/components/docs/alert-simulator/AlertSimulator.svelte
 #: src/lib/components/admin/RoleDialog.svelte
 #: src/lib/components/reports/custom/workspace/FoodPicker.svelte
 #: src/lib/components/reports/custom/workspace/GivenChartAdvanced.svelte
 #: src/lib/components/reports/custom/workspace/SignalRail.svelte
+#: src/lib/components/teams/TeamManagersSection.svelte
 #: src/lib/components/teams/TeamStaffSection.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
 #: src/routes/(authenticated)/tools/packing/list/+page.svelte
 msgid "Remove {0}"
 msgstr "Remove {0}"
@@ -22473,13 +22417,12 @@ msgstr "Compression lows by review status"
 msgid "{0} ({1}) vs {2} ({3})"
 msgstr "{0} ({1}) vs {2} ({3})"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Metric"
-msgstr "Metric"
+#~ msgid "Metric"
+#~ msgstr "Metric"
 
 #: src/lib/components/goals/GoalEditorForm.svelte
 #: src/lib/components/settings/RecoveryEmailSection.svelte
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
+#: src/lib/components/teams/StaffReachLine.svelte
 #: src/routes/(authenticated)/time-spans/+page.svelte
 #: src/routes/(unauthenticated)/setup/hub/HubBasics.svelte
 #: src/routes/(unauthenticated)/setup/hub/HubBasics.svelte
@@ -22509,6 +22452,7 @@ msgstr "Shown in mmol/mol (IFCC)"
 #~ msgstr "Est. A1c (DCCT %)"
 
 #: src/lib/components/connectors/google-health-labels.svelte.ts
+#: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/constants/scope-labels.svelte.ts
 #: src/lib/help/data-routes.svelte.ts
@@ -22576,10 +22520,8 @@ msgstr "Scheduled basal"
 msgid "Not reported by pump"
 msgstr "Not reported by pump"
 
-#. 0: range; 1: days
-#: src/lib/components/reports/print/ReportPrintHeader.svelte
-msgid "{0} ({1} days)"
-msgstr "{0} ({1} days)"
+#~ msgid "{0} ({1} days)"
+#~ msgstr "{0} ({1} days)"
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
 #: src/lib/components/reports/print/ReportPrintHeader.svelte
@@ -22994,7 +22936,6 @@ msgstr "Lasted: {0} ({1}% to {2}%)"
 #~ msgid "Target: <7%"
 #~ msgstr "Target: <7%"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
 #: src/routes/(authenticated)/reports/executive-summary/+page.svelte
 msgid "Standard deviation"
 msgstr "Standard deviation"
@@ -23758,10 +23699,8 @@ msgstr "Stacked bar chart of the share of each hour's readings in each glucose r
 msgid "In range means a reading between {0}."
 msgstr "In range means a reading between {0}."
 
-#. 0: dateRangeDisplay; 1: patternsResource.date.dayCount
-#: src/routes/(authenticated)/reports/hourly-stats/+page.svelte
-msgid "{0} • {1} days"
-msgstr "{0} • {1} days"
+#~ msgid "{0} • {1} days"
+#~ msgstr "{0} • {1} days"
 
 #~ msgid "This report lays every day in the range over one 24-hour clock, so you can see which hours of the day tend to go well and which tend to be harder. <0/>"
 #~ msgstr "This report lays every day in the range over one 24-hour clock, so you can see which hours of the day tend to go well and which tend to be harder. <0/>"
@@ -24012,8 +23951,9 @@ msgid "any of"
 msgstr "any of"
 
 #: ../portal/src/lib/components/docs/alert-simulator/ConditionEditor.svelte
-#: src/lib/components/teams/TeamGroupsSection.svelte
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
 msgid "Remove group"
 msgstr "Remove group"
 
@@ -26842,24 +26782,31 @@ msgstr "Profile: {0}."
 msgid "Time not used: {0}."
 msgstr "Time not used: {0}."
 
-#: src/lib/components/alerts/summarizeCondition.svelte.ts
-#: src/lib/components/alerts/wizard/templates.svelte.ts
+#: src/lib/components/goals/GoalEditorForm.svelte
+#: src/lib/components/goals/GoalEditorForm.svelte
+#: src/lib/components/goals/GoalEditorForm.svelte
+#: src/lib/components/goals/GoalsPage.svelte
+#: src/lib/components/goals/goal-editor-phrases.svelte.ts
+#: src/lib/components/goals/goal-phrases.svelte.ts
+#: src/lib/components/goals/goal-phrases.svelte.ts
+#: src/lib/components/goals/goal-phrases.svelte.ts
 #: src/lib/components/people/PeoplePage.svelte
 #: src/lib/components/people/PeopleViewsManager.svelte
 #: src/lib/components/people/PersonProfile.svelte
-#: src/lib/components/people/attention-phrases.svelte.ts
-#: src/lib/components/people/flag-rule-text.svelte.ts
-#: src/lib/components/reports/custom/workspace/given.svelte.ts
+#: src/lib/components/reports/custom/workspace/DayGroups.svelte
 #: src/lib/components/reports/loop-analysis/AggregateReadout.svelte
-#: src/lib/components/reports/loop-analysis/DailyProfileBody.svelte
-#: src/lib/components/reports/loop-analysis/LoopHealthBody.svelte
-#: src/lib/components/reports/loop-analysis/LoopHealthBody.svelte
-#: src/lib/components/reports/loop-analysis/LoopHealthBody.svelte
-#: src/lib/components/trackers/age.svelte.ts
 #: src/lib/teams/link-expiry.svelte.ts
 #: src/lib/teams/link-expiry.svelte.ts
 #: src/lib/teams/link-expiry.svelte.ts
 #: src/lib/teams/link-expiry.svelte.ts
+#: src/lib/utils/count-phrases.svelte.ts
+#: src/routes/(authenticated)/reports/agp/+page.svelte
+#: src/routes/(authenticated)/reports/basal-analysis/BasalAnalysisContent.svelte
+#: src/routes/(authenticated)/reports/battery/+page.svelte
+#: src/routes/(authenticated)/reports/hourly-stats/+page.svelte
+#: src/routes/(authenticated)/reports/idp/+page.svelte
+#: src/routes/(authenticated)/reports/insulin-delivery/+page.svelte
+#: src/routes/(authenticated)/reports/site-change-impact/+page.svelte
 msgid "# day"
 msgid_plural "# days"
 msgstr[0] "# day"
@@ -26940,7 +26887,6 @@ msgid "Hidden: your access does not include this data"
 msgstr "Hidden: your access does not include this data"
 
 #: src/lib/components/reports/loop-analysis/DailyProfileBody.svelte
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
 msgid "Days with data"
 msgstr "Days with data"
 
@@ -27003,6 +26949,8 @@ msgid "{0}% of total insulin, {1}"
 msgstr "{0}% of total insulin, {1}"
 
 #: src/lib/components/reports/loop-analysis/DailyProfileBody.svelte
+#: src/routes/(authenticated)/reports/executive-summary/+page.svelte
+#: src/routes/(authenticated)/reports/insulin-delivery/+page.svelte
 msgid "Over # day"
 msgid_plural "Over # days"
 msgstr[0] "Over # day"
@@ -27013,12 +26961,12 @@ msgstr[1] "Over # days"
 msgid "Median {0} {1}, {2}"
 msgstr "Median {0} {1}, {2}"
 
-#. 0: u2(series.meanPerDay ?? 0); 1: unit; 2: daysText(series.n)
+#. 0: u2(series.meanPerDay ?? 0); 1: unit; 2: daysText(series.n ?? 0)
 #: src/lib/components/reports/loop-analysis/DailyProfileBody.svelte
 msgid "{0} {1} per day, {2}"
 msgstr "{0} {1} per day, {2}"
 
-#. 0: signed(value.mean ?? 0); 1: daysText(value.rate?.n)
+#. 0: signed(value.mean ?? 0); 1: daysText(value.rate?.n ?? 0)
 #: src/lib/components/reports/loop-analysis/DailyProfileBody.svelte
 msgid "Net loop correction {0} U/h, {1}"
 msgstr "Net loop correction {0} U/h, {1}"
@@ -27027,7 +26975,7 @@ msgstr "Net loop correction {0} U/h, {1}"
 msgid "No data in this hour"
 msgstr "No data in this hour"
 
-#. 0: signed(hour.mean); 1: daysText(hour.n)
+#. 0: signed(hour.mean); 1: daysText(hour.n ?? 0)
 #: src/lib/components/reports/loop-analysis/DailyProfileBody.svelte
 msgid "Net loop correction {0} U, {1}"
 msgstr "Net loop correction {0} U, {1}"
@@ -27818,10 +27766,8 @@ msgstr "Max IOB"
 msgid "This figure shows only when the loop reports that max IOB limited a dose. The loop did not report this in this range."
 msgstr "This figure shows only when the loop reports that max IOB limited a dose. The loop did not report this in this range."
 
-#: src/lib/components/alerts/summarizeCondition.svelte.ts
-#: src/lib/components/alerts/wizard/templates.svelte.ts
-#: src/lib/components/reports/custom/workspace/given.svelte.ts
 #: src/lib/components/reports/loop-analysis/LoopHealthBody.svelte
+#: src/lib/utils/count-phrases.svelte.ts
 msgid "# minute"
 msgid_plural "# minutes"
 msgstr[0] "# minute"
@@ -28145,7 +28091,7 @@ msgstr "Override, temporary target or exercise includes low \"eating soon\" temp
 msgid "The bias, MAE and n do not include interrupted predictions."
 msgstr "The bias, MAE and n do not include interrupted predictions."
 
-#. 0: hoursText(response.contextLookbackMs)
+#. 0: spanHoursText( response.contextLookbackMs )
 #: src/lib/components/reports/loop-analysis/PredictionAccuracyBody.svelte
 msgid "The context of a prediction is what occurred in the {0} before it. <0/> <1/>"
 msgstr "The context of a prediction is what occurred in the {0} before it. <0/> <1/>"
@@ -28397,7 +28343,7 @@ msgstr "A higher basal rate means more insulin every hour."
 msgid "Insulin sensitivity (ISF)"
 msgstr "Insulin sensitivity (ISF)"
 
-#. 0: (rules?.isfMinimumWindowMs ?? 0) / 3_600_000; 1: hoursText(rules?.isfWindowMs)
+#. 0: (rules?.isfMinimumWindowMs ?? 0) / 3_600_000; 1: spanHoursText(rules?.isfWindowMs)
 #: src/lib/components/reports/loop-analysis/SettingsEvidenceBody.svelte
 msgid "Correction boluses given when glucose was high and steady, with no carbs logged near them. The figure is the glucose decrease in the next {0} to {1}, per unit of insulin that acted."
 msgstr "Correction boluses given when glucose was high and steady, with no carbs logged near them. The figure is the glucose decrease in the next {0} to {1}, per unit of insulin that acted."
@@ -28414,7 +28360,7 @@ msgstr "A higher ISF means that each unit decreases glucose more, so less insuli
 msgid "Carb ratio"
 msgstr "Carb ratio"
 
-#. 0: hoursText(rules?.carbRatioWindowMs)
+#. 0: spanHoursText(rules?.carbRatioWindowMs)
 #: src/lib/components/reports/loop-analysis/SettingsEvidenceBody.svelte
 msgid "Meals logged with carbs and no other event near them. The figure is the grams for each unit of insulin that the meal needed in {0}."
 msgstr "Meals logged with carbs and no other event near them. The figure is the grams for each unit of insulin that the meal needed in {0}."
@@ -28755,12 +28701,12 @@ msgstr "Fasting"
 msgid "An override, temporary target or exercise was active"
 msgstr "An override, temporary target or exercise was active"
 
-#. 0: hoursText(lookbackMs)
+#. 0: spanHoursText(lookbackMs)
 #: src/lib/components/reports/loop-analysis/prediction-labels.svelte.ts
 msgid "Carbs were entered in the {0} before"
 msgstr "Carbs were entered in the {0} before"
 
-#. 0: hoursText(lookbackMs)
+#. 0: spanHoursText(lookbackMs)
 #: src/lib/components/reports/loop-analysis/prediction-labels.svelte.ts
 msgid "A manual bolus in the {0} before, no carbs"
 msgstr "A manual bolus in the {0} before, no carbs"
@@ -28797,12 +28743,7 @@ msgstr "This page shows how much of the time the loop was closed, why it stopped
 msgid "This page compares your profile settings with observations from your data. Speak to your diabetes care team before you change a setting."
 msgstr "This page compares your profile settings with observations from your data. Speak to your diabetes care team before you change a setting."
 
-#: src/lib/components/alerts/summarizeCondition.svelte.ts
-#: src/lib/components/alerts/wizard/templates.svelte.ts
-#: src/lib/components/alerts/wizard/templates.svelte.ts
-#: src/lib/components/reports/custom/workspace/given.svelte.ts
-#: src/lib/components/reports/loop-analysis/settings-evidence-labels.svelte.ts
-#: src/lib/components/trackers/age.svelte.ts
+#: src/lib/utils/count-phrases.svelte.ts
 msgid "# hour"
 msgid_plural "# hours"
 msgstr[0] "# hour"
@@ -28963,17 +28904,17 @@ msgstr "Outside the report's filters"
 msgid "Not fully inside the range"
 msgstr "Not fully inside the range"
 
-#. 0: hoursText(rules?.basalCarbFreeMs)
+#. 0: spanHoursText(rules?.basalCarbFreeMs)
 #: src/lib/components/reports/loop-analysis/settings-evidence-labels.svelte.ts
 msgid "Carbs within {0} before, or during"
 msgstr "Carbs within {0} before, or during"
 
-#. 0: hoursText(rules?.basalCarbFreeMs)
+#. 0: spanHoursText(rules?.basalCarbFreeMs)
 #: src/lib/components/reports/loop-analysis/settings-evidence-labels.svelte.ts
 msgid "Glucose rose as after a meal, within {0} before or during"
 msgstr "Glucose rose as after a meal, within {0} before or during"
 
-#. 0: hoursText(rules?.basalManualBolusFreeMs)
+#. 0: spanHoursText(rules?.basalManualBolusFreeMs)
 #: src/lib/components/reports/loop-analysis/settings-evidence-labels.svelte.ts
 msgid "A manual bolus within {0} before, or during"
 msgstr "A manual bolus within {0} before, or during"
@@ -28990,7 +28931,7 @@ msgstr "A manual temp basal or a suspend"
 msgid "The pump did not record the basal delivery, and it was different from the schedule"
 msgstr "The pump did not record the basal delivery, and it was different from the schedule"
 
-#. 0: hoursText(rules?.isfCarbFreeBeforeMs); 1: hoursText(rules?.isfMinimumWindowMs)
+#. 0: spanHoursText(rules?.isfCarbFreeBeforeMs); 1: spanHoursText(rules?.isfMinimumWindowMs)
 #: src/lib/components/reports/loop-analysis/settings-evidence-labels.svelte.ts
 msgid "Carbs from {0} before to {1} after"
 msgstr "Carbs from {0} before to {1} after"
@@ -30484,21 +30425,17 @@ msgstr[1] "# carb entries"
 msgid "{0} · {1}g/day · {2}g avg/entry"
 msgstr "{0} · {1}g/day · {2}g avg/entry"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Time Very Low (%)"
-msgstr "Time Very Low (%)"
+#~ msgid "Time Very Low (%)"
+#~ msgstr "Time Very Low (%)"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Time Low (%)"
-msgstr "Time Low (%)"
+#~ msgid "Time Low (%)"
+#~ msgstr "Time Low (%)"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Time High (%)"
-msgstr "Time High (%)"
+#~ msgid "Time High (%)"
+#~ msgstr "Time High (%)"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Time Very High (%)"
-msgstr "Time Very High (%)"
+#~ msgid "Time Very High (%)"
+#~ msgstr "Time Very High (%)"
 
 #~ msgid "Time in Personal Range"
 #~ msgstr "Time in Personal Range"
@@ -30533,17 +30470,14 @@ msgstr "Time Very High (%)"
 #~ msgid "Readings / Day"
 #~ msgstr "Readings / Day"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Range detail"
-msgstr "Range detail"
+#~ msgid "Range detail"
+#~ msgstr "Range detail"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Variability and risk"
-msgstr "Variability and risk"
+#~ msgid "Variability and risk"
+#~ msgstr "Variability and risk"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Insulin and carbs"
-msgstr "Insulin and carbs"
+#~ msgid "Insulin and carbs"
+#~ msgstr "Insulin and carbs"
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
@@ -30551,7 +30485,6 @@ msgstr "Insulin and carbs"
 #: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 #: src/lib/navigation/settings-navigation.svelte.ts
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
 #: src/routes/(authenticated)/settings/data-quality/+page.svelte
 msgid "Data quality"
 msgstr "Data quality"
@@ -31123,12 +31056,8 @@ msgstr "You do not have permission to change Do not disturb. Contact your tenant
 msgid "Active alerts"
 msgstr "Active alerts"
 
-#. 0: minutes
-#. 0: minutes
-#: src/lib/components/alerts/AlertBanner.svelte
-#: src/lib/components/alerts/CriticalAlertTakeover.svelte
-msgid "Snooze for {0} minutes"
-msgstr "Snooze for {0} minutes"
+#~ msgid "Snooze for {0} minutes"
+#~ msgstr "Snooze for {0} minutes"
 
 #: src/lib/components/alerts/AlertBanner.svelte
 #: src/lib/components/alerts/CriticalAlertTakeover.svelte
@@ -31397,90 +31326,58 @@ msgstr "We will connect to the Nightscout site and copy its history across. The 
 msgid "What can they do?"
 msgstr "What can they do?"
 
-#. 0: insulin; 1: hours
-#: src/lib/components/patient/InsulinActionTimeNote.svelte
-msgid "Nocturne uses the action time of {0}, {1} hours, for insulin on board and predictions, in place of the value in your profile. It does not change your pump or AID app. You can change the time in <0>patient settings</0>. Check it with your care team."
-msgstr "Nocturne uses the action time of {0}, {1} hours, for insulin on board and predictions, in place of the value in your profile. It does not change your pump or AID app. You can change the time in <0>patient settings</0>. Check it with your care team."
+#~ msgid "Nocturne uses the action time of {0}, {1} hours, for insulin on board and predictions, in place of the value in your profile. It does not change your pump or AID app. You can change the time in <0>patient settings</0>. Check it with your care team."
+#~ msgstr "Nocturne uses the action time of {0}, {1} hours, for insulin on board and predictions, in place of the value in your profile. It does not change your pump or AID app. You can change the time in <0>patient settings</0>. Check it with your care team."
 
-#. 0: insulin; 1: hours; 2: voice.name; 3: voice.name
-#: src/lib/components/patient/InsulinActionTimeNote.svelte
-msgid "Nocturne uses the action time of {0}, {1} hours, for insulin on board and predictions, in place of the value in {2}'s profile. It does not change {3}'s pump or AID app. You can change the time in <0>patient settings</0>. Check it with the care team."
-msgstr "Nocturne uses the action time of {0}, {1} hours, for insulin on board and predictions, in place of the value in {2}'s profile. It does not change {3}'s pump or AID app. You can change the time in <0>patient settings</0>. Check it with the care team."
+#~ msgid "Nocturne uses the action time of {0}, {1} hours, for insulin on board and predictions, in place of the value in {2}'s profile. It does not change {3}'s pump or AID app. You can change the time in <0>patient settings</0>. Check it with the care team."
+#~ msgstr "Nocturne uses the action time of {0}, {1} hours, for insulin on board and predictions, in place of the value in {2}'s profile. It does not change {3}'s pump or AID app. You can change the time in <0>patient settings</0>. Check it with the care team."
 
-#. 0: insulin; 1: hours
-#: src/lib/components/patient/InsulinActionTimeNote.svelte
-msgid "Nocturne uses the action time of {0}, {1} hours, for insulin on board and predictions, in place of the profile's value. It does not change the pump or AID app. You can change the time in <0>patient settings</0>. Check it with the care team."
-msgstr "Nocturne uses the action time of {0}, {1} hours, for insulin on board and predictions, in place of the profile's value. It does not change the pump or AID app. You can change the time in <0>patient settings</0>. Check it with the care team."
+#~ msgid "Nocturne uses the action time of {0}, {1} hours, for insulin on board and predictions, in place of the profile's value. It does not change the pump or AID app. You can change the time in <0>patient settings</0>. Check it with the care team."
+#~ msgstr "Nocturne uses the action time of {0}, {1} hours, for insulin on board and predictions, in place of the profile's value. It does not change the pump or AID app. You can change the time in <0>patient settings</0>. Check it with the care team."
 
-#. 0: hours
-#: src/lib/components/patient/InsulinActionTimeNote.svelte
-msgid "Your profile is managed by another app, so Nocturne uses its action time, {0} hours, for insulin on board and predictions."
-msgstr "Your profile is managed by another app, so Nocturne uses its action time, {0} hours, for insulin on board and predictions."
+#~ msgid "Your profile is managed by another app, so Nocturne uses its action time, {0} hours, for insulin on board and predictions."
+#~ msgstr "Your profile is managed by another app, so Nocturne uses its action time, {0} hours, for insulin on board and predictions."
 
-#. 0: voice.name; 1: hours
-#: src/lib/components/patient/InsulinActionTimeNote.svelte
-msgid "{0}'s profile is managed by another app, so Nocturne uses its action time, {1} hours, for insulin on board and predictions."
-msgstr "{0}'s profile is managed by another app, so Nocturne uses its action time, {1} hours, for insulin on board and predictions."
+#~ msgid "{0}'s profile is managed by another app, so Nocturne uses its action time, {1} hours, for insulin on board and predictions."
+#~ msgstr "{0}'s profile is managed by another app, so Nocturne uses its action time, {1} hours, for insulin on board and predictions."
 
-#. 0: hours
-#: src/lib/components/patient/InsulinActionTimeNote.svelte
-msgid "The profile is managed by another app, so Nocturne uses its action time, {0} hours, for insulin on board and predictions."
-msgstr "The profile is managed by another app, so Nocturne uses its action time, {0} hours, for insulin on board and predictions."
+#~ msgid "The profile is managed by another app, so Nocturne uses its action time, {0} hours, for insulin on board and predictions."
+#~ msgstr "The profile is managed by another app, so Nocturne uses its action time, {0} hours, for insulin on board and predictions."
 
 #. 0: insulin
 #: src/lib/components/patient/InsulinActionTimeNote.svelte
 msgid "That value is used instead of the action time of {0}."
 msgstr "That value is used instead of the action time of {0}."
 
-#. 0: hours
-#: src/lib/components/patient/InsulinActionTimeNote.svelte
-msgid "No action time is set in your profile, so Nocturne uses the default of {0} hours for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
-msgstr "No action time is set in your profile, so Nocturne uses the default of {0} hours for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
+#~ msgid "No action time is set in your profile, so Nocturne uses the default of {0} hours for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
+#~ msgstr "No action time is set in your profile, so Nocturne uses the default of {0} hours for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
 
-#. 0: voice.name; 1: hours
-#: src/lib/components/patient/InsulinActionTimeNote.svelte
-msgid "No action time is set in {0}'s profile, so Nocturne uses the default of {1} hours for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
-msgstr "No action time is set in {0}'s profile, so Nocturne uses the default of {1} hours for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
+#~ msgid "No action time is set in {0}'s profile, so Nocturne uses the default of {1} hours for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
+#~ msgstr "No action time is set in {0}'s profile, so Nocturne uses the default of {1} hours for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
 
-#. 0: hours
-#: src/lib/components/patient/InsulinActionTimeNote.svelte
-msgid "No action time is set in the profile, so Nocturne uses the default of {0} hours for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
-msgstr "No action time is set in the profile, so Nocturne uses the default of {0} hours for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
+#~ msgid "No action time is set in the profile, so Nocturne uses the default of {0} hours for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
+#~ msgstr "No action time is set in the profile, so Nocturne uses the default of {0} hours for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
 
-#. 0: hours
-#: src/lib/components/patient/InsulinActionTimeNote.svelte
-msgid "Nocturne uses the action time in your profile, {0} hours, for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
-msgstr "Nocturne uses the action time in your profile, {0} hours, for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
+#~ msgid "Nocturne uses the action time in your profile, {0} hours, for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
+#~ msgstr "Nocturne uses the action time in your profile, {0} hours, for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
 
-#. 0: voice.name; 1: hours
-#: src/lib/components/patient/InsulinActionTimeNote.svelte
-msgid "Nocturne uses the action time in {0}'s profile, {1} hours, for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
-msgstr "Nocturne uses the action time in {0}'s profile, {1} hours, for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
+#~ msgid "Nocturne uses the action time in {0}'s profile, {1} hours, for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
+#~ msgstr "Nocturne uses the action time in {0}'s profile, {1} hours, for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
 
-#. 0: hours
-#: src/lib/components/patient/InsulinActionTimeNote.svelte
-msgid "Nocturne uses the action time in the profile, {0} hours, for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
-msgstr "Nocturne uses the action time in the profile, {0} hours, for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
+#~ msgid "Nocturne uses the action time in the profile, {0} hours, for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
+#~ msgstr "Nocturne uses the action time in the profile, {0} hours, for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
 
-#. 0: hours; 1: insulin
-#: src/lib/components/patient/InsulinActionTimeNote.svelte
-msgid "Until your therapy settings are set up, Nocturne uses the default of {0} hours for insulin on board and predictions, not the action time of {1}."
-msgstr "Until your therapy settings are set up, Nocturne uses the default of {0} hours for insulin on board and predictions, not the action time of {1}."
+#~ msgid "Until your therapy settings are set up, Nocturne uses the default of {0} hours for insulin on board and predictions, not the action time of {1}."
+#~ msgstr "Until your therapy settings are set up, Nocturne uses the default of {0} hours for insulin on board and predictions, not the action time of {1}."
 
-#. 0: voice.name; 1: hours; 2: insulin
-#: src/lib/components/patient/InsulinActionTimeNote.svelte
-msgid "Until {0}'s therapy settings are set up, Nocturne uses the default of {1} hours for insulin on board and predictions, not the action time of {2}."
-msgstr "Until {0}'s therapy settings are set up, Nocturne uses the default of {1} hours for insulin on board and predictions, not the action time of {2}."
+#~ msgid "Until {0}'s therapy settings are set up, Nocturne uses the default of {1} hours for insulin on board and predictions, not the action time of {2}."
+#~ msgstr "Until {0}'s therapy settings are set up, Nocturne uses the default of {1} hours for insulin on board and predictions, not the action time of {2}."
 
-#. 0: hours; 1: insulin
-#: src/lib/components/patient/InsulinActionTimeNote.svelte
-msgid "Until therapy settings are set up, Nocturne uses the default of {0} hours for insulin on board and predictions, not the action time of {1}."
-msgstr "Until therapy settings are set up, Nocturne uses the default of {0} hours for insulin on board and predictions, not the action time of {1}."
+#~ msgid "Until therapy settings are set up, Nocturne uses the default of {0} hours for insulin on board and predictions, not the action time of {1}."
+#~ msgstr "Until therapy settings are set up, Nocturne uses the default of {0} hours for insulin on board and predictions, not the action time of {1}."
 
-#. 0: hours
-#: src/lib/components/patient/InsulinActionTimeNote.svelte
-msgid "No action time is set, so Nocturne uses the default of {0} hours for insulin on board and predictions."
-msgstr "No action time is set, so Nocturne uses the default of {0} hours for insulin on board and predictions."
+#~ msgid "No action time is set, so Nocturne uses the default of {0} hours for insulin on board and predictions."
+#~ msgstr "No action time is set, so Nocturne uses the default of {0} hours for insulin on board and predictions."
 
 #. 0: unit
 #: src/lib/components/schedule/ScheduleView.svelte
@@ -31549,7 +31446,7 @@ msgid "What you told us at the start. You can change these any time."
 msgstr "What you told us at the start. You can change these any time."
 
 #: src/lib/components/goals/goal-phrases.svelte.ts
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/TeamManagersSection.svelte
 #: src/routes/(unauthenticated)/setup/hub/HubBasics.svelte
 msgid "You"
 msgstr "You"
@@ -32191,25 +32088,17 @@ msgstr "{0} reservoir"
 #~ msgid "{0}: no typical wear time, so it counts the days since the last change"
 #~ msgstr "{0}: no typical wear time, so it counts the days since the last change"
 
-#. 0: offer.deviceName
-#: src/routes/(unauthenticated)/setup/(guided)/devices/DeviceSetupItem.svelte
-msgid "{0}: typically worn for 1 day"
-msgstr "{0}: typically worn for 1 day"
+#~ msgid "{0}: typically worn for 1 day"
+#~ msgstr "{0}: typically worn for 1 day"
 
-#. 0: offer.deviceName; 1: days
-#: src/routes/(unauthenticated)/setup/(guided)/devices/DeviceSetupItem.svelte
-msgid "{0}: typically worn for {1} days"
-msgstr "{0}: typically worn for {1} days"
+#~ msgid "{0}: typically worn for {1} days"
+#~ msgstr "{0}: typically worn for {1} days"
 
-#. 0: offer.deviceName; 1: hours
-#: src/routes/(unauthenticated)/setup/(guided)/devices/DeviceSetupItem.svelte
-msgid "{0}: typically worn for {1} hours"
-msgstr "{0}: typically worn for {1} hours"
+#~ msgid "{0}: typically worn for {1} hours"
+#~ msgstr "{0}: typically worn for {1} hours"
 
-#. 0: offer.deviceName; 1: days; 2: hours
-#: src/routes/(unauthenticated)/setup/(guided)/devices/DeviceSetupItem.svelte
-msgid "{0}: typically worn for {1} days and {2} hours"
-msgstr "{0}: typically worn for {1} days and {2} hours"
+#~ msgid "{0}: typically worn for {1} days and {2} hours"
+#~ msgstr "{0}: typically worn for {1} days and {2} hours"
 
 #~ msgid "Looking at what's connected..."
 #~ msgstr "Looking at what's connected..."
@@ -32958,6 +32847,7 @@ msgstr "Insulin dosing profile"
 msgid "Loop analysis"
 msgstr "Loop analysis"
 
+#: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/help/reports.svelte.ts
 #: src/lib/help/settings.svelte.ts
@@ -34131,7 +34021,6 @@ msgstr "<0/> Pending invites"
 
 #: src/lib/components/members/PendingInvitesList.svelte
 #: src/lib/components/members/PendingInvitesList.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
 msgid "Invite link"
 msgstr "Invite link"
 
@@ -35114,75 +35003,59 @@ msgid "This month vs last month"
 msgstr "This month vs last month"
 
 #: src/routes/(authenticated)/reports/comparison/+page.svelte
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
 msgid "Error loading comparison"
 msgstr "Error loading comparison"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Glycemic risk index"
-msgstr "Glycemic risk index"
+#~ msgid "Glycemic risk index"
+#~ msgstr "Glycemic risk index"
 
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
 msgid "Mean glucose"
 msgstr "Mean glucose"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Hyper time / day"
-msgstr "Hyper time / day"
+#~ msgid "Hyper time / day"
+#~ msgstr "Hyper time / day"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Hyper events / day"
-msgstr "Hyper events / day"
+#~ msgid "Hyper events / day"
+#~ msgstr "Hyper events / day"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Hypo time / day"
-msgstr "Hypo time / day"
+#~ msgid "Hypo time / day"
+#~ msgstr "Hypo time / day"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Hypo events / day"
-msgstr "Hypo events / day"
+#~ msgid "Hypo events / day"
+#~ msgstr "Hypo events / day"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Time in personal range"
-msgstr "Time in personal range"
+#~ msgid "Time in personal range"
+#~ msgstr "Time in personal range"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Total insulin / day"
-msgstr "Total insulin / day"
+#~ msgid "Total insulin / day"
+#~ msgstr "Total insulin / day"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Basal / day"
-msgstr "Basal / day"
+#~ msgid "Basal / day"
+#~ msgstr "Basal / day"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Basal share of insulin"
-msgstr "Basal share of insulin"
+#~ msgid "Basal share of insulin"
+#~ msgstr "Basal share of insulin"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Manual boluses / day"
-msgstr "Manual boluses / day"
+#~ msgid "Manual boluses / day"
+#~ msgstr "Manual boluses / day"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Carbs / day"
-msgstr "Carbs / day"
+#~ msgid "Carbs / day"
+#~ msgstr "Carbs / day"
 
 #~ msgid "Carb-to-insulin ratio"
 #~ msgstr "Carb-to-insulin ratio"
 
 #: src/lib/help/report-meanings.svelte.ts
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
 #: src/routes/(authenticated)/reports/executive-summary/+page.svelte
 msgid "CGM active time"
 msgstr "CGM active time"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Readings / day"
-msgstr "Readings / day"
+#~ msgid "Readings / day"
+#~ msgstr "Readings / day"
 
-#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
-msgid "Time in range: stacked comparison"
-msgstr "Time in range: stacked comparison"
+#~ msgid "Time in range: stacked comparison"
+#~ msgstr "Time in range: stacked comparison"
 
 #: src/routes/(authenticated)/reports/data-quality/+page.svelte
 #: src/routes/(authenticated)/reports/data-quality/sensor-integrity/+page.svelte
@@ -37209,10 +37082,8 @@ msgstr "This downloads {0} from {1} up to now. It runs while you wait and can ta
 msgid "Days of data are counted on UTC days."
 msgstr "Days of data are counted on UTC days."
 
-#. 0: daysOfData; 1: daysOfData === 1 ? "day" \\: "days"; 2: reliability.recommendedMinimumDays ?? 14
-#: src/lib/components/reports/ReliabilityBadge.svelte
-msgid "Based on {0} {1} of data ({2} recommended) <0/>"
-msgstr "Based on {0} {1} of data ({2} recommended) <0/>"
+#~ msgid "Based on {0} {1} of data ({2} recommended) <0/>"
+#~ msgstr "Based on {0} {1} of data ({2} recommended) <0/>"
 
 #: src/routes/(authenticated)/reports/+page.svelte
 msgid "Time in a personal target range that changes through the day is not shown. Days of data are counted on UTC days."
@@ -37254,10 +37125,8 @@ msgstr "{0} g not paired with a bolus"
 msgid "<0>ICR check:</0> Your insulin-to-carb ratio of {0} means you use about 1 unit of insulin for every {1} grams of carbs."
 msgstr "<0>ICR check:</0> Your insulin-to-carb ratio of {0} means you use about 1 unit of insulin for every {1} grams of carbs."
 
-#. 0: offer.deviceName; 1: days
-#: src/routes/(unauthenticated)/setup/(guided)/devices/DeviceSetupItem.svelte
-msgid "{0}: no rated wear time. The tracker uses a typical wear time of {1} days."
-msgstr "{0}: no rated wear time. The tracker uses a typical wear time of {1} days."
+#~ msgid "{0}: no rated wear time. The tracker uses a typical wear time of {1} days."
+#~ msgstr "{0}: no rated wear time. The tracker uses a typical wear time of {1} days."
 
 #: src/lib/components/settings/DashboardRailConfigurator.svelte
 msgid "Hidden legacy ages"
@@ -37443,7 +37312,7 @@ msgstr "Glucose rising at least {0}"
 #~ msgid "Glucose changing at least {0}"
 #~ msgstr "Glucose changing at least {0}"
 
-#. 0: opSymbol(p.operator); 1: formatDuration(p.minutes ?? 0)
+#. 0: opSymbol(p.operator); 1: minutesText(p.minutes ?? 0)
 #: src/lib/components/alerts/summarizeCondition.svelte.ts
 msgid "Sensor data age {0} {1}"
 msgstr "Sensor data age {0} {1}"
@@ -37471,22 +37340,22 @@ msgstr "Carbs on board {0} {1} g"
 msgid "Reservoir {0} {1} U"
 msgstr "Reservoir {0} {1} U"
 
-#. 0: opSymbol(p.operator); 1: formatDuration(p.minutes ?? 0)
+#. 0: opSymbol(p.operator); 1: minutesText(p.minutes ?? 0)
 #: src/lib/components/alerts/summarizeCondition.svelte.ts
 msgid "Site age {0} {1}"
 msgstr "Site age {0} {1}"
 
-#. 0: opSymbol(p.operator); 1: formatDuration(p.minutes ?? 0)
+#. 0: opSymbol(p.operator); 1: minutesText(p.minutes ?? 0)
 #: src/lib/components/alerts/summarizeCondition.svelte.ts
 msgid "Sensor age {0} {1}"
 msgstr "Sensor age {0} {1}"
 
-#. 0: opSymbol(p.operator); 1: formatMinutes(p.minutes ?? 0)
+#. 0: opSymbol(p.operator); 1: minutesText(p.minutes ?? 0)
 #: src/lib/components/alerts/summarizeCondition.svelte.ts
 msgid "Loop stale {0} {1}"
 msgstr "Loop stale {0} {1}"
 
-#. 0: opSymbol(p.operator); 1: formatMinutes(p.minutes ?? 0)
+#. 0: opSymbol(p.operator); 1: minutesText(p.minutes ?? 0)
 #: src/lib/components/alerts/summarizeCondition.svelte.ts
 msgid "Loop enaction stale {0} {1}"
 msgstr "Loop enaction stale {0} {1}"
@@ -37533,7 +37402,7 @@ msgstr "Do not disturb on"
 msgid "Do not disturb off"
 msgstr "Do not disturb off"
 
-#. 0: formatMinutes(p.timeout_minutes ?? 0)
+#. 0: minutesText(p.timeout_minutes ?? 0)
 #: src/lib/components/alerts/summarizeCondition.svelte.ts
 msgid "No data for at least {0}"
 msgstr "No data for at least {0}"
@@ -37543,12 +37412,12 @@ msgstr "No data for at least {0}"
 msgid "Glucose range: {0}"
 msgstr "Glucose range: {0}"
 
-#. 0: opSymbol(p.operator); 1: formatMinutes(p.minutes ?? 0)
+#. 0: opSymbol(p.operator); 1: minutesText(p.minutes ?? 0)
 #: src/lib/components/alerts/summarizeCondition.svelte.ts
 msgid "Time since last carb {0} {1}"
 msgstr "Time since last carb {0} {1}"
 
-#. 0: opSymbol(p.operator); 1: formatMinutes(p.minutes ?? 0)
+#. 0: opSymbol(p.operator); 1: minutesText(p.minutes ?? 0)
 #: src/lib/components/alerts/summarizeCondition.svelte.ts
 msgid "Time since last bolus {0} {1}"
 msgstr "Time since last bolus {0} {1}"
@@ -37571,7 +37440,7 @@ msgstr "No sleep session active"
 msgid "Tracker age {0} {1}"
 msgstr "Tracker age {0} {1}"
 
-#. 0: chip; 1: formatMinutes(minutes)
+#. 0: chip; 1: minutesText(minutes)
 #. 0: name; 1: minutesText(draft.waitMinutes)
 #: src/lib/components/alerts/summarizeCondition.svelte.ts
 #: src/lib/components/alerts/wizard/templates.svelte.ts
@@ -38624,11 +38493,11 @@ msgstr "<0/> Status"
 msgid "Could not load the Nightscout status"
 msgstr "Could not load the Nightscout status"
 
+#: src/routes/(authenticated)/people/teams/[teamId]/+layout.svelte
 #: src/routes/(authenticated)/settings/admin/invites/+page.svelte
 #: src/routes/(authenticated)/settings/migration/NightscoutTransitionStatus.svelte
 #: src/routes/(authenticated)/settings/site/+page.svelte
 #: src/routes/(authenticated)/settings/teams/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
 msgid "Reload the page to try again."
 msgstr "Reload the page to try again."
 
@@ -39493,10 +39362,8 @@ msgstr "You cannot use this address."
 msgid "Could not save the setting. Try again."
 msgstr "Could not save the setting. Try again."
 
-#: src/lib/components/teams/AccessLinksSection.svelte
-#: src/lib/components/teams/StaffInvitesSection.svelte
+#: src/lib/components/teams/InviteDialog.svelte
 #: src/routes/(authenticated)/settings/admin/invites/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
 msgid "Could not make the link. Try again."
 msgstr "Could not make the link. Try again."
 
@@ -39592,16 +39459,12 @@ msgstr "WARNING: Move your apps to the site address before you invite people"
 msgid "Make a link"
 msgstr "Make a link"
 
-#: src/lib/components/teams/AccessLinksSection.svelte
-#: src/lib/components/teams/StaffInvitesSection.svelte
 #: src/routes/(authenticated)/settings/admin/invites/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
 msgid "We show the link one time only. Copy it before you leave this page."
 msgstr "We show the link one time only. Copy it before you leave this page."
 
-#: src/lib/components/teams/StaffInvitesSection.svelte
+#: src/lib/components/teams/InviteDialog.svelte
 #: src/routes/(authenticated)/settings/admin/invites/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
 msgid "For example, the name of the person"
 msgstr "For example, the name of the person"
 
@@ -39629,10 +39492,8 @@ msgstr "Maximum number of sites (optional)"
 msgid "Who can use the link"
 msgstr "Who can use the link"
 
-#: src/lib/components/teams/AccessLinksSection.svelte
-#: src/lib/components/teams/StaffInvitesSection.svelte
+#: src/lib/components/teams/InviteDialog.svelte
 #: src/routes/(authenticated)/settings/admin/invites/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
 msgid "The link stops working after"
 msgstr "The link stops working after"
 
@@ -39640,20 +39501,17 @@ msgstr "The link stops working after"
 msgid "I put <0/> into each app, watch face, and bookmark."
 msgstr "I put <0/> into each app, watch face, and bookmark."
 
+#: src/lib/components/teams/InviteDialog.svelte
 #: src/routes/(authenticated)/settings/admin/invites/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
 msgid "<0/> Make link"
 msgstr "<0/> Make link"
 
 #: src/routes/(authenticated)/settings/admin/invites/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
 msgid "Copy the invite link"
 msgstr "Copy the invite link"
 
-#: src/lib/components/teams/AccessLinksSection.svelte
-#: src/lib/components/teams/StaffInvitesSection.svelte
+#: src/lib/components/teams/InviteDialog.svelte
 #: src/routes/(authenticated)/settings/admin/invites/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
 msgid "Your link is ready"
 msgstr "Your link is ready"
 
@@ -39670,10 +39528,8 @@ msgid "No links yet. Make a link to invite a person."
 msgstr "No links yet. Make a link to invite a person."
 
 #: src/lib/components/connectors/ConnectionDetailDialog.svelte
-#: src/lib/components/teams/AccessLinksSection.svelte
-#: src/lib/components/teams/StaffInvitesSection.svelte
+#: src/lib/components/teams/WaitingLinks.svelte
 #: src/routes/(authenticated)/settings/admin/invites/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
 msgid "No label"
 msgstr "No label"
 
@@ -41261,7 +41117,7 @@ msgstr "Transmitter voltage B {0} {1}"
 msgid "Transmitter resistance {0} {1}"
 msgstr "Transmitter resistance {0} {1}"
 
-#. 0: opSymbol(operator); 1: formatDays(value ?? 0)
+#. 0: opSymbol(operator); 1: daysText(value ?? 0)
 #: src/lib/components/alerts/summarizeCondition.svelte.ts
 msgid "Transmitter age {0} {1}"
 msgstr "Transmitter age {0} {1}"
@@ -42733,6 +42589,7 @@ msgid "Download PNG"
 msgstr "Download PNG"
 
 #: src/lib/components/goals/GoalTrajectory.svelte
+#: src/lib/components/reports/TemplateChart.svelte
 #: src/lib/components/reports/custom/CustomReportRun.svelte
 msgid "The report data has a form that this page cannot show."
 msgstr "The report data has a form that this page cannot show."
@@ -43226,10 +43083,8 @@ msgstr "Leave out"
 msgid "{0}: all time is shown. These signals cannot leave time out."
 msgstr "{0}: all time is shown. These signals cannot leave time out."
 
-#. 0: days.kept; 1: days.total
-#: src/lib/components/reports/custom/workspace/DayGroups.svelte
-msgid "{0} of {1} days."
-msgstr "{0} of {1} days."
+#~ msgid "{0} of {1} days."
+#~ msgstr "{0} of {1} days."
 
 #: src/lib/components/reports/custom/workspace/DayGroups.svelte
 msgid "One day is only partly in the range and is in neither group."
@@ -43323,15 +43178,11 @@ msgstr "The report was saved again on {0}."
 msgid "The saved name is \"{0}\". Your name is \"{1}\"."
 msgstr "The saved name is \"{0}\". Your name is \"{1}\"."
 
-#. 0: theirs.title || "(no title)"; 1: mine.title || "(no title)"
-#: src/lib/components/reports/custom/workspace/DraftConflict.svelte
-msgid "The saved title is \"{0}\". Your title is \"{1}\"."
-msgstr "The saved title is \"{0}\". Your title is \"{1}\"."
+#~ msgid "The saved title is \"{0}\". Your title is \"{1}\"."
+#~ msgstr "The saved title is \"{0}\". Your title is \"{1}\"."
 
-#. 0: formatList(onlyTheirs, "unit")
-#: src/lib/components/reports/custom/workspace/DraftConflict.svelte
-msgid "Only the saved report has these blocks: {0}."
-msgstr "Only the saved report has these blocks: {0}."
+#~ msgid "Only the saved report has these blocks: {0}."
+#~ msgstr "Only the saved report has these blocks: {0}."
 
 #. 0: formatList(onlyMine, "unit")
 #: src/lib/components/reports/custom/workspace/DraftConflict.svelte
@@ -43827,7 +43678,7 @@ msgstr "{0} is on the chart."
 msgid "{0} is off the chart."
 msgstr "{0} is off the chart."
 
-#. 0: daysText(e.upTo)
+#. 0: wholeDaysText(e.upTo)
 #: src/lib/components/reports/custom/workspace/SignalCatalogue.svelte
 msgid "Up to {0}"
 msgstr "Up to {0}"
@@ -43846,7 +43697,7 @@ msgstr "Star {0}"
 msgid "Add as a new chart"
 msgstr "Add as a new chart"
 
-#. 0: daysText(source.placeInRange(id, e.otherLenses[0]) ?? 0)
+#. 0: wholeDaysText(source.placeInRange(id, e.otherLenses[0]) ?? 0)
 #: src/lib/components/reports/custom/workspace/SignalCatalogue.svelte
 msgid "The view shows at most {0} with this signal."
 msgstr "The view shows at most {0} with this signal."
@@ -43886,7 +43737,7 @@ msgstr "{0} signals need"
 msgid "Use {0}"
 msgstr "Use {0}"
 
-#. 0: need.signals.length === 1 ? "1 signal needs" \\: `${need.signals.length} signals need`; 1: daysText(need.hours)
+#. 0: need.signals.length === 1 ? "1 signal needs" \\: `${need.signals.length} signals need`; 1: wholeDaysText(need.hours)
 #: src/lib/components/reports/custom/workspace/SignalCatalogue.svelte
 msgid "{0} {1} or less."
 msgstr "{0} {1} or less."
@@ -44248,14 +44099,14 @@ msgstr "You cannot read the data for a table."
 msgid "You cannot read the data for a comparison."
 msgstr "You cannot read the data for a comparison."
 
-#. 0: signalLabel(id); 1: daysText(limit); 2: lastRangeText(own, this.#vocab.rangePresets)
+#. 0: signalLabel(id); 1: wholeDaysText(limit); 2: lastRangeText(own, this.#vocab.rangePresets)
 #: src/lib/components/reports/custom/workspace/report.svelte.ts
 msgid "{0} covers at most {1}, so this chart shows {2}."
 msgstr "{0} covers at most {1}, so this chart shows {2}."
 
-#. 0: this.blockTitle(block).trim() || this.caption(block); 1: daysText(max)
-#. 0: this.sourceLabel(block); 1: daysText(dataset.maxRangeHours)
-#. 0: signalLabel(limit.by); 1: daysText(limit.hours)
+#. 0: this.blockTitle(block).trim() || this.caption(block); 1: wholeDaysText(max)
+#. 0: this.sourceLabel(block); 1: wholeDaysText(dataset.maxRangeHours)
+#. 0: signalLabel(limit.by); 1: wholeDaysText(limit.hours)
 #: src/lib/components/reports/custom/workspace/report.svelte.ts
 #: src/lib/components/reports/custom/workspace/report.svelte.ts
 #: src/lib/components/reports/custom/workspace/workspace.svelte.ts
@@ -44352,7 +44203,7 @@ msgstr "Undo"
 msgid "As saved"
 msgstr "As saved"
 
-#. 0: daysText(max)
+#. 0: wholeDaysText(max)
 #: src/lib/components/reports/custom/workspace/viewer-range.svelte.ts
 msgid "This report shows at most {0}."
 msgstr "This report shows at most {0}."
@@ -44369,7 +44220,7 @@ msgstr "Nothing in the saved report changes."
 msgid "There is no data after today. Choose a first date of today or before."
 msgstr "There is no data after today. Choose a first date of today or before."
 
-#. 0: daysText(max)
+#. 0: wholeDaysText(max)
 #: src/lib/components/reports/custom/workspace/viewer-range.svelte.ts
 msgid "This report shows at most {0}. Choose fewer days."
 msgstr "This report shows at most {0}. Choose fewer days."
@@ -44511,6 +44362,7 @@ msgstr "Alert periods"
 msgid "Alerts raised"
 msgstr "Alerts raised"
 
+#: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 msgid "Device alarms"
@@ -45405,7 +45257,7 @@ msgstr "A chart has at most {0} groups of events."
 msgid "A chart has at most {0} groups of days."
 msgstr "A chart has at most {0} groups of days."
 
-#. 0: daysText(limit.hours)
+#. 0: wholeDaysText(limit.hours)
 #: src/lib/components/reports/custom/workspace/workspace.svelte.ts
 msgid "A report covers at most {0}."
 msgstr "A report covers at most {0}."
@@ -45544,14 +45396,11 @@ msgstr "Discard your changes?"
 msgid "Nocturne discards the changes that are not saved, also in this browser. The report opens as it was saved."
 msgstr "Nocturne discards the changes that are not saved, also in this browser. The report opens as it was saved."
 
-#: src/lib/components/auth/LoginForm.svelte
-msgid "Trust this device for 1 day"
-msgstr "Trust this device for 1 day"
+#~ msgid "Trust this device for 1 day"
+#~ msgstr "Trust this device for 1 day"
 
-#. 0: trustDays
-#: src/lib/components/auth/LoginForm.svelte
-msgid "Trust this device for {0} days"
-msgstr "Trust this device for {0} days"
+#~ msgid "Trust this device for {0} days"
+#~ msgstr "Trust this device for {0} days"
 
 #: src/lib/components/auth/LoginForm.svelte
 msgid "You will not need a code on this device during that time. Select this only on a device that only you use."
@@ -45663,9 +45512,12 @@ msgid "Only members who can manage this site's settings can change glucose proce
 msgstr "Only members who can manage this site's settings can change glucose processing."
 
 #: src/lib/components/people/PeoplePage.svelte
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
+#: src/lib/components/teams/TeamPeopleList.svelte
+#: src/lib/components/teams/TeamTabs.svelte
 #: src/lib/help/pages.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
+#: src/routes/(authenticated)/people/teams/[teamId]/+layout.svelte
 msgid "People"
 msgstr "People"
 
@@ -45935,7 +45787,6 @@ msgstr "Down less than 1 point from the previous {0} days"
 
 #: src/lib/components/goals/goal-phrases.svelte.ts
 #: src/lib/components/people/review-phrases.svelte.ts
-#: src/lib/components/people/review-phrases.svelte.ts
 msgid "# point"
 msgid_plural "# points"
 msgstr[0] "# point"
@@ -45956,36 +45807,20 @@ msgstr "Down {0} from the previous {1} days"
 msgid "No change from the previous {0} days"
 msgstr "No change from the previous {0} days"
 
-#. 0: days
-#: src/lib/components/people/review-phrases.svelte.ts
-msgid "Up less than 1 point from the previous {0} days."
-msgstr "Up less than 1 point from the previous {0} days."
+#~ msgid "Up less than 1 point from the previous {0} days."
+#~ msgstr "Up less than 1 point from the previous {0} days."
 
-#. 0: days
-#: src/lib/components/people/review-phrases.svelte.ts
-msgid "Down less than 1 point from the previous {0} days."
-msgstr "Down less than 1 point from the previous {0} days."
+#~ msgid "Down less than 1 point from the previous {0} days."
+#~ msgstr "Down less than 1 point from the previous {0} days."
 
-#. 0: size; 1: days
-#. 0: amount; 1: days
-#: src/lib/components/goals/goal-phrases.svelte.ts
-#: src/lib/components/people/review-phrases.svelte.ts
-msgid "Up {0} from the previous {1} days."
-msgstr "Up {0} from the previous {1} days."
+#~ msgid "Up {0} from the previous {1} days."
+#~ msgstr "Up {0} from the previous {1} days."
 
-#. 0: size; 1: days
-#. 0: amount; 1: days
-#: src/lib/components/goals/goal-phrases.svelte.ts
-#: src/lib/components/people/review-phrases.svelte.ts
-msgid "Down {0} from the previous {1} days."
-msgstr "Down {0} from the previous {1} days."
+#~ msgid "Down {0} from the previous {1} days."
+#~ msgstr "Down {0} from the previous {1} days."
 
-#. 0: days
-#. 0: days
-#: src/lib/components/goals/goal-phrases.svelte.ts
-#: src/lib/components/people/review-phrases.svelte.ts
-msgid "No change from the previous {0} days."
-msgstr "No change from the previous {0} days."
+#~ msgid "No change from the previous {0} days."
+#~ msgstr "No change from the previous {0} days."
 
 #: src/lib/components/people/PeopleRoster.svelte
 #: src/lib/components/people/ReviewRow.svelte
@@ -46359,8 +46194,6 @@ msgid "90 days"
 msgstr "90 days"
 
 #: src/lib/components/members/CreateInviteCard.svelte
-#: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
-#: src/lib/components/reports/custom/workspace/workspace.svelte.ts
 msgid "1 day"
 msgstr "1 day"
 
@@ -46877,19 +46710,19 @@ msgid "the last carbs {0} to {1} before"
 msgstr "the last carbs {0} to {1} before"
 
 #. 0: rangeLabel(preset.id)
+#. 0: daysText(hours / 24)
+#. 0: hoursText(hours)
+#: src/lib/components/reports/custom/workspace/workspace.svelte.ts
+#: src/lib/components/reports/custom/workspace/workspace.svelte.ts
 #: src/lib/components/reports/custom/workspace/workspace.svelte.ts
 msgid "over the last {0}"
 msgstr "over the last {0}"
 
-#. 0: hours / 24
-#: src/lib/components/reports/custom/workspace/workspace.svelte.ts
-msgid "over the last {0} days"
-msgstr "over the last {0} days"
+#~ msgid "over the last {0} days"
+#~ msgstr "over the last {0} days"
 
-#. 0: hours
-#: src/lib/components/reports/custom/workspace/workspace.svelte.ts
-msgid "over the last {0} hours"
-msgstr "over the last {0} hours"
+#~ msgid "over the last {0} hours"
+#~ msgstr "over the last {0} hours"
 
 #. 0: formatList(left)
 #. 0: formatList(left)
@@ -47741,6 +47574,7 @@ msgid "Your access ends on {0}. This credential stops then."
 msgstr "Your access ends on {0}. This credential stops then."
 
 #: src/lib/components/alerts/AlertRuleRow.svelte
+#: src/lib/components/teams/WaitingLinks.svelte
 msgid "Waiting"
 msgstr "Waiting"
 
@@ -47944,9 +47778,8 @@ msgstr "{0}, clear margin {1}"
 msgid "Your sign-in, your display, your teams, and your linked chat accounts."
 msgstr "Your sign-in, your display, your teams, and your linked chat accounts."
 
-#: src/lib/navigation/settings-navigation.svelte.ts
-msgid "The teams that you are a member of, and their managers."
-msgstr "The teams that you are a member of, and their managers."
+#~ msgid "The teams that you are a member of, and their managers."
+#~ msgstr "The teams that you are a member of, and their managers."
 
 #: src/lib/teams/member-kind.svelte.ts
 msgid "Manager"
@@ -48014,6 +47847,7 @@ msgstr "Could not create the team. Try again."
 msgid "Teams - Settings - Nocturne"
 msgstr "Teams - Settings - Nocturne"
 
+#: src/lib/navigation/settings-navigation.svelte.ts
 #: src/routes/(authenticated)/settings/teams/+page.svelte
 msgid "The teams that you are a member of."
 msgstr "The teams that you are a member of."
@@ -48026,9 +47860,8 @@ msgstr "Could not load your teams"
 msgid "Your teams"
 msgstr "Your teams"
 
-#: src/routes/(authenticated)/settings/teams/+page.svelte
-msgid "You are not a member of a team."
-msgstr "You are not a member of a team."
+#~ msgid "You are not a member of a team."
+#~ msgstr "You are not a member of a team."
 
 #: src/routes/(authenticated)/settings/teams/+page.svelte
 msgid "Create a team"
@@ -48038,11 +47871,14 @@ msgstr "Create a team"
 msgid "You are the first manager of a team that you create."
 msgstr "You are the first manager of a team that you create."
 
+#: src/lib/components/teams/TeamHeader.svelte
 #: src/routes/(authenticated)/settings/teams/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/routes/(authenticated)/settings/teams/+page.svelte
 msgid "Team name"
 msgstr "Team name"
 
+#: src/routes/(authenticated)/settings/teams/+page.svelte
+#: src/routes/(authenticated)/settings/teams/+page.svelte
 #: src/routes/(authenticated)/settings/teams/+page.svelte
 msgid "<0/> Create team"
 msgstr "<0/> Create team"
@@ -48104,130 +47940,108 @@ msgstr "Only platform administrators can create a team"
 msgid "When this is on, other people cannot create a team. Their teams stay as they are."
 msgstr "When this is on, other people cannot create a team. Their teams stay as they are."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/TeamHeader.svelte
 msgid "Could not rename the team. Try again."
 msgstr "Could not rename the team. Try again."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/TeamHeader.svelte
 msgid "Could not leave the team. Try again."
 msgstr "Could not leave the team. Try again."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/TeamManagersSection.svelte
 msgid "Could not remove the manager. Try again."
 msgstr "Could not remove the manager. Try again."
 
-#: src/lib/components/teams/AccessLinksSection.svelte
-#: src/lib/components/teams/StaffInvitesSection.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/WaitingLinks.svelte
 msgid "Could not revoke the link. Try again."
 msgstr "Could not revoke the link. Try again."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/TeamHeader.svelte
 msgid "Could not delete the team. Try again."
 msgstr "Could not delete the team. Try again."
 
 #: src/lib/components/people/PeopleFilters.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/TeamTabs.svelte
 msgid "Team"
 msgstr "Team"
 
-#. 0: team?.name ?? "Team"
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-msgid "{0} - Teams - Settings - Nocturne"
-msgstr "{0} - Teams - Settings - Nocturne"
+#~ msgid "{0} - Teams - Settings - Nocturne"
+#~ msgstr "{0} - Teams - Settings - Nocturne"
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/routes/(authenticated)/people/teams/[teamId]/+layout.svelte
 msgid "Could not load the team"
 msgstr "Could not load the team"
 
 #~ msgid "The managers of this team, and the links that add a manager."
 #~ msgstr "The managers of this team, and the links that add a manager."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-msgid "<0/> Rename team"
-msgstr "<0/> Rename team"
+#~ msgid "<0/> Rename team"
+#~ msgstr "<0/> Rename team"
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/TeamManagersSection.svelte
 msgid "Managers"
 msgstr "Managers"
 
 #~ msgid "A manager can rename the team, add and remove managers, and delete the team."
 #~ msgstr "A manager can rename the team, add and remove managers, and delete the team."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/TeamHeader.svelte
+#: src/lib/components/teams/TeamHeader.svelte
 msgid "Leave team"
 msgstr "Leave team"
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-msgid "<0/> Leave"
-msgstr "<0/> Leave"
+#~ msgid "<0/> Leave"
+#~ msgstr "<0/> Leave"
 
 #. 0: team.name
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/TeamHeader.svelte
 msgid "Leave {0}? You lose access to the team. A manager of the team must add you again."
 msgstr "Leave {0}? You lose access to the team. A manager of the team must add you again."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/TeamHeader.svelte
 msgid "A team must keep one manager. Invite another manager before you leave."
 msgstr "A team must keep one manager. Invite another manager before you leave."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/TeamManagersSection.svelte
+#: src/lib/components/teams/TeamManagersSection.svelte
 msgid "Remove manager"
 msgstr "Remove manager"
 
-#. 0: manager.displayName; 1: team.name
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#. 0: manager.displayName; 1: teamName
+#: src/lib/components/teams/TeamManagersSection.svelte
 msgid "Remove {0} as a manager of {1}? They lose access to the team. The links that they made stop working."
 msgstr "Remove {0} as a manager of {1}? They lose access to the team. The links that they made stop working."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-msgid "Invite a manager"
-msgstr "Invite a manager"
+#~ msgid "Invite a manager"
+#~ msgstr "Invite a manager"
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-msgid "One person can use each link. A link stops working when the manager who made it leaves the team."
-msgstr "One person can use each link. A link stops working when the manager who made it leaves the team."
+#~ msgid "One person can use each link. A link stops working when the manager who made it leaves the team."
+#~ msgstr "One person can use each link. A link stops working when the manager who made it leaves the team."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/WaitingLinks.svelte
 msgid "No link works now."
 msgstr "No link works now."
 
-#. 0: link.createdByName; 1: formatMediumDateTime(link.expiresAt)
-#. 0: invite.createdByName; 1: formatMediumDateTime(invite.expiresAt)
-#: src/lib/components/teams/AccessLinksSection.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-msgid "Made by {0} · Stops working {1}"
-msgstr "Made by {0} · Stops working {1}"
+#~ msgid "Made by {0} · Stops working {1}"
+#~ msgstr "Made by {0} · Stops working {1}"
 
-#. 0: link.label ?? "with no label"
-#. 0: invite.label ?? "with no label"
-#: src/lib/components/teams/AccessLinksSection.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#. 0: row.link.label ?? "with no label"
+#: src/lib/components/teams/WaitingLinks.svelte
 msgid "Revoke the link {0}"
 msgstr "Revoke the link {0}"
 
-#: src/lib/components/teams/AccessLinksSection.svelte
-#: src/lib/components/teams/StaffInvitesSection.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-msgid "Links that work now"
-msgstr "Links that work now"
+#~ msgid "Links that work now"
+#~ msgstr "Links that work now"
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/TeamHeader.svelte
+#: src/lib/components/teams/TeamHeader.svelte
 msgid "Delete team"
 msgstr "Delete team"
 
 #~ msgid "Every manager of the team loses it. You cannot undo this."
 #~ msgstr "Every manager of the team loses it. You cannot undo this."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/TeamHeader.svelte
 msgid "<0/> Delete team"
 msgstr "<0/> Delete team"
 
@@ -48235,7 +48049,7 @@ msgstr "<0/> Delete team"
 #~ msgstr "Delete {0}? Every manager loses the team. You cannot undo this."
 
 #: src/lib/components/members/TeamAccessList.svelte
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/routes/(authenticated)/people/rules/+page.svelte
 msgid "<0/> Teams"
 msgstr "<0/> Teams"
 
@@ -48596,28 +48410,27 @@ msgstr "{0} gave a team that was deleted access with the roles {1}."
 
 #: src/lib/components/members/TeamAccessCard.svelte
 #: src/lib/components/members/TeamAccessTermsFields.svelte
-#: src/lib/components/teams/AccessLinksSection.svelte
-#: src/lib/components/teams/StaffNarrowingFields.svelte
-#: src/lib/components/teams/TeamSitesSection.svelte
+#: src/lib/components/teams/LimitTo24HoursField.svelte
+#: src/lib/components/teams/TeamSiteTerms.svelte
 msgid "Only the last 24 hours"
 msgstr "Only the last 24 hours"
 
 #: src/lib/components/members/TeamAccessCard.svelte
-#: src/lib/components/teams/TeamSitesSection.svelte
+#: src/lib/components/teams/TeamSiteTerms.svelte
 msgid "Access does not end"
 msgstr "Access does not end"
 
 #. 0: formatMediumDate(accessEndDate(team.accessEndsAt))
 #. 0: formatMediumDate(accessEndDate(site.accessEndsAt))
 #: src/lib/components/members/TeamAccessCard.svelte
-#: src/lib/components/teams/TeamSitesSection.svelte
+#: src/lib/components/teams/TeamSiteTerms.svelte
 msgid "Access ended {0}"
 msgstr "Access ended {0}"
 
 #. 0: formatMediumDate(accessEndDate(team.accessEndsAt))
 #. 0: formatMediumDate(accessEndDate(site.accessEndsAt))
 #: src/lib/components/members/TeamAccessCard.svelte
-#: src/lib/components/teams/TeamSitesSection.svelte
+#: src/lib/components/teams/TeamSiteTerms.svelte
 msgid "Access ends {0}"
 msgstr "Access ends {0}"
 
@@ -48689,7 +48502,6 @@ msgid "No role of this site fits this link and your own access, so the team cann
 msgstr "No role of this site fits this link and your own access, so the team cannot get access here."
 
 #: src/lib/components/members/TeamAccessTermsFields.svelte
-#: src/lib/components/teams/AccessLinksSection.svelte
 msgid "What the team can see and change with this role"
 msgstr "What the team can see and change with this role"
 
@@ -48702,7 +48514,7 @@ msgid "The link or your own access requires this limit."
 msgstr "The link or your own access requires this limit."
 
 #: src/lib/components/members/TeamAccessTermsFields.svelte
-#: src/lib/components/teams/AccessLinksSection.svelte
+#: src/lib/components/teams/InviteDialog.svelte
 msgid "The team can see only the most recent 24 hours of data."
 msgstr "The team can see only the most recent 24 hours of data."
 
@@ -48710,66 +48522,60 @@ msgstr "The team can see only the most recent 24 hours of data."
 msgid "Give the team access"
 msgstr "Give the team access"
 
-#: src/lib/components/teams/AccessLinksSection.svelte
-msgid "Request access"
-msgstr "Request access"
+#~ msgid "Request access"
+#~ msgstr "Request access"
 
-#: src/lib/components/teams/AccessLinksSection.svelte
-msgid "A person opens the link and chooses the site to give access to. A link stops working when the manager who made it leaves the team."
-msgstr "A person opens the link and chooses the site to give access to. A link stops working when the manager who made it leaves the team."
+#~ msgid "A person opens the link and chooses the site to give access to. A link stops working when the manager who made it leaves the team."
+#~ msgstr "A person opens the link and chooses the site to give access to. A link stops working when the manager who made it leaves the team."
 
-#: src/lib/components/teams/AccessLinksSection.svelte
+#: src/lib/components/teams/InviteDialog.svelte
 msgid "For example, the name of the person who owns the site"
 msgstr "For example, the name of the person who owns the site"
 
-#: src/lib/components/teams/AccessLinksSection.svelte
-msgid "Label of the access link (optional)"
-msgstr "Label of the access link (optional)"
+#~ msgid "Label of the access link (optional)"
+#~ msgstr "Label of the access link (optional)"
 
-#: src/lib/components/teams/AccessLinksSection.svelte
+#: src/lib/components/teams/InviteDialog.svelte
 msgid "Choose a role to make the link."
 msgstr "Choose a role to make the link."
 
-#: src/lib/components/teams/AccessLinksSection.svelte
+#: src/lib/components/teams/InviteDialog.svelte
 msgid "Role that the link suggests"
 msgstr "Role that the link suggests"
 
-#: src/lib/components/teams/AccessLinksSection.svelte
+#: src/lib/components/teams/InviteDialog.svelte
 msgid "Latest end of the access (optional)"
 msgstr "Latest end of the access (optional)"
 
-#: src/lib/components/teams/AccessLinksSection.svelte
-msgid "<0/> Make access link"
-msgstr "<0/> Make access link"
+#~ msgid "<0/> Make access link"
+#~ msgstr "<0/> Make access link"
 
-#: src/lib/components/teams/AccessLinksSection.svelte
+#: src/lib/components/teams/WaitingLinks.svelte
 msgid "Access link"
 msgstr "Access link"
 
-#: src/lib/components/teams/AccessLinksSection.svelte
-msgid "Copy the access link"
-msgstr "Copy the access link"
+#~ msgid "Copy the access link"
+#~ msgstr "Copy the access link"
 
-#: src/lib/components/teams/AccessLinksSection.svelte
-msgid "No access link works now."
-msgstr "No access link works now."
+#~ msgid "No access link works now."
+#~ msgstr "No access link works now."
 
-#. 0: roleName(link.suggestion?.roleSlug)
-#: src/lib/components/teams/AccessLinksSection.svelte
+#. 0: roleName(row.link.suggestion?.roleSlug)
+#: src/lib/components/teams/WaitingLinks.svelte
 msgid "Suggests the role {0}"
 msgstr "Suggests the role {0}"
 
-#: src/lib/components/teams/AccessLinksSection.svelte
+#: src/lib/components/teams/WaitingLinks.svelte
 msgid "Suggests a role that is no longer offered"
 msgstr "Suggests a role that is no longer offered"
 
-#: src/lib/components/teams/AccessLinksSection.svelte
 #: src/lib/components/teams/StaffNarrowing.svelte
+#: src/lib/components/teams/WaitingLinks.svelte
 msgid "· Only the last 24 hours"
 msgstr "· Only the last 24 hours"
 
-#. 0: formatMediumDate(accessEndDate(link.suggestion.accessEndsAt))
-#: src/lib/components/teams/AccessLinksSection.svelte
+#. 0: formatMediumDate(accessEndDate(row.link.suggestion.accessEndsAt))
+#: src/lib/components/teams/WaitingLinks.svelte
 msgid "· Access ends by {0}"
 msgstr "· Access ends by {0}"
 
@@ -48777,18 +48583,14 @@ msgstr "· Access ends by {0}"
 msgid "This role gives no permissions."
 msgstr "This role gives no permissions."
 
-#: src/lib/components/teams/TeamSitesSection.svelte
-msgid "Sites this team has access to"
-msgstr "Sites this team has access to"
+#~ msgid "Sites this team has access to"
+#~ msgstr "Sites this team has access to"
 
-#: src/lib/components/teams/TeamSitesSection.svelte
-msgid "No site has given this team access."
-msgstr "No site has given this team access."
+#~ msgid "No site has given this team access."
+#~ msgstr "No site has given this team access."
 
-#. 0: site.limitTo24Hours ? "Only the last 24 hours" \\: "All history"; 1: formatMediumDateTime(site.givenAt)
-#: src/lib/components/teams/TeamSitesSection.svelte
-msgid "{0} · <0/> · Given {1}"
-msgstr "{0} · <0/> · Given {1}"
+#~ msgid "{0} · <0/> · Given {1}"
+#~ msgstr "{0} · <0/> · Given {1}"
 
 #: src/routes/(authenticated)/settings/members/+page.svelte
 msgid "Access of the team stopped."
@@ -48924,7 +48726,7 @@ msgstr "Glucose below {0}"
 msgid "Glucose above {0}"
 msgstr "Glucose above {0}"
 
-#. 0: forecastChip(p); 1: opSymbol(p.operator); 2: limitPhrase(p); 3: formatMinutes(p.within_minutes ?? 0)
+#. 0: forecastChip(p); 1: opSymbol(p.operator); 2: limitPhrase(p); 3: minutesText(p.within_minutes ?? 0)
 #: src/lib/components/alerts/summarizeCondition.svelte.ts
 msgid "{0} {1} {2} in {3}"
 msgstr "{0} {1} {2} in {3}"
@@ -49304,7 +49106,9 @@ msgid "Last 24 hours only"
 msgstr "Last 24 hours only"
 
 #. 0: formatShortDate(accessEndDate(reason.accessEndsAt), true)
+#. 0: ended.length
 #: src/lib/components/members/MemberCard.svelte
+#: src/lib/components/teams/TeamPeopleList.svelte
 msgid "Ended {0}"
 msgstr "Ended {0}"
 
@@ -49338,9 +49142,11 @@ msgid "Nocturne did not add the passkey. To try again, select Add passkey."
 msgstr "Nocturne did not add the passkey. To try again, select Add passkey."
 
 #: src/lib/components/members/TeamStaffList.svelte
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
 #: src/lib/components/teams/TeamStaffSection.svelte
+#: src/lib/components/teams/TeamTabs.svelte
 #: src/lib/teams/member-kind.svelte.ts
+#: src/routes/(authenticated)/people/teams/[teamId]/+page.svelte
 msgid "Staff"
 msgstr "Staff"
 
@@ -49392,12 +49198,8 @@ msgstr "Select the pills that show next to the glucose value. Drag a pill to cha
 msgid "Show fewer"
 msgstr "Show fewer"
 
-#. 0: daysOption
-#. 0: days
-#: src/lib/components/ui/date-range-picker.svelte
-#: src/routes/(authenticated)/time-spans/+page.svelte
-msgid "{0}d<0/>"
-msgstr "{0}d<0/>"
+#~ msgid "{0}d<0/>"
+#~ msgstr "{0}d<0/>"
 
 #: src/routes/(authenticated)/time-spans/+page.svelte
 msgid "See when your profile changed."
@@ -50231,11 +50033,13 @@ msgstr "After this change, the team had access with the roles {0}."
 msgid "Staff cannot be limited to this role. Choose another role."
 msgstr "Staff cannot be limited to this role. Choose another role."
 
-#: src/lib/components/teams/AccessLinksSection.svelte
+#: src/lib/components/teams/InviteDialog.svelte
+#: src/lib/components/teams/TeamPeopleList.svelte
 msgid "Make an access link"
 msgstr "Make an access link"
 
 #: src/lib/components/teams/StaffNarrowing.svelte
+#: src/lib/components/teams/StaffNarrowingFields.svelte
 #: src/lib/components/teams/StaffNarrowingFields.svelte
 msgid "Everything the team has"
 msgstr "Everything the team has"
@@ -50254,96 +50058,78 @@ msgstr "No more than a role that is no longer offered"
 msgid "· Access ended {0}"
 msgstr "· Access ended {0}"
 
-#: src/lib/components/teams/StaffInvitesSection.svelte
-msgid "Invite staff"
-msgstr "Invite staff"
+#~ msgid "Invite staff"
+#~ msgstr "Invite staff"
 
-#: src/lib/components/teams/StaffInvitesSection.svelte
-msgid "A staff member works for the team and sees the sites that the team has access to and that let them in. A staff member cannot manage the team. A link stops working when the manager who made it leaves the team."
-msgstr "A staff member works for the team and sees the sites that the team has access to and that let them in. A staff member cannot manage the team. A link stops working when the manager who made it leaves the team."
+#~ msgid "A staff member works for the team and sees the sites that the team has access to and that let them in. A staff member cannot manage the team. A link stops working when the manager who made it leaves the team."
+#~ msgstr "A staff member works for the team and sees the sites that the team has access to and that let them in. A staff member cannot manage the team. A link stops working when the manager who made it leaves the team."
 
-#: src/lib/components/teams/StaffInvitesSection.svelte
+#: src/lib/components/teams/InviteDialog.svelte
 msgid "Make a staff link"
 msgstr "Make a staff link"
 
-#: src/lib/components/teams/StaffInvitesSection.svelte
-msgid "Label of the staff link (optional)"
-msgstr "Label of the staff link (optional)"
+#~ msgid "Label of the staff link (optional)"
+#~ msgstr "Label of the staff link (optional)"
 
-#: src/lib/components/teams/StaffInvitesSection.svelte
+#: src/lib/components/teams/InviteDialog.svelte
 msgid "1 person"
 msgstr "1 person"
 
-#: src/lib/components/teams/StaffInvitesSection.svelte
+#: src/lib/components/teams/InviteDialog.svelte
 msgid "10 people"
 msgstr "10 people"
 
-#: src/lib/components/teams/StaffInvitesSection.svelte
+#: src/lib/components/teams/InviteDialog.svelte
 msgid "50 people"
 msgstr "50 people"
 
-#: src/lib/components/teams/StaffInvitesSection.svelte
+#: src/lib/components/teams/InviteDialog.svelte
 msgid "Number of people who can use the link"
 msgstr "Number of people who can use the link"
 
-#: src/lib/components/teams/StaffInvitesSection.svelte
-msgid "<0/> Make staff link"
-msgstr "<0/> Make staff link"
+#~ msgid "<0/> Make staff link"
+#~ msgstr "<0/> Make staff link"
 
-#: src/lib/components/teams/StaffInvitesSection.svelte
+#: src/lib/components/teams/WaitingLinks.svelte
 msgid "Staff link"
 msgstr "Staff link"
 
-#: src/lib/components/teams/StaffInvitesSection.svelte
-msgid "Copy the staff link"
-msgstr "Copy the staff link"
+#~ msgid "Copy the staff link"
+#~ msgstr "Copy the staff link"
 
-#: src/lib/components/teams/StaffInvitesSection.svelte
-msgid "No staff link works now."
-msgstr "No staff link works now."
+#~ msgid "No staff link works now."
+#~ msgstr "No staff link works now."
 
-#. 0: invite.useCount ?? 0; 1: invite.maxUses
-#: src/lib/components/teams/StaffInvitesSection.svelte
-msgid "Uses: {0} of {1}"
-msgstr "Uses: {0} of {1}"
+#~ msgid "Uses: {0} of {1}"
+#~ msgstr "Uses: {0} of {1}"
 
-#. 0: invite.useCount ?? 0
-#: src/lib/components/teams/StaffInvitesSection.svelte
-msgid "Uses: {0}, no limit"
-msgstr "Uses: {0}, no limit"
+#~ msgid "Uses: {0}, no limit"
+#~ msgstr "Uses: {0}, no limit"
 
-#. 0: invite.createdByName; 1: formatMediumDateTime(invite.expiresAt)
-#: src/lib/components/teams/StaffInvitesSection.svelte
-msgid "<0/> · Made by {0} · Stops working {1}"
-msgstr "<0/> · Made by {0} · Stops working {1}"
+#~ msgid "<0/> · Made by {0} · Stops working {1}"
+#~ msgstr "<0/> · Made by {0} · Stops working {1}"
 
-#. 0: invite.label ?? "with no label"
-#: src/lib/components/teams/StaffInvitesSection.svelte
-msgid "Revoke the staff link {0}"
-msgstr "Revoke the staff link {0}"
+#~ msgid "Revoke the staff link {0}"
+#~ msgstr "Revoke the staff link {0}"
 
 #~ msgid "Each site decides if the team or the site approves the team's staff. Only an owner of the site can change this."
 #~ msgstr "Each site decides if the team or the site approves the team's staff. Only an owner of the site can change this."
 
-#: src/lib/components/teams/TeamSitesSection.svelte
-msgid "The team decides which of its staff can see this site. Staff that the site declined stay declined."
-msgstr "The team decides which of its staff can see this site. Staff that the site declined stay declined."
+#~ msgid "The team decides which of its staff can see this site. Staff that the site declined stay declined."
+#~ msgstr "The team decides which of its staff can see this site. Staff that the site declined stay declined."
 
-#: src/lib/components/teams/TeamSitesSection.svelte
-msgid "The team decides which of its staff can see this site."
-msgstr "The team decides which of its staff can see this site."
+#~ msgid "The team decides which of its staff can see this site."
+#~ msgstr "The team decides which of its staff can see this site."
 
-#: src/lib/components/teams/TeamSitesSection.svelte
-msgid "An owner of the site must approve each staff member."
-msgstr "An owner of the site must approve each staff member."
+#~ msgid "An owner of the site must approve each staff member."
+#~ msgstr "An owner of the site must approve each staff member."
 
-#: src/lib/components/teams/TeamSitesSection.svelte
-msgid "# staff member waits for the site's approval."
-msgid_plural "# staff members wait for the site's approval."
-msgstr[0] "# staff member waits for the site's approval."
-msgstr[1] "# staff members wait for the site's approval."
+#~ msgid "# staff member waits for the site's approval."
+#~ msgid_plural "# staff members wait for the site's approval."
+#~ msgstr[0] "# staff member waits for the site's approval."
+#~ msgstr[1] "# staff members wait for the site's approval."
 
-#: src/lib/components/teams/TeamSitesSection.svelte
+#: src/lib/components/teams/TeamPeopleList.svelte
 msgid "The site declined # staff member."
 msgid_plural "The site declined # staff members."
 msgstr[0] "The site declined # staff member."
@@ -50373,13 +50159,11 @@ msgstr "Could not save the change. Try again."
 msgid "Could not remove the staff member. Try again."
 msgstr "Could not remove the staff member. Try again."
 
-#: src/lib/components/teams/TeamStaffSection.svelte
-msgid "The people who work for the team. A staff member can see a site when the site lets them in."
-msgstr "The people who work for the team. A staff member can see a site when the site lets them in."
+#~ msgid "The people who work for the team. A staff member can see a site when the site lets them in."
+#~ msgstr "The people who work for the team. A staff member can see a site when the site lets them in."
 
-#: src/lib/components/teams/TeamStaffSection.svelte
-msgid "This team has no staff. Make a link in Invite staff to add a staff member."
-msgstr "This team has no staff. Make a link in Invite staff to add a staff member."
+#~ msgid "This team has no staff. Make a link in Invite staff to add a staff member."
+#~ msgstr "This team has no staff. Make a link in Invite staff to add a staff member."
 
 #: src/lib/components/teams/TeamStaffSection.svelte
 msgid "Approved at # site."
@@ -50444,51 +50228,44 @@ msgstr "Your access: <0/>"
 msgid "At some sites, an owner must approve you before you can see the site."
 msgstr "At some sites, an owner must approve you before you can see the site."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-msgid "The managers and staff of this team, the links that add them, and the sites that the team has access to."
-msgstr "The managers and staff of this team, the links that add them, and the sites that the team has access to."
+#~ msgid "The managers and staff of this team, the links that add them, and the sites that the team has access to."
+#~ msgstr "The managers and staff of this team, the links that add them, and the sites that the team has access to."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-msgid "You are staff of this team. These are its managers and your access."
-msgstr "You are staff of this team. These are its managers and your access."
+#~ msgid "You are staff of this team. These are its managers and your access."
+#~ msgstr "You are staff of this team. These are its managers and your access."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-msgid "The managers of this team."
-msgstr "The managers of this team."
+#~ msgid "The managers of this team."
+#~ msgstr "The managers of this team."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-msgid "A manager can rename the team, add and remove managers and staff, and delete the team."
-msgstr "A manager can rename the team, add and remove managers and staff, and delete the team."
+#~ msgid "A manager can rename the team, add and remove managers and staff, and delete the team."
+#~ msgstr "A manager can rename the team, add and remove managers and staff, and delete the team."
 
-#. 0: formatMediumDate(accessEndDate(ownEnd))
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-msgid "Your access through this team ended on {0}. You cannot manage the team."
-msgstr "Your access through this team ended on {0}. You cannot manage the team."
+#~ msgid "Your access through this team ended on {0}. You cannot manage the team."
+#~ msgstr "Your access through this team ended on {0}. You cannot manage the team."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-msgid "You see the sites that the team has access to and that let you in. You cannot manage the team."
-msgstr "You see the sites that the team has access to and that let you in. You cannot manage the team."
+#~ msgid "You see the sites that the team has access to and that let you in. You cannot manage the team."
+#~ msgstr "You see the sites that the team has access to and that let you in. You cannot manage the team."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/YourTeamAccess.svelte
+#: src/routes/(authenticated)/people/teams/[teamId]/+page.svelte
 msgid "Your access"
 msgstr "Your access"
 
 #. 0: team.name
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/TeamHeader.svelte
 msgid "Leave {0}? A manager of the team must invite you again."
 msgstr "Leave {0}? A manager of the team must invite you again."
 
 #. 0: team.name
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/TeamHeader.svelte
 msgid "Leave {0}? You stop seeing the sites that the team has access to and that let you in. A manager of the team must invite you again."
 msgstr "Leave {0}? You stop seeing the sites that the team has access to and that let you in. A manager of the team must invite you again."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
-msgid "Every manager and staff member loses the team. You cannot undo this."
-msgstr "Every manager and staff member loses the team. You cannot undo this."
+#~ msgid "Every manager and staff member loses the team. You cannot undo this."
+#~ msgstr "Every manager and staff member loses the team. You cannot undo this."
 
 #. 0: team.name
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/TeamHeader.svelte
 msgid "Delete {0}? Every manager and staff member loses the team. You cannot undo this."
 msgstr "Delete {0}? Every manager and staff member loses the team. You cannot undo this."
 
@@ -50567,7 +50344,7 @@ msgid "Each new staff member now waits for an owner's approval."
 msgstr "Each new staff member now waits for an owner's approval."
 
 #: src/lib/components/members/TeamAccessCard.svelte
-#: src/lib/components/teams/TeamStaffReach.svelte
+#: src/lib/components/teams/StaffReachLine.svelte
 msgid "Could not change the setting. Try again."
 msgstr "Could not change the setting. Try again."
 
@@ -50588,6 +50365,7 @@ msgid "The roles of this site did not load, so you cannot change the access of t
 msgstr "The roles of this site did not load, so you cannot change the access of this team."
 
 #: src/lib/components/members/TeamStaffList.svelte
+#: src/lib/components/teams/PersonStaffPanel.svelte
 msgid "This team has no staff."
 msgstr "This team has no staff."
 
@@ -50861,7 +50639,6 @@ msgstr "Let the team decide?"
 
 #: src/lib/components/members/TeamStaffRule.svelte
 #: src/lib/components/members/TeamStaffRule.svelte
-#: src/lib/components/teams/TeamStaffReach.svelte
 msgid "Change setting"
 msgstr "Change setting"
 
@@ -50911,7 +50688,6 @@ msgstr[0] "# declined staff member loses access at once."
 msgstr[1] "# declined staff members lose access at once."
 
 #: src/lib/components/members/TeamStaffRule.svelte
-#: src/lib/components/teams/TeamStaffReach.svelte
 msgid "Keep the setting"
 msgstr "Keep the setting"
 
@@ -50919,9 +50695,8 @@ msgstr "Keep the setting"
 msgid "This site trusts the whole team. Every staff member can see this site."
 msgstr "This site trusts the whole team. Every staff member can see this site."
 
-#: src/lib/components/teams/TeamSitesSection.svelte
-msgid "Each site decides who approves the team's staff. Only an owner of the site can change this."
-msgstr "Each site decides who approves the team's staff. Only an owner of the site can change this."
+#~ msgid "Each site decides who approves the team's staff. Only an owner of the site can change this."
+#~ msgstr "Each site decides who approves the team's staff. Only an owner of the site can change this."
 
 #~ msgid "The site trusts the whole team. Every staff member can see this site."
 #~ msgstr "The site trusts the whole team. Every staff member can see this site."
@@ -51068,9 +50843,8 @@ msgstr "Every staff member of {0} that you did not stop can see this site. You g
 msgid "This site trusts the whole team. Every staff member that the site did not stop can see this site."
 msgstr "This site trusts the whole team. Every staff member that the site did not stop can see this site."
 
-#: src/lib/components/teams/TeamSitesSection.svelte
-msgid "The site trusts the whole team. Every staff member that the site did not stop can see this site."
-msgstr "The site trusts the whole team. Every staff member that the site did not stop can see this site."
+#~ msgid "The site trusts the whole team. Every staff member that the site did not stop can see this site."
+#~ msgstr "The site trusts the whole team. Every staff member that the site did not stop can see this site."
 
 #: src/lib/components/teams/TeamStaffSection.svelte
 msgid "Stopped by # site."
@@ -51078,7 +50852,7 @@ msgid_plural "Stopped by # sites."
 msgstr[0] "Stopped by # site."
 msgstr[1] "Stopped by # sites."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/YourTeamAccess.svelte
 msgid "One site you would see through this team stopped your access."
 msgid_plural "# sites you would see through this team stopped your access."
 msgstr[0] "One site you would see through this team stopped your access."
@@ -51258,211 +51032,184 @@ msgstr "This site trusts the whole team. Every staff member that the site did no
 msgid "This site trusts the whole team. Every staff member that is in a group with this site can see this site."
 msgstr "This site trusts the whole team. Every staff member that is in a group with this site can see this site."
 
-#: src/lib/components/teams/StaffInvitesSection.svelte
-msgid "A staff member works for the team and sees the sites that the team has access to, that let them in and that have a group with them. A staff member cannot manage the team. A link stops working when the manager who made it leaves the team."
-msgstr "A staff member works for the team and sees the sites that the team has access to, that let them in and that have a group with them. A staff member cannot manage the team. A link stops working when the manager who made it leaves the team."
+#~ msgid "A staff member works for the team and sees the sites that the team has access to, that let them in and that have a group with them. A staff member cannot manage the team. A link stops working when the manager who made it leaves the team."
+#~ msgstr "A staff member works for the team and sees the sites that the team has access to, that let them in and that have a group with them. A staff member cannot manage the team. A link stops working when the manager who made it leaves the team."
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupsList.svelte
 msgid "Could not add the group. Try again."
 msgstr "Could not add the group. Try again."
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
 msgid "Could not rename the group. Try again."
 msgstr "Could not rename the group. Try again."
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupsList.svelte
+#: src/lib/components/teams/TeamTabs.svelte
 msgid "Groups"
 msgstr "Groups"
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
-msgid "Put the people that the team follows and its staff into groups, for example one group for each clinic."
-msgstr "Put the people that the team follows and its staff into groups, for example one group for each clinic."
+#~ msgid "Put the people that the team follows and its staff into groups, for example one group for each clinic."
+#~ msgstr "Put the people that the team follows and its staff into groups, for example one group for each clinic."
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
-msgid "Add a group"
-msgstr "Add a group"
+#~ msgid "Add a group"
+#~ msgstr "Add a group"
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
+#: src/lib/components/teams/TeamGroupsList.svelte
+#: src/lib/components/teams/TeamGroupsList.svelte
 msgid "Group name"
 msgstr "Group name"
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupsList.svelte
 msgid "<0/> Add group"
 msgstr "<0/> Add group"
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
-msgid "This team has no groups."
-msgstr "This team has no groups."
+#~ msgid "This team has no groups."
+#~ msgstr "This team has no groups."
 
-#. 0: group.name
-#. 0: group.name
-#: src/lib/components/teams/TeamGroupsSection.svelte
-#: src/lib/components/teams/TeamGroupsSection.svelte
-msgid "Rename the group {0}"
-msgstr "Rename the group {0}"
+#~ msgid "Rename the group {0}"
+#~ msgstr "Rename the group {0}"
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
 msgid "Could not remove the group. Try again."
 msgstr "Could not remove the group. Try again."
 
-#. 0: group.name
-#: src/lib/components/teams/TeamGroupsSection.svelte
-msgid "Remove the group {0}"
-msgstr "Remove the group {0}"
+#~ msgid "Remove the group {0}"
+#~ msgstr "Remove the group {0}"
 
 #. 0: group.name
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
 msgid "Remove the group {0}? Its staff stop seeing its people through the team, unless they are in another group together."
 msgstr "Remove the group {0}? Its staff stop seeing its people through the team, unless they are in another group together."
 
 #. 0: group.name
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
 msgid "Remove the group {0}? No access changes now, because staff see every person the team follows."
 msgstr "Remove the group {0}? No access changes now, because staff see every person the team follows."
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
-msgid "No one is in this group."
-msgstr "No one is in this group."
+#~ msgid "No one is in this group."
+#~ msgstr "No one is in this group."
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
 msgid "No person or staff member in this group has current access. You can remove the group."
 msgstr "No person or staff member in this group has current access. You can remove the group."
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
 msgid "No person is in this group."
 msgstr "No person is in this group."
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
-#: src/lib/components/teams/TeamGroupsSection.svelte
-msgid "· Access ended"
-msgstr "· Access ended"
+#~ msgid "· Access ended"
+#~ msgstr "· Access ended"
 
-#. 0: person.displayName; 1: group.name
-#. 0: member.displayName; 1: group.name
-#: src/lib/components/teams/TeamGroupsSection.svelte
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#. 0: row.name; 1: group.name
+#: src/lib/components/teams/TeamGroupDetail.svelte
 msgid "Remove {0} from {1}"
 msgstr "Remove {0} from {1}"
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
 msgid "Could not remove the person from the group. Try again."
 msgstr "Could not remove the person from the group. Try again."
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
 msgid "The team has no current access to a person. A site must give the team access first."
 msgstr "The team has no current access to a person. A site must give the team access first."
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
 msgid "Every person that the team follows is in this group."
 msgstr "Every person that the team follows is in this group."
 
-#. 0: group.name
-#: src/lib/components/teams/TeamGroupsSection.svelte
-msgid "Person to add to {0}"
-msgstr "Person to add to {0}"
+#~ msgid "Person to add to {0}"
+#~ msgstr "Person to add to {0}"
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
-msgid "Choose a person"
-msgstr "Choose a person"
+#~ msgid "Choose a person"
+#~ msgstr "Choose a person"
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
-msgid "Could not add the person to the group. Try again."
-msgstr "Could not add the person to the group. Try again."
+#~ msgid "Could not add the person to the group. Try again."
+#~ msgstr "Could not add the person to the group. Try again."
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
-msgid "Add person"
-msgstr "Add person"
+#~ msgid "Add person"
+#~ msgstr "Add person"
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
 msgid "No staff member is in this group."
 msgstr "No staff member is in this group."
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
 msgid "Could not remove the staff member from the group. Try again."
 msgstr "Could not remove the staff member from the group. Try again."
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
-msgid "The team has no current staff. Make a link in Invite staff to add a staff member."
-msgstr "The team has no current staff. Make a link in Invite staff to add a staff member."
+#~ msgid "The team has no current staff. Make a link in Invite staff to add a staff member."
+#~ msgstr "The team has no current staff. Make a link in Invite staff to add a staff member."
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
 msgid "Every current staff member is in this group."
 msgstr "Every current staff member is in this group."
 
-#. 0: group.name
-#: src/lib/components/teams/TeamGroupsSection.svelte
-msgid "Staff member to add to {0}"
-msgstr "Staff member to add to {0}"
+#~ msgid "Staff member to add to {0}"
+#~ msgstr "Staff member to add to {0}"
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
-msgid "Choose a staff member"
-msgstr "Choose a staff member"
+#~ msgid "Choose a staff member"
+#~ msgstr "Choose a staff member"
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
-msgid "Could not add the staff member to the group. Try again."
-msgstr "Could not add the staff member to the group. Try again."
+#~ msgid "Could not add the staff member to the group. Try again."
+#~ msgstr "Could not add the staff member to the group. Try again."
 
-#: src/lib/components/teams/TeamGroupsSection.svelte
-msgid "Add staff member"
-msgstr "Add staff member"
+#~ msgid "Add staff member"
+#~ msgstr "Add staff member"
 
-#: src/lib/components/teams/TeamSitesSection.svelte
-msgid "The site trusts the whole team. Every staff member that the site did not stop and that is in a group with this site can see this site."
-msgstr "The site trusts the whole team. Every staff member that the site did not stop and that is in a group with this site can see this site."
+#~ msgid "The site trusts the whole team. Every staff member that the site did not stop and that is in a group with this site can see this site."
+#~ msgstr "The site trusts the whole team. Every staff member that the site did not stop and that is in a group with this site can see this site."
 
-#: src/lib/components/teams/TeamStaffReach.svelte
+#: src/lib/components/teams/StaffReachLine.svelte
 msgid "Staff see every person the team follows"
 msgstr "Staff see every person the team follows"
 
-#: src/lib/components/teams/TeamStaffReach.svelte
+#: src/lib/components/teams/StaffReachLine.svelte
 msgid "Groups do not change what the staff see."
 msgstr "Groups do not change what the staff see."
 
-#: src/lib/components/teams/TeamStaffReach.svelte
+#: src/lib/components/teams/StaffReachLine.svelte
 msgid "Staff see only the people in their groups"
 msgstr "Staff see only the people in their groups"
 
-#: src/lib/components/teams/TeamStaffReach.svelte
+#: src/lib/components/teams/StaffReachLine.svelte
 msgid "A staff member sees a person through the team only when they are both in one group."
 msgstr "A staff member sees a person through the team only when they are both in one group."
 
-#: src/lib/components/teams/TeamStaffReach.svelte
-msgid "Let staff see only the people in their groups?"
-msgstr "Let staff see only the people in their groups?"
+#~ msgid "Let staff see only the people in their groups?"
+#~ msgstr "Let staff see only the people in their groups?"
 
-#: src/lib/components/teams/TeamStaffReach.svelte
-msgid "Let staff see every person the team follows?"
-msgstr "Let staff see every person the team follows?"
+#~ msgid "Let staff see every person the team follows?"
+#~ msgstr "Let staff see every person the team follows?"
 
-#: src/lib/components/teams/TeamStaffReach.svelte
+#: src/lib/components/teams/StaffReachLine.svelte
 msgid "<0/> Change setting"
 msgstr "<0/> Change setting"
 
-#: src/lib/components/teams/TeamStaffReach.svelte
+#: src/lib/components/teams/StaffReachLine.svelte
 msgid "Staff lose # access through the team to a person that they are not in a group with."
 msgid_plural "Staff lose # accesses through the team to people that they are not in a group with."
 msgstr[0] "Staff lose # access through the team to a person that they are not in a group with."
 msgstr[1] "Staff lose # accesses through the team to people that they are not in a group with."
 
-#: src/lib/components/teams/TeamStaffReach.svelte
+#: src/lib/components/teams/StaffReachLine.svelte
 msgid "No staff member loses access through the team now."
 msgstr "No staff member loses access through the team now."
 
-#: src/lib/components/teams/TeamStaffReach.svelte
+#: src/lib/components/teams/InviteDialog.svelte
+#: src/lib/components/teams/StaffReachLine.svelte
 msgid "A new staff member sees no one through the team until you add them to a group."
 msgstr "A new staff member sees no one through the team until you add them to a group."
 
-#: src/lib/components/teams/TeamStaffReach.svelte
+#: src/lib/components/teams/StaffReachLine.svelte
 msgid "Staff see every person that the team follows again, as each site allows."
 msgstr "Staff see every person that the team follows again, as each site allows."
 
-#: src/lib/components/teams/TeamStaffReach.svelte
+#: src/lib/components/teams/StaffReachLine.svelte
 msgid "Which people the staff see"
 msgstr "Which people the staff see"
 
-#: src/lib/components/teams/TeamStaffReach.svelte
+#: src/lib/components/teams/StaffReachLine.svelte
 msgid "Each site still decides which staff of the team can see it."
 msgstr "Each site still decides which staff of the team can see it."
 
@@ -51478,9 +51225,8 @@ msgstr "New staff in a group with this site can see it at once. You get a notice
 msgid "Every staff member in a group with this site can see it. You get no notices about them, and you cannot decline one person."
 msgstr "Every staff member in a group with this site can see it. You get no notices about them, and you cannot decline one person."
 
-#: src/lib/components/teams/TeamStaffSection.svelte
-msgid "The people who work for the team. A staff member can see a site when the site lets them in and they are in a group with the site."
-msgstr "The people who work for the team. A staff member can see a site when the site lets them in and they are in a group with the site."
+#~ msgid "The people who work for the team. A staff member can see a site when the site lets them in and they are in a group with the site."
+#~ msgstr "The people who work for the team. A staff member can see a site when the site lets them in and they are in a group with the site."
 
 #: src/lib/components/teams/TeamStaffSection.svelte
 msgid "In no group. Sees no one through the team."
@@ -52456,7 +52202,9 @@ msgid "from the event to {0} after"
 msgstr "from the event to {0} after"
 
 #. 0: anchorPhrase(moment.what)
+#. 0: sites.length
 #: src/lib/components/reports/custom/workspace/workspace.svelte.ts
+#: src/lib/components/teams/TeamPeopleList.svelte
 msgid "All {0}"
 msgstr "All {0}"
 
@@ -52479,19 +52227,19 @@ msgid "The last carbs {0} to {1} before"
 msgstr "The last carbs {0} to {1} before"
 
 #. 0: rangeLabel(preset.id)
+#. 0: daysText(hours / 24)
+#. 0: hoursText(hours)
+#: src/lib/components/reports/custom/workspace/workspace.svelte.ts
+#: src/lib/components/reports/custom/workspace/workspace.svelte.ts
 #: src/lib/components/reports/custom/workspace/workspace.svelte.ts
 msgid "the last {0}"
 msgstr "the last {0}"
 
-#. 0: hours / 24
-#: src/lib/components/reports/custom/workspace/workspace.svelte.ts
-msgid "the last {0} days"
-msgstr "the last {0} days"
+#~ msgid "the last {0} days"
+#~ msgstr "the last {0} days"
 
-#. 0: hours
-#: src/lib/components/reports/custom/workspace/workspace.svelte.ts
-msgid "the last {0} hours"
-msgstr "the last {0} hours"
+#~ msgid "the last {0} hours"
+#~ msgstr "the last {0} hours"
 
 #: src/lib/components/connectors/ConnectorDetailsDialog.svelte
 msgid "Historical sync is not supported for this connector."
@@ -52572,16 +52320,13 @@ msgstr "Flagged by Nocturne's fixed rules and the rules of {0} teams: {1}."
 #~ msgid "{0}: {1} in the last {2} (team rule: above {3})"
 #~ msgstr "{0}: {1} in the last {2} (team rule: above {3})"
 
-#: src/lib/components/teams/TeamFlagRulesSection.svelte
-msgid "The staff of this team see a person who meets one of these rules in Flagged, on the People page and on the wall."
-msgstr "The staff of this team see a person who meets one of these rules in Flagged, on the People page and on the wall."
+#~ msgid "The staff of this team see a person who meets one of these rules in Flagged, on the People page and on the wall."
+#~ msgstr "The staff of this team see a person who meets one of these rules in Flagged, on the People page and on the wall."
 
-#: src/lib/components/teams/TeamFlagRulesSection.svelte
-msgid "You see a person who meets one of these rules in Flagged, on the People page and on the wall. Only a manager can change the rules."
-msgstr "You see a person who meets one of these rules in Flagged, on the People page and on the wall. Only a manager can change the rules."
+#~ msgid "You see a person who meets one of these rules in Flagged, on the People page and on the wall. Only a manager can change the rules."
+#~ msgstr "You see a person who meets one of these rules in Flagged, on the People page and on the wall. Only a manager can change the rules."
 
 #: src/lib/components/people/PeopleRuleStrip.svelte
-#: src/lib/components/teams/TeamFlagRulesSection.svelte
 #: src/routes/(authenticated)/people/rules/+page.svelte
 msgid "Flag rules"
 msgstr "Flag rules"
@@ -52699,7 +52444,7 @@ msgstr "The number or percent of readings in a time window that are above or bel
 msgid "Recent glucose readings"
 msgstr "Recent glucose readings"
 
-#. 0: formatMinutes(p.window_minutes ?? 0); 1: opSymbol(p.operator); 2: bgDelta(p.value ?? 0); 3: bgLabel()
+#. 0: minutesText(p.window_minutes ?? 0); 1: opSymbol(p.operator); 2: bgDelta(p.value ?? 0); 3: bgLabel()
 #: src/lib/components/alerts/summarizeCondition.svelte.ts
 msgid "Glucose change in {0} {1} {2} {3}"
 msgstr "Glucose change in {0} {1} {2} {3}"
@@ -53674,7 +53419,7 @@ msgstr "You cannot save views in the demo."
 msgid "You cannot change flag rules in the demo."
 msgstr "You cannot change flag rules in the demo."
 
-#: src/routes/(authenticated)/settings/teams/[teamId]/+page.svelte
+#: src/lib/components/teams/TeamHeader.svelte
 msgid "You cannot leave a team in the demo."
 msgstr "You cannot leave a team in the demo."
 
@@ -53928,6 +53673,7 @@ msgid "Your rule"
 msgstr "Your rule"
 
 #: src/lib/components/people/PeoplePage.svelte
+#: src/lib/components/teams/TeamHeader.svelte
 msgid "<0/> Flag rules"
 msgstr "<0/> Flag rules"
 
@@ -54150,6 +53896,9 @@ msgid "Level: {0}"
 msgstr "Level: {0}"
 
 #: src/lib/components/people/flag-rule-text.svelte.ts
+#: src/lib/components/teams/TeamGroupDetail.svelte
+#: src/lib/components/teams/TeamGroupsList.svelte
+#: src/lib/components/teams/TeamHeader.svelte
 msgid "# person"
 msgid_plural "# people"
 msgstr[0] "# person"
@@ -54510,19 +54259,15 @@ msgstr "Let viewers snooze alerts"
 msgid "The clock did not do this. Try again."
 msgstr "The clock did not do this. Try again."
 
-#. 0: minutes
-#: src/lib/components/clock/ClockAlertBand.svelte
-msgid "Snoozed for all people for {0} minutes."
-msgstr "Snoozed for all people for {0} minutes."
+#~ msgid "Snoozed for all people for {0} minutes."
+#~ msgstr "Snoozed for all people for {0} minutes."
 
 #: src/lib/components/clock/ClockAlertBand.svelte
 msgid "Acknowledged for all people."
 msgstr "Acknowledged for all people."
 
-#. 0: minutes
-#: src/lib/components/clock/ClockAlertBand.svelte
-msgid "Hold to snooze for {0} minutes"
-msgstr "Hold to snooze for {0} minutes"
+#~ msgid "Hold to snooze for {0} minutes"
+#~ msgstr "Hold to snooze for {0} minutes"
 
 #: src/lib/components/clock/ClockAlertBand.svelte
 msgid "Hold to acknowledge"
@@ -54549,10 +54294,8 @@ msgstr "Set up a screen"
 msgid "A person at this clock can hold a button to snooze an alert. This stops the alert for all people, on all channels. Nocturne can make the snooze longer while glucose goes back to range. Urgent alerts cannot be snoozed. The alert history shows the name of this clock."
 msgstr "A person at this clock can hold a button to snooze an alert. This stops the alert for all people, on all channels. Nocturne can make the snooze longer while glucose goes back to range. Urgent alerts cannot be snoozed. The alert history shows the name of this clock."
 
-#. 0: snoozeMinutes
-#: src/lib/components/clock-builder/DisplaySettings.svelte
-msgid "A person at this clock can hold a button to snooze an alert for {0} minutes. This stops the alert for all people, on all channels. Nocturne can make the snooze longer while glucose goes back to range. Urgent alerts cannot be snoozed. The alert history shows the name of this clock."
-msgstr "A person at this clock can hold a button to snooze an alert for {0} minutes. This stops the alert for all people, on all channels. Nocturne can make the snooze longer while glucose goes back to range. Urgent alerts cannot be snoozed. The alert history shows the name of this clock."
+#~ msgid "A person at this clock can hold a button to snooze an alert for {0} minutes. This stops the alert for all people, on all channels. Nocturne can make the snooze longer while glucose goes back to range. Urgent alerts cannot be snoozed. The alert history shows the name of this clock."
+#~ msgstr "A person at this clock can hold a button to snooze an alert for {0} minutes. This stops the alert for all people, on all channels. Nocturne can make the snooze longer while glucose goes back to range. Urgent alerts cannot be snoozed. The alert history shows the name of this clock."
 
 #: src/lib/components/clock-builder/DisplaySettings.svelte
 msgid "It cannot stop an alert."
@@ -54615,10 +54358,8 @@ msgstr "The clock does not offer acknowledge now. {0}"
 msgid "A person can hold a button to snooze the alert."
 msgstr "A person can hold a button to snooze the alert."
 
-#. 0: snoozeMinutes
-#: src/lib/components/clock/ClockScreenSetupDialog.svelte
-msgid "A person can hold a button to snooze the alert for {0} minutes for each press."
-msgstr "A person can hold a button to snooze the alert for {0} minutes for each press."
+#~ msgid "A person can hold a button to snooze the alert for {0} minutes for each press."
+#~ msgstr "A person can hold a button to snooze the alert for {0} minutes for each press."
 
 #: src/lib/components/clock/ClockScreenSetupDialog.svelte
 msgid "<0/> Nocturne can make the snooze longer while glucose goes back to range. Urgent alerts cannot be snoozed."
@@ -54802,6 +54543,7 @@ msgid "Due {0}"
 msgstr "Due {0}"
 
 #: src/lib/components/goals/GoalTrajectory.svelte
+#: src/lib/components/reports/TemplateChart.svelte
 msgid "Could not get the chart. Try again."
 msgstr "Could not get the chart. Try again."
 
@@ -54818,10 +54560,8 @@ msgstr "<0/>Past goals ({0})"
 msgid "Could not get the goals. Try again."
 msgstr "Could not get the goals. Try again."
 
-#. 0: selectedGoal.label; 1: formatNumber(selectedGoal.days)
-#: src/lib/components/goals/GoalsPage.svelte
-msgid "{0}, last {1} days, each week"
-msgstr "{0}, last {1} days, each week"
+#~ msgid "{0}, last {1} days, each week"
+#~ msgstr "{0}, last {1} days, each week"
 
 #: src/lib/components/goals/GoalsPage.svelte
 msgid "The filled mark shows the date a step was reached."
@@ -54875,20 +54615,14 @@ msgstr "{0}, {1} at the widest limits"
 msgid "Due {0}. "
 msgstr "Due {0}. "
 
-#. 0: overdue; 1: days
-#: src/lib/components/goals/goal-phrases.svelte.ts
-msgid "{0}No data in the last {1} days."
-msgstr "{0}No data in the last {1} days."
+#~ msgid "{0}No data in the last {1} days."
+#~ msgstr "{0}No data in the last {1} days."
 
-#. 0: overdue; 1: days
-#: src/lib/components/goals/goal-phrases.svelte.ts
-msgid "{0}Too little data in the last {1} days."
-msgstr "{0}Too little data in the last {1} days."
+#~ msgid "{0}Too little data in the last {1} days."
+#~ msgstr "{0}Too little data in the last {1} days."
 
-#. 0: overdue; 1: written(progress.coverage, placesOf(progress.coverage)); 2: days
-#: src/lib/components/goals/goal-phrases.svelte.ts
-msgid "{0}Too little data. The sensor data covers {1}% of the last {2} days."
-msgstr "{0}Too little data. The sensor data covers {1}% of the last {2} days."
+#~ msgid "{0}Too little data. The sensor data covers {1}% of the last {2} days."
+#~ msgstr "{0}Too little data. The sensor data covers {1}% of the last {2} days."
 
 #. 0: overdue
 #: src/lib/components/goals/goal-phrases.svelte.ts
@@ -54909,10 +54643,8 @@ msgstr "{0} below the goal."
 msgid "{0} above the goal."
 msgstr "{0} above the goal."
 
-#. 0: days
-#: src/lib/components/goals/goal-phrases.svelte.ts
-msgid "The previous {0} days had too little data to compare."
-msgstr "The previous {0} days had too little data to compare."
+#~ msgid "The previous {0} days had too little data to compare."
+#~ msgstr "The previous {0} days had too little data to compare."
 
 #. 0: formatMediumDate(goal.reachedAt)
 #. 0: ruleInSentence({ ...goal, dueOn\\: undefined })
@@ -55125,12 +54857,8 @@ msgstr "Could not get the measures. Try again."
 msgid "Your access includes only the last 24 hours. This page cannot show the value now for a goal."
 msgstr "Your access includes only the last 24 hours. This page cannot show the value now for a goal."
 
-#. 0: presetRule(preset, listed.fact); 1: formatNumber(preset.days)
-#. 0: figure ? measureName(figure) \\: draft.measure.label; 1: formatNumber(draft.days)
-#: src/lib/components/goals/GoalEditorForm.svelte
-#: src/lib/components/goals/GoalEditorForm.svelte
-msgid "{0}, last {1} days"
-msgstr "{0}, last {1} days"
+#~ msgid "{0}, last {1} days"
+#~ msgstr "{0}, last {1} days"
 
 #: src/lib/components/goals/GoalEditorForm.svelte
 msgid "All measures"
@@ -55245,20 +54973,14 @@ msgstr "This measure has a goal in force. Set the next step from that goal."
 msgid "This measure has a goal in force. Propose the next step from that goal."
 msgstr "This measure has a goal in force. Propose the next step from that goal."
 
-#. 0: days
-#: src/lib/components/goals/goal-editor-phrases.svelte.ts
-msgid "No data in the last {0} days."
-msgstr "No data in the last {0} days."
+#~ msgid "No data in the last {0} days."
+#~ msgstr "No data in the last {0} days."
 
-#. 0: days
-#: src/lib/components/goals/goal-editor-phrases.svelte.ts
-msgid "Too little data in the last {0} days."
-msgstr "Too little data in the last {0} days."
+#~ msgid "Too little data in the last {0} days."
+#~ msgstr "Too little data in the last {0} days."
 
-#. 0: wholePercent(figure.coverage); 1: days
-#: src/lib/components/goals/goal-editor-phrases.svelte.ts
-msgid "Too little data. The sensor data covers {0} of the last {1} days."
-msgstr "Too little data. The sensor data covers {0} of the last {1} days."
+#~ msgid "Too little data. The sensor data covers {0} of the last {1} days."
+#~ msgstr "Too little data. The sensor data covers {0} of the last {1} days."
 
 #: src/lib/components/goals/goal-editor-phrases.svelte.ts
 msgid "The goal that this step follows is no longer in force."
@@ -55296,10 +55018,8 @@ msgstr "Only an owner of this site can accept a proposal."
 msgid "You are an owner of this site. To set goals, sign in to this site."
 msgstr "You are an owner of this site. To set goals, sign in to this site."
 
-#. 0: ruleInSentence(goal); 1: days; 2: on
-#: src/lib/components/goals/goal-phrases.svelte.ts
-msgid "{0}, for the last {1} days. Proposed {2}."
-msgstr "{0}, for the last {1} days. Proposed {2}."
+#~ msgid "{0}, for the last {1} days. Proposed {2}."
+#~ msgstr "{0}, for the last {1} days. Proposed {2}."
 
 #. 0: who; 1: measureName(goal); 2: followedTerms(goal); 3: terms
 #: src/lib/components/goals/goal-phrases.svelte.ts
@@ -55383,7 +55103,9 @@ msgstr[0] "# goal met"
 msgstr[1] "# goals met"
 
 #. 0: formatNumber(count.met); 1: plural(count.judged, ["# goal met", "# goals met"])
+#. 0: days.kept; 1: plural(days.total, ["# day", "# days"])
 #: src/lib/components/people/person-goals.svelte.ts
+#: src/lib/components/reports/custom/workspace/DayGroups.svelte
 msgid "{0} of {1}."
 msgstr "{0} of {1}."
 
@@ -63611,3 +63333,777 @@ msgstr "Teams help people follow the sites they have permission to see. Their gr
 #: src/lib/help/settings.svelte.ts
 msgid "A team membership does not grant access to every person's records. Each person's site controls what the team and its members may see. Some controls are available only to managers."
 msgstr "A team membership does not grant access to every person's records. Each person's site controls what the team and its members may see. Some controls are available only to managers."
+
+#: src/lib/constants/scope-labels.svelte.ts
+msgid "View the list of all Nightscout settings, including app pairing keys"
+msgstr "View the list of all Nightscout settings, including app pairing keys"
+
+#: src/lib/constants/scope-labels.svelte.ts
+msgid "Nightscout settings"
+msgstr "Nightscout settings"
+
+#: src/lib/teams/person-staff.svelte.ts
+msgid "Not in a group with this person"
+msgstr "Not in a group with this person"
+
+#: src/lib/teams/person-staff.svelte.ts
+msgid "Their time on the team ended"
+msgstr "Their time on the team ended"
+
+#. 0: minutesText(minutes)
+#. 0: minutesText(minutes)
+#: src/lib/components/alerts/AlertBanner.svelte
+#: src/lib/components/alerts/CriticalAlertTakeover.svelte
+msgid "Snooze for {0}"
+msgstr "Snooze for {0}"
+
+#: src/lib/components/auth/LoginForm.svelte
+msgid "Trust this device for # day"
+msgid_plural "Trust this device for # days"
+msgstr[0] "Trust this device for # day"
+msgstr[1] "Trust this device for # days"
+
+#. 0: minutesText(snoozeMinutes)
+#: src/lib/components/clock-builder/DisplaySettings.svelte
+msgid "A person at this clock can hold a button to snooze an alert for {0}. This stops the alert for all people, on all channels. Nocturne can make the snooze longer while glucose goes back to range. Urgent alerts cannot be snoozed. The alert history shows the name of this clock."
+msgstr "A person at this clock can hold a button to snooze an alert for {0}. This stops the alert for all people, on all channels. Nocturne can make the snooze longer while glucose goes back to range. Urgent alerts cannot be snoozed. The alert history shows the name of this clock."
+
+#. 0: minutesText(minutes)
+#: src/lib/components/clock/ClockAlertBand.svelte
+msgid "Snoozed for all people for {0}."
+msgstr "Snoozed for all people for {0}."
+
+#. 0: minutesText(minutes)
+#: src/lib/components/clock/ClockAlertBand.svelte
+msgid "Hold to snooze for {0}"
+msgstr "Hold to snooze for {0}"
+
+#. 0: minutesText( snoozeMinutes )
+#: src/lib/components/clock/ClockScreenSetupDialog.svelte
+msgid "A person can hold a button to snooze the alert for {0} for each press."
+msgstr "A person can hold a button to snooze the alert for {0} for each press."
+
+#: src/lib/components/connectors/AddConnectionDialog.svelte
+#: src/lib/components/connectors/DataSourceSelectionView.svelte
+msgid "Android and iOS"
+msgstr "Android and iOS"
+
+#: src/lib/components/connectors/UploaderSetupDialog.svelte
+msgid "In Rockit, open Uploads, select Add an upload, then select Nocturne. Enter the Nocturne URL below in Your Nocturne's address. Rockit opens your browser. Sign in there and allow Rockit."
+msgstr "In Rockit, open Uploads, select Add an upload, then select Nocturne. Enter the Nocturne URL below in Your Nocturne's address. Rockit opens your browser. Sign in there and allow Rockit."
+
+#: src/lib/components/goals/goal-editor-phrases.svelte.ts
+#: src/lib/components/goals/goal-phrases.svelte.ts
+msgid "No data in the last # day."
+msgid_plural "No data in the last # days."
+msgstr[0] "No data in the last # day."
+msgstr[1] "No data in the last # days."
+
+#: src/lib/components/goals/goal-editor-phrases.svelte.ts
+#: src/lib/components/goals/goal-phrases.svelte.ts
+msgid "Too little data in the last # day."
+msgid_plural "Too little data in the last # days."
+msgstr[0] "Too little data in the last # day."
+msgstr[1] "Too little data in the last # days."
+
+#. 0: overdue; 1: written(progress.coverage, placesOf(progress.coverage)); 2: plural(goal.days, ["# day", "# days"])
+#: src/lib/components/goals/goal-phrases.svelte.ts
+msgid "{0}Too little data. The sensor data covers {1}% of the last {2}."
+msgstr "{0}Too little data. The sensor data covers {1}% of the last {2}."
+
+#: src/lib/components/goals/goal-phrases.svelte.ts
+msgid "The previous # day had too little data to compare."
+msgid_plural "The previous # days had too little data to compare."
+msgstr[0] "The previous # day had too little data to compare."
+msgstr[1] "The previous # days had too little data to compare."
+
+#: src/lib/components/goals/goal-phrases.svelte.ts
+msgid "No change from the previous # day."
+msgid_plural "No change from the previous # days."
+msgstr[0] "No change from the previous # day."
+msgstr[1] "No change from the previous # days."
+
+#. 0: size; 1: period
+#: src/lib/components/goals/goal-phrases.svelte.ts
+msgid "Up {0} from the previous {1}."
+msgstr "Up {0} from the previous {1}."
+
+#. 0: size; 1: period
+#: src/lib/components/goals/goal-phrases.svelte.ts
+msgid "Down {0} from the previous {1}."
+msgstr "Down {0} from the previous {1}."
+
+#. 0: ruleInSentence(goal); 1: plural(goal.days, ["# day", "# days"]); 2: on
+#: src/lib/components/goals/goal-phrases.svelte.ts
+msgid "{0}, for the last {1}. Proposed {2}."
+msgstr "{0}, for the last {1}. Proposed {2}."
+
+#. 0: presetRule(preset, listed.fact); 1: plural(preset.days, ["# day", "# days"])
+#. 0: figure ? measureName(figure) \\: draft.measure.label; 1: plural( draft.days, ["# day", "# days"] )
+#: src/lib/components/goals/GoalEditorForm.svelte
+#: src/lib/components/goals/GoalEditorForm.svelte
+msgid "{0}, last {1}"
+msgstr "{0}, last {1}"
+
+#. 0: wholePercent(figure.coverage); 1: plural(figure.days, ["# day", "# days"])
+#: src/lib/components/goals/goal-editor-phrases.svelte.ts
+msgid "Too little data. The sensor data covers {0} of the last {1}."
+msgstr "Too little data. The sensor data covers {0} of the last {1}."
+
+#. 0: selectedGoal.label; 1: plural(selectedGoal.days, [ "# day", "# days", ])
+#: src/lib/components/goals/GoalsPage.svelte
+msgid "{0}, last {1}, each week"
+msgstr "{0}, last {1}, each week"
+
+#. 0: insulin; 1: duration
+#: src/lib/components/patient/InsulinActionTimeNote.svelte
+msgid "Nocturne uses the action time of {0}, {1}, for insulin on board and predictions, in place of the value in your profile. It does not change your pump or AID app. You can change the time in <0>patient settings</0>. Check it with your care team."
+msgstr "Nocturne uses the action time of {0}, {1}, for insulin on board and predictions, in place of the value in your profile. It does not change your pump or AID app. You can change the time in <0>patient settings</0>. Check it with your care team."
+
+#. 0: insulin; 1: duration; 2: voice.name; 3: voice.name
+#: src/lib/components/patient/InsulinActionTimeNote.svelte
+msgid "Nocturne uses the action time of {0}, {1}, for insulin on board and predictions, in place of the value in {2}'s profile. It does not change {3}'s pump or AID app. You can change the time in <0>patient settings</0>. Check it with the care team."
+msgstr "Nocturne uses the action time of {0}, {1}, for insulin on board and predictions, in place of the value in {2}'s profile. It does not change {3}'s pump or AID app. You can change the time in <0>patient settings</0>. Check it with the care team."
+
+#. 0: insulin; 1: duration
+#: src/lib/components/patient/InsulinActionTimeNote.svelte
+msgid "Nocturne uses the action time of {0}, {1}, for insulin on board and predictions, in place of the profile's value. It does not change the pump or AID app. You can change the time in <0>patient settings</0>. Check it with the care team."
+msgstr "Nocturne uses the action time of {0}, {1}, for insulin on board and predictions, in place of the profile's value. It does not change the pump or AID app. You can change the time in <0>patient settings</0>. Check it with the care team."
+
+#. 0: duration
+#: src/lib/components/patient/InsulinActionTimeNote.svelte
+msgid "Your profile is managed by another app, so Nocturne uses its action time, {0}, for insulin on board and predictions."
+msgstr "Your profile is managed by another app, so Nocturne uses its action time, {0}, for insulin on board and predictions."
+
+#. 0: voice.name; 1: duration
+#: src/lib/components/patient/InsulinActionTimeNote.svelte
+msgid "{0}'s profile is managed by another app, so Nocturne uses its action time, {1}, for insulin on board and predictions."
+msgstr "{0}'s profile is managed by another app, so Nocturne uses its action time, {1}, for insulin on board and predictions."
+
+#. 0: duration
+#: src/lib/components/patient/InsulinActionTimeNote.svelte
+msgid "The profile is managed by another app, so Nocturne uses its action time, {0}, for insulin on board and predictions."
+msgstr "The profile is managed by another app, so Nocturne uses its action time, {0}, for insulin on board and predictions."
+
+#. 0: duration
+#: src/lib/components/patient/InsulinActionTimeNote.svelte
+msgid "Nocturne uses the action time in your profile, {0}, for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
+msgstr "Nocturne uses the action time in your profile, {0}, for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
+
+#. 0: voice.name; 1: duration
+#: src/lib/components/patient/InsulinActionTimeNote.svelte
+msgid "Nocturne uses the action time in {0}'s profile, {1}, for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
+msgstr "Nocturne uses the action time in {0}'s profile, {1}, for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
+
+#. 0: duration
+#: src/lib/components/patient/InsulinActionTimeNote.svelte
+msgid "Nocturne uses the action time in the profile, {0}, for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
+msgstr "Nocturne uses the action time in the profile, {0}, for insulin on board and predictions. Once a rapid-acting insulin is set in Devices, its action time is used instead."
+
+#. 0: insulin; 1: insulin
+#: src/lib/components/patient/InsulinActionTimeNote.svelte
+msgid "{0} is not the primary insulin, so Nocturne cannot calculate insulin on board or predictions. Make {1} the primary insulin in Devices to use its action time."
+msgstr "{0} is not the primary insulin, so Nocturne cannot calculate insulin on board or predictions. Make {1} the primary insulin in Devices to use its action time."
+
+#. 0: insulin
+#: src/lib/components/patient/InsulinActionTimeNote.svelte
+msgid "{0} has no action time, so Nocturne cannot calculate insulin on board or predictions. Set its action time in Devices."
+msgstr "{0} has no action time, so Nocturne cannot calculate insulin on board or predictions. Set its action time in Devices."
+
+#: src/lib/components/patient/InsulinActionTimeNote.svelte
+msgid "You have not set an insulin, so Nocturne cannot calculate your insulin on board or predictions. Set your rapid-acting insulin in Devices."
+msgstr "You have not set an insulin, so Nocturne cannot calculate your insulin on board or predictions. Set your rapid-acting insulin in Devices."
+
+#. 0: voice.name; 1: voice.name; 2: voice.name
+#: src/lib/components/patient/InsulinActionTimeNote.svelte
+msgid "No insulin is set for {0}, so Nocturne cannot calculate {1}'s insulin on board or predictions. Set {2}'s rapid-acting insulin in Devices."
+msgstr "No insulin is set for {0}, so Nocturne cannot calculate {1}'s insulin on board or predictions. Set {2}'s rapid-acting insulin in Devices."
+
+#: src/lib/components/patient/InsulinActionTimeNote.svelte
+msgid "No insulin is set, so Nocturne cannot calculate insulin on board or predictions. Set a rapid-acting insulin in Devices."
+msgstr "No insulin is set, so Nocturne cannot calculate insulin on board or predictions. Set a rapid-acting insulin in Devices."
+
+#: src/lib/components/people/PeopleTeamsLink.svelte
+msgid "<0/> Teams <1/>"
+msgstr "<0/> Teams <1/>"
+
+#: src/lib/components/reports/InsulinDonutChart.svelte
+msgid "Part of this time has no basal schedule. Scheduled and additional basal are not known."
+msgstr "Part of this time has no basal schedule. Scheduled and additional basal are not known."
+
+#. 0: daysText(daysOfData); 1: reliability.recommendedMinimumDays ?? 14
+#: src/lib/components/reports/ReliabilityBadge.svelte
+msgid "Based on {0} of data ({1} recommended) <0/>"
+msgstr "Based on {0} of data ({1} recommended) <0/>"
+
+#: src/lib/components/dashboard/glucose-chart/dialogs/DeliveryInspectionDialog.svelte
+#: src/lib/components/dashboard/glucose-chart/dialogs/GlucoseInspectionDialog.svelte
+#: src/lib/components/dashboard/glucose-chart/dialogs/TreatmentInspectionDialog.svelte
+#: src/lib/components/reports/RetrospectiveStats.svelte
+#: src/lib/components/status-pills/IOBPill.svelte
+msgid "No insulin action time"
+msgstr "No insulin action time"
+
+#: src/lib/components/status-pills/IOBPill.svelte
+msgid "Set a rapid-acting insulin and its action time in Devices to see insulin on board."
+msgstr "Set a rapid-acting insulin and its action time in Devices to see insulin on board."
+
+#: src/lib/components/teams/AddToGroupDialog.svelte
+msgid "No one matches."
+msgstr "No one matches."
+
+#. 0: MAX_CHOSEN; 1: chosen.length - MAX_CHOSEN
+#: src/lib/components/teams/AddToGroupDialog.svelte
+msgid "You can add no more than {0} at a time. Clear {1} of your choices."
+msgstr "You can add no more than {0} at a time. Clear {1} of your choices."
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "A staff member"
+msgstr "A staff member"
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "Works for the team. Sees the people who let them in."
+msgstr "Works for the team. Sees the people who let them in."
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "A manager"
+msgstr "A manager"
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "Runs the team: invites people and changes groups. Sees no one's data."
+msgstr "Runs the team: invites people and changes groups. Sees no one's data."
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "A person who gives the team access"
+msgstr "A person who gives the team access"
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "Opens the link and chooses a site to give the team access to, for example the parents of a child."
+msgstr "Opens the link and chooses a site to give the team access to, for example the parents of a child."
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "Make a manager link"
+msgstr "Make a manager link"
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "Invite"
+msgstr "Invite"
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "Each link is for one kind of person."
+msgstr "Each link is for one kind of person."
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "Who the link is for"
+msgstr "Who the link is for"
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "One person can use the link."
+msgstr "One person can use the link."
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "The person opens the link and chooses the site to give the team access to."
+msgstr "The person opens the link and chooses the site to give the team access to."
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "A new staff member sees each person whose site lets them in."
+msgstr "A new staff member sees each person whose site lets them in."
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "<0/> A link stops working when the manager who made it leaves the team."
+msgstr "<0/> A link stops working when the manager who made it leaves the team."
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "Choose a role"
+msgstr "Choose a role"
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "What the team can see and change with this role <0/>"
+msgstr "What the team can see and change with this role <0/>"
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "We show this link one time only. Copy it now, then send it to the person."
+msgstr "We show this link one time only. Copy it now, then send it to the person."
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "Copy the link"
+msgstr "Copy the link"
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "The link"
+msgstr "The link"
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "Go back"
+msgstr "Go back"
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "Close without the link"
+msgstr "Close without the link"
+
+#: src/lib/components/teams/InviteDialog.svelte
+msgid "You did not copy the link. If you close this window, you cannot see the link again."
+msgstr "You did not copy the link. If you close this window, you cannot see the link again."
+
+#: src/lib/components/teams/ManagersOnly.svelte
+msgid "Only a manager of the team can see this page. <0>Go to your access</0>"
+msgstr "Only a manager of the team can see this page. <0>Go to your access</0>"
+
+#: src/lib/components/teams/PersonStaffPanel.svelte
+msgid "The team's access to this person ended. No staff member sees them through the team."
+msgstr "The team's access to this person ended. No staff member sees them through the team."
+
+#: src/lib/components/teams/PersonStaffPanel.svelte
+msgid "The staff of this person did not load."
+msgstr "The staff of this person did not load."
+
+#: src/lib/components/teams/PersonStaffPanel.svelte
+msgid "# staff member can see this person"
+msgid_plural "# staff members can see this person"
+msgstr[0] "# staff member can see this person"
+msgstr[1] "# staff members can see this person"
+
+#: src/lib/components/teams/PersonStaffPanel.svelte
+msgid "# waits for the site's approval"
+msgid_plural "# wait for the site's approval"
+msgstr[0] "# waits for the site's approval"
+msgstr[1] "# wait for the site's approval"
+
+#: src/lib/components/teams/PersonStaffPanel.svelte
+msgid "# cannot see this person"
+msgid_plural "# cannot see this person"
+msgstr[0] "# cannot see this person"
+msgstr[1] "# cannot see this person"
+
+#: src/lib/components/teams/PersonStaffPanel.svelte
+msgid "A reason shows only when the team caused it."
+msgstr "A reason shows only when the team caused it."
+
+#: src/lib/components/teams/StaffNarrowingFields.svelte
+msgid "A role that is no longer offered"
+msgstr "A role that is no longer offered"
+
+#: src/lib/components/teams/StaffReachLine.svelte
+msgid "Staff see only the people in their groups."
+msgstr "Staff see only the people in their groups."
+
+#: src/lib/components/teams/StaffReachLine.svelte
+msgid "Staff see every person the team follows."
+msgstr "Staff see every person the team follows."
+
+#: src/lib/components/teams/StaffReachLine.svelte
+msgid "Each site still decides which staff can see it."
+msgstr "Each site still decides which staff can see it."
+
+#: src/lib/components/teams/TeamGroupsList.svelte
+#: src/lib/components/teams/TeamGroupsList.svelte
+msgid "<0/> New group"
+msgstr "<0/> New group"
+
+#: src/lib/components/teams/TeamGroupsList.svelte
+msgid "New group"
+msgstr "New group"
+
+#: src/lib/components/teams/TeamGroupsList.svelte
+msgid "This team has no groups"
+msgstr "This team has no groups"
+
+#: src/lib/components/teams/TeamGroupsList.svelte
+msgid "Without groups, each staff member sees every person whose site lets them in."
+msgstr "Without groups, each staff member sees every person whose site lets them in."
+
+#: src/lib/components/teams/TeamGroupDetail.svelte
+#: src/lib/components/teams/TeamGroupsList.svelte
+#: src/lib/components/teams/TeamHeader.svelte
+msgid "# staff member"
+msgid_plural "# staff members"
+msgstr[0] "# staff member"
+msgstr[1] "# staff members"
+
+#: src/lib/components/teams/TeamGroupsList.svelte
+msgid "· No one in it has current access"
+msgstr "· No one in it has current access"
+
+#: src/lib/components/teams/TeamGroupsList.svelte
+msgid "A group puts staff together with the people they look after, for example one group for each cabin or clinic."
+msgstr "A group puts staff together with the people they look after, for example one group for each cabin or clinic."
+
+#: src/lib/components/teams/TeamGroupDetail.svelte
+msgid "Rename the group"
+msgstr "Rename the group"
+
+#: src/lib/components/teams/TeamGroupDetail.svelte
+msgid "Rename"
+msgstr "Rename"
+
+#: src/lib/components/teams/TeamGroupDetail.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
+msgid "Add people"
+msgstr "Add people"
+
+#: src/lib/components/teams/TeamGroupDetail.svelte
+#: src/lib/components/teams/TeamGroupDetail.svelte
+msgid "Add staff"
+msgstr "Add staff"
+
+#: src/lib/components/teams/TeamGroupDetail.svelte
+msgid "The team has no current staff."
+msgstr "The team has no current staff."
+
+#: src/lib/components/teams/TeamGroupDetail.svelte
+msgid "<0/> All groups"
+msgstr "<0/> All groups"
+
+#: src/lib/components/teams/TeamGroupDetail.svelte
+#: src/lib/components/teams/TeamPeopleList.svelte
+#: src/lib/components/teams/TeamSiteTerms.svelte
+#: src/lib/components/teams/TeamStaffSection.svelte
+msgid "Access ended"
+msgstr "Access ended"
+
+#. 0: group.name
+#: src/lib/components/teams/TeamGroupDetail.svelte
+msgid "Add people to {0}"
+msgstr "Add people to {0}"
+
+#: src/lib/components/teams/TeamGroupDetail.svelte
+#: src/lib/components/teams/TeamPeopleList.svelte
+#: src/lib/components/teams/TeamPeopleList.svelte
+msgid "Search people"
+msgstr "Search people"
+
+#: src/lib/components/teams/TeamGroupDetail.svelte
+msgid "Add # person"
+msgid_plural "Add # people"
+msgstr[0] "Add # person"
+msgstr[1] "Add # people"
+
+#: src/lib/components/teams/TeamGroupDetail.svelte
+msgid "Could not add the people. No one was added. Try again."
+msgstr "Could not add the people. No one was added. Try again."
+
+#. 0: group.name
+#: src/lib/components/teams/TeamGroupDetail.svelte
+msgid "Add staff to {0}"
+msgstr "Add staff to {0}"
+
+#: src/lib/components/teams/TeamGroupDetail.svelte
+#: src/lib/components/teams/TeamStaffSection.svelte
+#: src/lib/components/teams/TeamStaffSection.svelte
+msgid "Search staff"
+msgstr "Search staff"
+
+#: src/lib/components/teams/TeamGroupDetail.svelte
+msgid "Add # staff member"
+msgid_plural "Add # staff members"
+msgstr[0] "Add # staff member"
+msgstr[1] "Add # staff members"
+
+#: src/lib/components/teams/TeamGroupDetail.svelte
+msgid "Could not add the staff. No one was added. Try again."
+msgstr "Could not add the staff. No one was added. Try again."
+
+#: src/lib/components/teams/TeamHeader.svelte
+msgid "# manager"
+msgid_plural "# managers"
+msgstr[0] "# manager"
+msgstr[1] "# managers"
+
+#: src/lib/components/teams/TeamHeader.svelte
+msgid "# link waits"
+msgid_plural "# links wait"
+msgstr[0] "# link waits"
+msgstr[1] "# links wait"
+
+#. 0: formatMediumDate(accessEndDate(ownEnd))
+#. 0: formatMediumDate(accessEndDate(ownEnd))
+#: src/lib/components/teams/TeamHeader.svelte
+#: src/lib/components/teams/YourTeamAccess.svelte
+msgid "Your access through this team ended on {0}."
+msgstr "Your access through this team ended on {0}."
+
+#: src/lib/components/teams/TeamHeader.svelte
+msgid "You are staff of this team."
+msgstr "You are staff of this team."
+
+#: src/lib/components/teams/TeamHeader.svelte
+msgid "<0/> Invite"
+msgstr "<0/> Invite"
+
+#: src/lib/components/teams/TeamHeader.svelte
+msgid "More actions for the team"
+msgstr "More actions for the team"
+
+#: src/lib/components/teams/TeamHeader.svelte
+msgid "Leave team <0/>"
+msgstr "Leave team <0/>"
+
+#: src/lib/components/teams/TeamManagersSection.svelte
+msgid "A manager runs the team: invites managers and staff, changes groups and can delete the team. A manager sees no one's data."
+msgstr "A manager runs the team: invites managers and staff, changes groups and can delete the team. A manager sees no one's data."
+
+#: src/lib/components/teams/TeamPeopleList.svelte
+msgid "Which people to show"
+msgstr "Which people to show"
+
+#. 0: waiting.length
+#: src/lib/components/teams/TeamPeopleList.svelte
+msgid "Waiting {0}"
+msgstr "Waiting {0}"
+
+#: src/lib/components/teams/TeamPeopleList.svelte
+msgid "No person has given this team access"
+msgstr "No person has given this team access"
+
+#: src/lib/components/teams/TeamPeopleList.svelte
+msgid "Send an access link to the person who owns a site, for example the parents of a child."
+msgstr "Send an access link to the person who owns a site, for example the parents of a child."
+
+#: src/lib/components/teams/TeamPeopleList.svelte
+msgid "No person matches."
+msgstr "No person matches."
+
+#: src/lib/components/teams/TeamPeopleList.svelte
+msgid "An owner approves each staff member."
+msgstr "An owner approves each staff member."
+
+#: src/lib/components/teams/TeamPeopleList.svelte
+msgid "Trusts the whole team."
+msgstr "Trusts the whole team."
+
+#: src/lib/components/teams/TeamPeopleList.svelte
+msgid "The team decides which staff can see this person."
+msgstr "The team decides which staff can see this person."
+
+#: src/lib/components/teams/TeamPeopleList.svelte
+msgid "# staff member waits for approval."
+msgid_plural "# staff members wait for approval."
+msgstr[0] "# staff member waits for approval."
+msgstr[1] "# staff members wait for approval."
+
+#: src/lib/components/teams/TeamPeopleList.svelte
+msgid "Each person's site gave the team access, and decides which of its staff can see them."
+msgstr "Each person's site gave the team access, and decides which of its staff can see them."
+
+#: src/lib/components/teams/TeamStaffSection.svelte
+msgid "This team has no staff"
+msgstr "This team has no staff"
+
+#: src/lib/components/teams/TeamStaffSection.svelte
+msgid "A staff member joins with a link that you send them."
+msgstr "A staff member joins with a link that you send them."
+
+#: src/lib/components/teams/TeamStaffSection.svelte
+msgid "Invite a staff member"
+msgstr "Invite a staff member"
+
+#: src/lib/components/teams/TeamStaffSection.svelte
+msgid "No staff member matches the search."
+msgstr "No staff member matches the search."
+
+#. 0: member.displayName
+#: src/lib/components/teams/TeamStaffSection.svelte
+msgid "Groups of {0}"
+msgstr "Groups of {0}"
+
+#: src/lib/components/teams/WaitingLinks.svelte
+msgid "Manager link"
+msgstr "Manager link"
+
+#: src/lib/components/teams/WaitingLinks.svelte
+msgid "Link revoked."
+msgstr "Link revoked."
+
+#. 0: row.link.useCount ?? 0; 1: row.link.maxUses
+#: src/lib/components/teams/WaitingLinks.svelte
+msgid "Used {0} of {1}"
+msgstr "Used {0} of {1}"
+
+#. 0: row.link.useCount ?? 0
+#: src/lib/components/teams/WaitingLinks.svelte
+msgid "Used {0}, no limit"
+msgstr "Used {0}, no limit"
+
+#. 0: row.link.createdByName; 1.0: relativeTime(row.link.expiresAt, { now\\: now.current })
+#: src/lib/components/teams/WaitingLinks.svelte
+msgid "<0/> · Made by {0} · <1>Stops working {0}</1>"
+msgstr "<0/> · Made by {0} · <1>Stops working {0}</1>"
+
+#: src/lib/components/teams/WaitingLinks.svelte
+#: src/lib/components/teams/WaitingLinks.svelte
+msgid "Revoke link"
+msgstr "Revoke link"
+
+#. 0: confirming?.link.label ?? "with no label"
+#: src/lib/components/teams/WaitingLinks.svelte
+msgid "Revoke the link {0}? No one else can use it. People who already used it keep their place."
+msgstr "Revoke the link {0}? No one else can use it. People who already used it keep their place."
+
+#: src/lib/components/teams/WaitingLinks.svelte
+msgid "# more person can use it."
+msgid_plural "# more people can use it."
+msgstr[0] "# more person can use it."
+msgstr[1] "# more people can use it."
+
+#. 0: confirming?.link.label ?? "with no label"; 1: plural(left, [ "# more person can use it.", "# more people can use it.", ])
+#: src/lib/components/teams/WaitingLinks.svelte
+msgid "Revoke the link {0}? {1} People who already used it keep their place."
+msgstr "Revoke the link {0}? {1} People who already used it keep their place."
+
+#: src/lib/components/teams/YourTeamAccess.svelte
+msgid "You see the people whose site gave the team access and lets you in. You cannot manage the team."
+msgstr "You see the people whose site gave the team access and lets you in. You cannot manage the team."
+
+#. 0: daysOption
+#. 0: days
+#: src/lib/components/ui/date-range-picker.svelte
+#: src/routes/(authenticated)/time-spans/+page.svelte
+msgid "{0}d <0/>"
+msgstr "{0}d <0/>"
+
+#. 0: daysText(days)
+#: src/routes/(authenticated)/reports/+layout.svelte
+msgid "Last {0}"
+msgstr "Last {0}"
+
+#: src/lib/components/reports/year-overview/YearHeatmap.svelte
+msgid "# day with data"
+msgid_plural "# days with data"
+msgstr[0] "# day with data"
+msgstr[1] "# days with data"
+
+#: src/lib/components/tools/packing/supply-item.svelte
+msgid "Your average change interval is # day"
+msgid_plural "Your average change interval is # days"
+msgstr[0] "Your average change interval is # day"
+msgstr[1] "Your average change interval is # days"
+
+#: src/routes/(authenticated)/reports/agp/+page.svelte
+#: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
+msgid "Open as custom report"
+msgstr "Open as custom report"
+
+#. 0: allDevices.length; 1: allDevices.length !== 1 ? "s" \\: ""; 2: plural(reportsParams.dayCount, ["# day", "# days"])
+#: src/routes/(authenticated)/reports/battery/+page.svelte
+msgid "Data collected from {0} device{1} over {2}"
+msgstr "Data collected from {0} device{1} over {2}"
+
+#: src/routes/(authenticated)/settings/teams/+page.svelte
+msgid "Loading your teams"
+msgstr "Loading your teams"
+
+#: src/routes/(authenticated)/settings/teams/+page.svelte
+msgid "You are not a member of a team"
+msgstr "You are not a member of a team"
+
+#: src/routes/(authenticated)/settings/teams/+page.svelte
+msgid "A team lets staff, such as camp or clinic staff, see the people who give the team access."
+msgstr "A team lets staff, such as camp or clinic staff, see the people who give the team access."
+
+#: src/lib/components/reports/custom/workspace/BlockEditors.svelte
+msgid "More figures"
+msgstr "More figures"
+
+#: src/lib/components/reports/custom/workspace/BlockEditors.svelte
+msgid "More columns"
+msgstr "More columns"
+
+#. 0: theirs.name
+#: src/lib/components/reports/custom/workspace/DraftConflict.svelte
+msgid "You have unsaved changes to a new report. Opening \"{0}\" replaces them."
+msgstr "You have unsaved changes to a new report. Opening \"{0}\" replaces them."
+
+#. 0: theirs.name
+#: src/lib/components/reports/custom/workspace/DraftConflict.svelte
+msgid "The title of \"{0}\""
+msgstr "The title of \"{0}\""
+
+#: src/lib/components/reports/custom/workspace/DraftConflict.svelte
+msgid "The saved title"
+msgstr "The saved title"
+
+#. 0: kind === "open" ? `The title of "${theirs.name}"` \\: "The saved title"; 1: theirs.title || "(no title)"; 2: mine.title || "(no title)"
+#: src/lib/components/reports/custom/workspace/DraftConflict.svelte
+msgid "{0} is \"{1}\". Your title is \"{2}\"."
+msgstr "{0} is \"{1}\". Your title is \"{2}\"."
+
+#. 0: other; 1: formatList(onlyTheirs, "unit")
+#: src/lib/components/reports/custom/workspace/DraftConflict.svelte
+msgid "Only {0} has these blocks: {1}."
+msgstr "Only {0} has these blocks: {1}."
+
+#. 0: theirs.name; 1: theirs.name
+#: src/lib/components/reports/custom/workspace/DraftConflict.svelte
+msgid "If you keep your changes, \"{0}\" does not open. If you discard your changes, \"{1}\" opens in their place."
+msgstr "If you keep your changes, \"{0}\" does not open. If you discard your changes, \"{1}\" opens in their place."
+
+#: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
+msgid "AID use"
+msgstr "AID use"
+
+#: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
+msgid "Meter readings"
+msgstr "Meter readings"
+
+#: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
+msgid "Nocturne alerts"
+msgstr "Nocturne alerts"
+
+#. 0: ctx.isManager ? "Staff" \\: "Your access"; 1: team.name
+#. 0: group?.name ?? "Group"; 1: team.name
+#: src/routes/(authenticated)/people/teams/[teamId]/+page.svelte
+#: src/routes/(authenticated)/people/teams/[teamId]/groups/[groupId]/+page.svelte
+msgid "{0} - {1} - Nocturne"
+msgstr "{0} - {1} - Nocturne"
+
+#: src/routes/(authenticated)/people/teams/[teamId]/+layout.svelte
+msgid "Leaving the team"
+msgstr "Leaving the team"
+
+#: src/routes/(authenticated)/people/teams/[teamId]/+layout.svelte
+msgid "Loading the team"
+msgstr "Loading the team"
+
+#. 0: unopened
+#: src/routes/(authenticated)/reports/custom/new/+page.svelte
+msgid "Nocturne could not open the ready-made report \"{0}\"."
+msgstr "Nocturne could not open the ready-made report \"{0}\"."
+
+#: src/routes/(authenticated)/reports/custom/new/+page.svelte
+msgid "Your new report"
+msgstr "Your new report"
+
+#: src/routes/(authenticated)/settings/admin/tenants/+page.svelte
+msgid "You cannot remove the last platform admin. Make another person a platform admin first."
+msgstr "You cannot remove the last platform admin. Make another person a platform admin first."
+
+#. 0: offer.deviceName; 1: daysText(days)
+#: src/routes/(unauthenticated)/setup/(guided)/devices/DeviceSetupItem.svelte
+msgid "{0}: no rated wear time. The tracker uses a typical wear time of {1}."
+msgstr "{0}: no rated wear time. The tracker uses a typical wear time of {1}."
+
+#. 0: offer.deviceName; 1: daysText(days)
+#. 0: offer.deviceName; 1: hoursText(hours)
+#: src/routes/(unauthenticated)/setup/(guided)/devices/DeviceSetupItem.svelte
+#: src/routes/(unauthenticated)/setup/(guided)/devices/DeviceSetupItem.svelte
+msgid "{0}: typically worn for {1}"
+msgstr "{0}: typically worn for {1}"
+
+#. 0: offer.deviceName; 1: daysText(days); 2: hoursText(hours)
+#: src/routes/(unauthenticated)/setup/(guided)/devices/DeviceSetupItem.svelte
+msgid "{0}: typically worn for {1} and {2}"
+msgstr "{0}: typically worn for {1} and {2}"
+
+#. 0: team.name
+#: src/routes/(authenticated)/people/teams/[teamId]/groups/+page.svelte
+msgid "Groups - {0} - Nocturne"
+msgstr "Groups - {0} - Nocturne"
+
+#. 0: team.name
+#: src/routes/(authenticated)/people/teams/[teamId]/people/+page.svelte
+msgid "People - {0} - Nocturne"
+msgstr "People - {0} - Nocturne"
+
+#: src/routes/(authenticated)/people/teams/[teamId]/groups/[groupId]/+page.svelte
+msgid "This team has no such group. <0>See all groups</0>"
+msgstr "This team has no such group. <0>See all groups</0>"

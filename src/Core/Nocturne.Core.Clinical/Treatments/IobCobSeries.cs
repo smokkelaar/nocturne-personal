@@ -1,3 +1,4 @@
+using Nocturne.Core.Clinical.LoopAnalysis;
 using Nocturne.Core.Clinical.Statistics;
 using Nocturne.Core.Contracts.Treatments;
 using Nocturne.Core.Models;
@@ -9,15 +10,15 @@ namespace Nocturne.Core.Clinical.Treatments;
 /// <param name="BolusIob">The bolus part of a calculated <paramref name="Iob"/>; null on a device's.</param>
 /// <param name="BasalIob">The net basal part of a calculated <paramref name="Iob"/>; null on a device's.</param>
 /// <param name="Mills">The tick, in Unix milliseconds.</param>
-/// <param name="Iob">Units.</param>
+/// <param name="Iob">Units; null when it is unknown (<see cref="IobResult.Iob"/>).</param>
 /// <param name="IobSource">Device or calculated.</param>
-/// <param name="Cob">Grams.</param>
+/// <param name="Cob">Grams; null when it is unknown (<see cref="ICobCalculator.FromCarbIntakes"/>).</param>
 /// <param name="CobSource">Device or calculated.</param>
 public readonly record struct IobCobTick(
     long Mills,
-    double Iob,
+    double? Iob,
     IobCobSource IobSource,
-    double Cob,
+    double? Cob,
     IobCobSource CobSource,
     double? BolusIob = null,
     double? BasalIob = null);
@@ -36,8 +37,10 @@ public readonly record struct IobCobTick(
 /// indices that advance with each tick: only boluses and temp basals within DIA hours of the tick
 /// contribute to IOB, and only carb intakes within 6 hours to COB, so the inner-loop work is
 /// O(ticks + active window) rather than O(ticks × treatments). The window is the longest DIA in
-/// play: the timeline's at <c>endTime</c> or the DIA of any bolus's or temp basal's own curve
-/// (<see cref="IobCalculator.CurveDia"/>), which the calculator reads in preference. Temp basals and pump suspensions count as delivered
+/// play: the timeline's longest over <c>[startTime, endTime]</c> or the DIA of any bolus's or temp basal's own curve
+/// (<see cref="IobCalculator.CurveDia"/>), which the calculator reads in preference. Where the timeline
+/// has no DIA its part is <see cref="DailyProfileCalculator.ActingMs"/>, the look-back
+/// insulin is read over, so insulin with no curve leaves every tick it could reach unknown. Temp basals and pump suspensions count as delivered
 /// (<see cref="StatisticsService.ClipOverlappingTempBasals"/>), one still running up to now or the
 /// window's end, whichever comes first,
 /// and each tick takes their net basal IOB up to the tick on the model
@@ -92,11 +95,16 @@ public static class IobCobSeries
             .ToList();
         var sortedTempBasals = StatisticsService.ClipOverlappingTempBasals(tempBasals ?? [], suspensions, Math.Min(endTime, nowMills));
 
-        var diaHours = timeline.SnapshotAt(endTime).Dia;
+        const double actingHours = DailyProfileCalculator.ActingMs / 3_600_000.0;
+        var diaHours = timeline.Segments
+            .Where(s => s.EndMills > startTime && s.StartMills <= endTime)
+            .Select(s => s.Snapshot.Dia ?? actingHours)
+            .DefaultIfEmpty(timeline.SnapshotAt(endTime).Dia ?? actingHours)
+            .Max();
         foreach (var context in sortedBoluses.Select(b => b.InsulinContext)
                      .Concat(sortedTempBasals.Select(p => p.InsulinContext)))
         {
-            diaHours = Math.Max(diaHours, IobCalculator.CurveDia(context, diaHours));
+            diaHours = Math.Max(diaHours, IobCalculator.CurveDia(context, null) ?? 0);
         }
         var diaMs = (long)(diaHours * 60 * 60 * 1000);
 
@@ -133,7 +141,7 @@ public static class IobCobSeries
             var insulinCount = insulinHi - insulinLo;
             var basalCount = basalHi - basalLo;
 
-            double iob;
+            double? iob;
             IobCobSource iobSource;
             double? bolusIob = null,
                 basalIob = null;
@@ -148,7 +156,9 @@ public static class IobCobSeries
                     ? iobCalculator.FromBoluses(sortedBoluses.GetRange(insulinLo, insulinCount), snapshot, t).Iob
                     : 0;
                 var basal = basalCount > 0
-                    ? iobCalculator.FromTempBasals(sortedTempBasals.GetRange(basalLo, basalCount), snapshot, scheduled.Under, t, t).BasalIob ?? 0
+                    ? iobCalculator.FromTempBasals(sortedTempBasals.GetRange(basalLo, basalCount), snapshot, scheduled.Under, t, t) is { Iob: not null } known
+                        ? known.BasalIob ?? 0
+                        : (double?)null
                     : 0;
 
                 iob = bolus + basal;
@@ -156,7 +166,7 @@ public static class IobCobSeries
                 iobSource = IobCobSource.Calculated;
             }
 
-            double cob;
+            double? cob;
             IobCobSource cobSource;
             if (device?.Cob?.Cob is { } deviceCob)
             {
@@ -178,7 +188,7 @@ public static class IobCobSeries
                         t
                     )
                     : new CobResult { Cob = 0 };
-                cob = cobResult.Cob;
+                cob = cobResult?.Cob;
                 cobSource = IobCobSource.Calculated;
             }
 

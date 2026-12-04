@@ -160,6 +160,17 @@ public class PumpSuspensionsTests
             .Should().Equal((1, 3), (4, 5));
     }
 
+    [Theory]
+    [InlineData("suspended")]
+    [InlineData("SuSpEnDeD")]
+    public void ASuspensionStoredInAnotherCase_EndsAtTheFirstDeliveryOrAtTheCap(string state)
+    {
+        var span = Span(1, null, state);
+
+        Resumed(span, [Temp(3, 1.0)], []).Should().Equal((1, 3));
+        PumpSuspensions.Of([span]).ResumedBy([], []).EndOf(span, T0 + 30 * Hour).Should().Be(T0 + 25 * Hour);
+    }
+
     [Fact]
     public void ResumeWindows_AreAfterEachOpenStartUntilTheCap()
     {
@@ -211,9 +222,21 @@ public class PumpSuspensionsTests
     }
 
     [Fact]
-    public void EndOf_AnOpenSuspensionItWasNotReadFrom_IsOpen()
+    public void EndOf_AnOpenSuspensionItWasNotReadFrom_IsTheCapOnceItHasPassed()
     {
-        PumpSuspensions.None.EndOf(Span(1, null), T0 + 30 * Hour).Should().BeNull();
+        var unread = Span(1, null);
+        var read = PumpSuspensions.Of([Span(30, null)]);
+
+        (PumpSuspensions.None.EndOf(unread, T0 + 2 * Hour), PumpSuspensions.None.EndOf(unread, T0 + 25 * Hour - 1), PumpSuspensions.None.EndOf(unread, T0 + 30 * Hour))
+            .Should().Be(((long?)null, (long?)null, T0 + 25 * Hour));
+        (read.EndOf(unread, T0 + 2 * Hour), read.EndOf(unread, T0 + 30 * Hour))
+            .Should().Be(((long?)null, T0 + 25 * Hour));
+    }
+
+    [Fact]
+    public void EndOf_AnOpenSuspensionDatedAfterNow_IsOpen()
+    {
+        PumpSuspensions.None.EndOf(Span(2, null), T0 + Hour).Should().BeNull();
     }
 
     [Fact]

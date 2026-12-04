@@ -250,7 +250,7 @@ public class DataFetchStageTests
     }
 
     [Fact]
-    public async Task ExecuteAsync_ReadsPumpModeOverrideAndTheDrawnActivityCategories()
+    public async Task ExecuteAsync_ReadsPumpModeOverrideTemporaryTargetAndTheDrawnActivityCategories()
     {
         var inputContext = new ChartDataContext
         {
@@ -263,7 +263,7 @@ public class DataFetchStageTests
 
         _mockStateSpanRepo.Verify(r => r.GetByCategories(
             It.Is<IEnumerable<StateSpanCategory>>(c => c.OrderBy(x => x).SequenceEqual(
-                new[] { StateSpanCategory.PumpMode, StateSpanCategory.Override }
+                new[] { StateSpanCategory.PumpMode, StateSpanCategory.Override, StateSpanCategory.TemporaryTarget }
                     .Concat(StateSpanCategories.DrawnActivities).OrderBy(x => x))),
             It.IsAny<DateTime?>(),
             It.IsAny<DateTime?>(),
@@ -534,8 +534,9 @@ public class DataFetchStageTests
                 (from, _, _, _, _, _, _, _) => starts.Add(from))
             .ReturnsAsync([]);
         var service = new Nocturne.API.Services.Analytics.ChartDataService(
-            [], Mock.Of<IChartDataAssembler>(), Mock.Of<IBasalSeriesBuilder>(), _mockTempBasalRepo.Object, _mockBolusRepo.Object,
-            _mockStateSpanRepo.Object, Mock.Of<ITherapySettingsResolver>(), Mock.Of<IBasalRateResolver>(),
+            [], Mock.Of<IChartDataAssembler>(), Mock.Of<IBasalSeriesBuilder>(), Mock.Of<Nocturne.Core.Contracts.Profiles.Resolvers.IBasalRateResolver>(),
+            _mockTempBasalRepo.Object, _mockBolusRepo.Object,
+            _mockStateSpanRepo.Object,
             new FakeTimeProvider(DateTimeOffset.FromUnixTimeMilliseconds(EndTime)),
             NullLogger<Nocturne.API.Services.Analytics.ChartDataService>.Instance);
 
@@ -587,25 +588,24 @@ public class DataFetchStageTests
 
     private static IobCobComputeStage IobStage()
     {
-        var schedule = new TherapySnapshot(
-            3.0, TherapySnapshot.DefaultCarbsPerHour, null, null, 0, null, null,
-            [new ScheduleEntry { TimeAsSeconds = 0, Value = 1.0 }]);
+        var therapy = new TherapySnapshot(
+            3.0, TherapySnapshot.DefaultCarbsPerHour, null, null, 0, null, null);
         var timelines = new Mock<ITherapyTimelineResolver>();
         timelines
             .Setup(r => r.BuildAsync(It.IsAny<long>(), It.IsAny<long>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((long from, long to, string? _, CancellationToken _) =>
-                new TherapyTimeline([new TherapySegment(from, to, schedule)]));
+                new TherapyTimeline([new TherapySegment(from, to, therapy)]));
         var basalSeries = new Mock<IBasalSeriesBuilder>();
         basalSeries
             .Setup(b => b.BuildAsync(
-                It.IsAny<List<TempBasal>>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<double>(),
+                It.IsAny<List<TempBasal>>(), It.IsAny<long>(), It.IsAny<long>(),
                 It.IsAny<IReadOnlyList<ScaleFactorInterval>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
         return new IobCobComputeStage(
             new IobCalculator(
-                Mock.Of<ITherapySettingsResolver>(), Mock.Of<ISensitivityResolver>(), Mock.Of<IBasalSegmentService>(),
+                Mock.Of<ITherapySettingsResolver>(), Mock.Of<ISensitivityResolver>(), MockBasalSegments.None().Object,
                 Mock.Of<IApsSnapshotRepository>(), Mock.Of<IPumpSnapshotRepository>(), MockStateSpans.Empty().Object),
-            Mock.Of<ICobCalculator>(), basalSeries.Object, timelines.Object,
+            Mock.Of<ICobCalculator>(), basalSeries.Object, timelines.Object, MockBasalSegments.Flat(1.0).Object,
             TestTenantCache.Create(new MemoryCache(new MemoryCacheOptions())), NullLogger<IobCobComputeStage>.Instance);
     }
 
@@ -620,7 +620,7 @@ public class DataFetchStageTests
 
         var fetched = await _stage.ExecuteAsync(Window(includeHealthSeries: false), CancellationToken.None);
         var computed = await IobStage().ExecuteAsync(fetched with { DefaultBasalRate = 1.0 }, CancellationToken.None);
-        return [.. computed.IobSeries.Select(p => p.Value)];
+        return [.. computed.IobSeries.Select(p => p.Value!.Value)];
     }
 
     [Fact]

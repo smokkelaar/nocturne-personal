@@ -29,6 +29,8 @@ import {
 import { glucoseUnits } from "#lib/stores/appearance-store.svelte.js";
 import { makeRule } from "./flag-rule-fixtures.js";
 import { makePerson, makeReview, makeReviewEntry } from "./people-fixtures.js";
+import { handlers } from "./people-overview-mock.js";
+import { pendingQuery, remoteQuery } from "#lib/test-stubs/remote-resource.js";
 import { RULES_PENDING_REREAD_MS } from "./people-overview.svelte.js";
 
 const BIRCH = "0193b6a0-0000-7000-8000-000000000001";
@@ -126,6 +128,7 @@ const nav = vi.hoisted(() => ({
 }));
 
 vi.mock("$app/navigation", () => ({
+  goto: async () => {},
   replaceState: (url: string | URL) => {
     nav.address = new URL(url, nav.address.href);
   },
@@ -137,69 +140,52 @@ vi.mock("$app/navigation", () => ({
 vi.mock("#lib/utils/refresh-on-return.svelte.js", () => ({ refreshOnVisible: () => {} }));
 vi.mock("#lib/websocket/websocket-client.svelte.js", () => import("./people-socket-fixture.svelte.js"));
 
-vi.mock("#lib/api/generated/myTenants.generated.remote.js", () => ({
-  getPersonReview: () => ({ current: undefined, error: undefined, loading: true, refresh: async () => {} }),
-  getGroups: () => ({
-    get current() {
-      return state.groups;
-    },
-    error: undefined,
-    loading: false,
-    refresh: async () => {
-      calls.groupReads++;
-    },
-  }),
-  getOverview: (args: Record<string, unknown>) => {
-    calls.overview.push(args);
-    return {
-      get current() {
-        return state.unanswered(args)
-          ? undefined
-          : {
-              tenants: state.peopleOf(args),
-              peopleWithRulesPending: state.pending,
-            };
-      },
-      error: undefined,
-      get loading() {
-        return state.unanswered(args);
-      },
-      refresh: async () => {},
-    };
-  },
-  getReview: (args: Record<string, unknown>) => {
-    calls.review.push(args);
-    return {
-      get current() {
-        return state.unanswered(args) ? undefined : state.review;
-      },
-      error: undefined,
-      get loading() {
-        return state.unanswered(args);
-      },
-      refresh: async () => {
-        calls.reviewRefreshes++;
-      },
-    };
-  },
-  getPerson: () => ({ current: undefined, error: undefined, loading: true, refresh: async () => {} }),
-}));
+vi.mock(
+  "#lib/api/generated/myTenants.generated.remote.js",
+  () => import("./people-overview-mock.js")
+);
+
+handlers.groups = () =>
+  remoteQuery(() => state.groups, { refresh: () => void calls.groupReads++ });
+handlers.overview = (args) => {
+  calls.overview.push(args);
+  return remoteQuery(
+    () =>
+      state.unanswered(args)
+        ? undefined
+        : {
+            tenants: state.peopleOf(args),
+            peopleWithRulesPending: state.pending,
+          },
+    { loading: () => state.unanswered(args) }
+  );
+};
+handlers.person = pendingQuery;
+handlers.review = (args) => {
+  calls.review.push(args);
+  return remoteQuery(
+    () => (state.unanswered(args) ? undefined : state.review),
+    {
+      loading: () => state.unanswered(args),
+      refresh: () => void calls.reviewRefreshes++,
+    }
+  );
+};
 
 vi.mock("#lib/api/generated/peopleViews.generated.remote.js", () => ({
-  getPeopleViews: () => ({
-    get current() {
-      return state.views ? { views: state.views, limit: state.limit } : undefined;
-    },
-    get error() {
-      return state.viewsError;
-    },
-    loading: false,
-    refresh: async () => {
-      calls.viewReads++;
-      await Promise.resolve();
-      state.views = server.views;
-    },
-  }),
+  getPeopleViews: () =>
+    remoteQuery(
+      () =>
+        state.views ? { views: state.views, limit: state.limit } : undefined,
+      {
+        error: () => state.viewsError,
+        refresh: async () => {
+          calls.viewReads++;
+          await Promise.resolve();
+          state.views = server.views;
+        },
+      }
+    ),
   createPeopleView: (request: unknown) => calls.create(request),
   updatePeopleView: (args: unknown) => calls.update(args),
   deletePeopleView: (viewId: unknown) => calls.remove(viewId),
@@ -208,37 +194,54 @@ vi.mock("#lib/api/generated/peopleViews.generated.remote.js", () => ({
 
 vi.mock("#lib/api/generated/flagRules.generated.remote.js", async () => {
   const fixtures = await import("./flag-rule-fixtures.js");
+  const { remoteQuery } = await import("#lib/test-stubs/remote-resource.js");
+  const settled = { refresh: async () => {} };
   return {
-    getFlagRuleFacts: () => ({
-      get current() {
-        return state.facts === "ready" ? { presets: fixtures.FLAG_PRESETS, facts: fixtures.FLAG_FACTS } : undefined;
-      },
-      get error() {
-        return state.facts === "failed" ? new Error("down") : undefined;
-      },
-      refresh: async () => {
-        state.facts = "ready";
-      },
-    }),
-    getFlagRules: () => ({
-      get current() {
-        return { rules: state.rules, limit: 20 };
-      },
-      error: undefined,
-      refresh: async () => {},
-    }),
-    getTeamFlagRules: () => ({ current: { rules: [], limit: 20 }, error: undefined, refresh: async () => {} }),
-    previewFlagRule: () => ({ current: { flagged: 0, checked: 0, pending: 0, cannotCheck: 0 }, error: undefined, refresh: async () => {} }),
+    getFlagRuleFacts: () =>
+      remoteQuery(
+        () =>
+          state.facts === "ready"
+            ? { presets: fixtures.FLAG_PRESETS, facts: fixtures.FLAG_FACTS }
+            : undefined,
+        {
+          error: () =>
+            state.facts === "failed" ? new Error("down") : undefined,
+          refresh: async () => {
+            state.facts = "ready";
+          },
+        }
+      ),
+    getFlagRules: () =>
+      remoteQuery(() => ({ rules: state.rules, limit: 20 }), settled),
+    getTeamFlagRules: () =>
+      remoteQuery(() => ({ rules: [], limit: 20 }), settled),
+    previewFlagRule: () =>
+      remoteQuery(
+        () => ({ flagged: 0, checked: 0, pending: 0, cannotCheck: 0 }),
+        settled
+      ),
   };
 });
 
-vi.mock("#lib/api/generated/teams.generated.remote.js", () => ({
-  getMyTeams: () => ({
-    current: { items: [{ id: "0193b6a0-0000-7000-8000-0000000000e1", name: "Ward 4", kind: "Staff" }], canCreate: false },
-    error: undefined,
-    refresh: async () => {},
-  }),
-}));
+vi.mock("#lib/api/generated/teams.generated.remote.js", async () => {
+  const { remoteQuery } = await import("#lib/test-stubs/remote-resource.js");
+  return {
+    getMyTeams: () =>
+      remoteQuery(
+        () => ({
+          items: [
+            {
+              id: "0193b6a0-0000-7000-8000-0000000000e1",
+              name: "Ward 4",
+              kind: "Staff",
+            },
+          ],
+          canCreate: false,
+        }),
+        { refresh: async () => {} }
+      ),
+  };
+});
 
 import PeoplePage from "./PeoplePage.svelte";
 

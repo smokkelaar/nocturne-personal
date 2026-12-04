@@ -460,6 +460,8 @@ internal sealed class SettingsEvidenceContext
     {
         if (Series.TickAt(start) is not { } first || Series.TickAt(end) is not { } last)
             return (null, SettingsEvidenceRule.IobUnknown);
+        if (first.Iob is null || last.Iob is null)
+            return (null, SettingsEvidenceRule.IobUnknown);
         if (first.IobSource != last.IobSource)
             return (null, SettingsEvidenceRule.IobSourceChanged);
         var (from, to) = (first.Mills + 1, last.Mills + 1);
@@ -467,7 +469,7 @@ internal sealed class SettingsEvidenceContext
         if (net is null)
             return (null, SettingsEvidenceRule.InsulinUncovered);
         var (excess, borrowed) = baseline?.Excess(this, first.Mills, last.Mills) ?? (0, true);
-        return (new ActedInsulin(net, first.Iob!.Value, last.Iob!.Value, excess, borrowed), null);
+        return (new ActedInsulin(net, first.Iob.Value, last.Iob.Value, excess, borrowed), null);
     }
 
     /// <summary>Scheduled basal over the time in <c>[start, end)</c> both delivery and the schedule are known, U.</summary>

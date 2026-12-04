@@ -794,6 +794,33 @@ public class SettingsEvidenceCalculatorTests
     ];
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void InsulinActed_WithUnknownEndpointIob_RejectsWithoutThrowing(bool unknownAtStart)
+    {
+        var week = new Week();
+        var start = week.At(3, 8);
+        var end = start + 2 * Hour;
+        var unknown = unknownAtStart ? start : end;
+        var series = week.Series();
+        var inputs = new SettingsEvidenceInputs
+        {
+            Series = series with
+            {
+                IobCob = series.IobCob.Select(t => t.Mills == unknown ? t with { Iob = null } : t).ToArray(),
+            },
+            Therapy = week.Timeline(),
+        };
+        var mask = LoopAnalysisMask.Build(new LoopAnalysisMasks(), week.From, week.To, Sydney, inputs.Sources);
+
+        var (acted, rejected) = new SettingsEvidenceContext(inputs, mask, week.From, week.To, listEpisodes: false)
+            .InsulinActed(start, end);
+
+        acted.Should().BeNull();
+        rejected.Should().Be(SettingsEvidenceRule.IobUnknown);
+    }
+
+    [Theory]
     [MemberData(nameof(CarbRatioRules))]
     public void EachCarbRatioRule_RejectsTheMealItFails_AndIsCounted(SettingsEvidenceRule rule)
     {

@@ -5331,7 +5331,6 @@ msgstr "Kein Profil zum Bearbeiten ausgewählt."
 
 #: src/lib/components/rbac/PermissionCategorySelector.svelte
 #: src/lib/components/rbac/permission-categories.svelte.ts
-#: src/lib/components/settings/TokenScopeSelector.svelte
 msgid "No access"
 msgstr "Kein Zugriff"
 
@@ -15483,9 +15482,8 @@ msgstr "Von {0}"
 msgid "{0} - Nocturne Blog"
 msgstr "{0} - Nocturne-Blog"
 
-#: src/lib/components/settings/TokenScopeSelector.svelte
-msgid "Covered by Health"
-msgstr "Durch Gesundheitsdaten abgedeckt"
+#~ msgid "Covered by Health"
+#~ msgstr "Durch Gesundheitsdaten abgedeckt"
 
 #: src/routes/(authenticated)/+layout.svelte
 msgid "An unexpected error occurred"
@@ -64106,4 +64104,34 @@ msgstr ""
 
 #: src/routes/(authenticated)/people/teams/[teamId]/groups/[groupId]/+page.svelte
 msgid "This team has no such group. <0>See all groups</0>"
+msgstr ""
+
+#: src/lib/constants/scope-labels.svelte.ts
+msgid "Data sources"
+msgstr ""
+
+#: src/lib/constants/scope-labels.svelte.ts
+msgid "Apps and services that send data to your record"
+msgstr ""
+
+#: src/lib/components/settings/ApiTokenCreateDialog.svelte
+msgid "Some permissions are above your own access. Set them lower to create the token."
+msgstr ""
+
+#: src/lib/components/settings/ApiTokenCreateDialog.svelte
+msgid "Cannot load the permissions. Close this window and try again."
+msgstr ""
+
+#: src/lib/components/settings/ApiTokenCreateDialog.svelte
+msgid "Loading permissions"
+msgstr ""
+
+#. 0: parent
+#: src/lib/components/settings/TokenScopeSelector.svelte
+msgid "Covered by {0}"
+msgstr ""
+
+#: src/lib/components/settings/TokenScopeSelector.svelte
+#: src/lib/components/settings/TokenScopeSelector.svelte
+msgid "You do not have this access."
 msgstr ""

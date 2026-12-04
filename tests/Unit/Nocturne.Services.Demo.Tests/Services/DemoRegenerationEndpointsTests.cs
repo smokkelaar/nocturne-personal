@@ -108,15 +108,21 @@ public class DemoRegenerationEndpointsTests
         var clock = new CountingClock(new DateTimeOffset(Now));
         await using var run = await StartAsync(new Api(), clock: clock);
         await run.AdvanceUntilAsync("the loop to run", () => run.Service.WhyNoLoop is null);
+        var parked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        run.Service.BeforeWait = () =>
+        {
+            if (run.Service.State == DemoServiceState.Stopped)
+                parked.TrySetResult();
+        };
         run.Service.Stop();
 
         run.Advance(TimeSpan.FromHours(1));
-        await Task.Delay(SettleTime);
-        var readsOnceSettled = clock.Reads;
+        await parked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var readsOnceParked = clock.Reads;
         run.Advance(TimeSpan.FromHours(1));
         await Task.Delay(SettleTime);
 
-        clock.Reads.Should().Be(readsOnceSettled, "a stopped loop that is past its next generation waits for a wake instead of looping");
+        clock.Reads.Should().Be(readsOnceParked, "a stopped loop that is past its next generation waits for a wake instead of looping");
     }
 
     [Theory]

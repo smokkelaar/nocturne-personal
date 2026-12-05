@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Nocturne.Core.Models.Serializers;
 using Nocturne.Core.Models.Attributes;
@@ -101,6 +102,15 @@ public class Profile
     public string? EnteredBy { get; set; }
 
     /// <summary>
+    /// The connector that published this profile, one of <see cref="Core.Constants.DataSources"/>.
+    /// Not stored: it is set only on a record a connector publishes, for the events that follow its write.
+    /// </summary>
+    [JsonPropertyName("data_source")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [NocturneOnly]
+    public string? DataSource { get; set; }
+
+    /// <summary>
     /// Loop-specific settings for this profile.
     /// This is critical for Loop compatibility - contains device tokens, dosing settings,
     /// override presets, and schedule overrides.
@@ -116,6 +126,68 @@ public class Profile
     [JsonPropertyName("isAPNSProduction")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? IsAPNSProduction { get; set; }
+
+    /// <summary>
+    /// APNs device token Trio uploads at the top level of its profile, which caregiver apps read to
+    /// send it remote commands. Loop sends its token in <see cref="LoopSettings"/> instead.
+    /// </summary>
+    [JsonPropertyName("deviceToken")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DeviceToken { get; set; }
+
+    /// <summary>Bundle identifier of the Trio build that registered <see cref="DeviceToken"/>.</summary>
+    [JsonPropertyName("bundleIdentifier")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BundleIdentifier { get; set; }
+
+    /// <summary>Apple developer team ID of the Trio build that registered <see cref="DeviceToken"/>.</summary>
+    [JsonPropertyName("teamID")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TeamId { get; set; }
+
+    /// <summary>When the uploading Trio build expires, served as uploaded.</summary>
+    [JsonPropertyName("expirationDate")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? ExpirationDate { get; set; }
+
+    /// <summary>Trio's override presets, which caregiver apps offer as remote overrides; served as uploaded.</summary>
+    [JsonPropertyName("overridePresets")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? OverridePresets { get; set; }
+
+    /// <summary>The remote command types the uploading build accepts; served as uploaded.</summary>
+    [JsonPropertyName("remoteCommands")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? RemoteCommands { get; set; }
+
+    /// <summary>The values a remote profile editor may offer; served as uploaded.</summary>
+    [JsonPropertyName("profileEditLimits")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? ProfileEditLimits { get; set; }
+
+    /// <summary>The weekly profile starts the uploader runs; served as uploaded.</summary>
+    [JsonPropertyName("scheduledSwitches")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? ScheduledSwitches { get; set; }
+
+    /// <summary>The uploader's fingerprint of <see cref="ScheduledSwitches"/>, which a remote edit names.</summary>
+    [JsonPropertyName("scheduledSwitchesFingerprint")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ScheduledSwitchesFingerprint { get; set; }
+
+    /// <summary>The uploader's fingerprint of each store entry, by profile name, which a remote edit names.</summary>
+    [JsonPropertyName("profileFingerprints")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? ProfileFingerprints { get; set; }
+
+    /// <summary>NSClient's own id for the document, served as uploaded, which Nightscout's socket <c>dbAdd</c> finds a re-sent profile by.</summary>
+    [JsonPropertyName("NSCLIENT_ID")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? NsClientId { get; set; }
 
     /// <summary>
     /// Whether this profile is managed by an external service (e.g. Glooko)
@@ -136,11 +208,11 @@ public class Profile
 public class ProfileData
 {
     /// <summary>
-    /// Duration of insulin action in hours
+    /// Duration of insulin action in hours; null when the profile does not set one
     /// </summary>
     [JsonPropertyName("dia")]
-    [JsonConverter(typeof(FlexibleDoubleConverter))]
-    public double Dia { get; set; } = 3.0;
+    [JsonConverter(typeof(FlexibleNullableDoubleConverter))]
+    public double? Dia { get; set; }
 
     /// <summary>
     /// Carbs absorption rate in grams per hour

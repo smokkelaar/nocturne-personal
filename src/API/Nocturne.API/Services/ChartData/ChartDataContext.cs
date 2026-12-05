@@ -50,8 +50,8 @@ public sealed record ChartDataContext
     /// <summary>Glucose threshold values derived from the active profile.</summary>
     public ChartThresholdsDto Thresholds { get; init; } = new();
 
-    /// <summary>Default scheduled basal rate from the active profile (U/hr).</summary>
-    public double DefaultBasalRate { get; init; } = 1.0;
+    /// <summary>The scheduled basal rate from the active profile (U/hr), or null where no schedule is in force.</summary>
+    public double? DefaultBasalRate { get; init; }
 
     // === Raw fetched data (set by DataFetchStage) ===
 
@@ -139,6 +139,7 @@ public sealed record ChartDataContext
     /// <summary>The stretches of the window each profile activation applies over.</summary>
     public IReadOnlyList<ResolvedProfileSegment> ProfileSegments { get; init; } = [];
     public List<ChartStateSpanDto> OverrideSpans { get; init; } = [];
+    public List<ChartTemporaryTargetDto> TemporaryTargetSpans { get; init; } = [];
     public List<ChartStateSpanDto> ActivitySpans { get; init; } = [];
     public List<ChartStateSpanDto> TempBasalSpans { get; init; } = [];
     public List<BasalDeliverySpanDto> BasalDeliverySpans { get; init; } = [];

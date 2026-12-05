@@ -1,14 +1,18 @@
 using Microsoft.Extensions.Time.Testing;
 using Nocturne.API.Services.Analytics;
 using Nocturne.API.Tests.TestDoubles;
+using Nocturne.Core.Clinical.Devices;
 using Nocturne.Core.Clinical.LoopAnalysis;
 using Nocturne.API.Services.ChartData;
 using Nocturne.Core.Clinical.Treatments;
+using Nocturne.Core.Contracts.Analytics;
 using Nocturne.Core.Contracts.Profiles.Resolvers;
 using Nocturne.Core.Contracts.Repositories;
 using Nocturne.Core.Contracts.Treatments;
 using Nocturne.Core.Contracts.V4.Repositories;
+using Nocturne.Core.Models;
 using Nocturne.Core.Models.LoopAnalysis;
+using Nocturne.Core.Models.Timezones;
 using Nocturne.Core.Models.V4;
 using Nocturne.Tests.Shared.Mocks;
 
@@ -31,8 +35,10 @@ public class LoopAnalysisServiceReadTests
     private readonly List<TempBasal> _seriesTemps = [];
     private readonly List<ScaleFactorInterval> _seriesOverrides = [];
     private readonly List<StateSpan> _overrideSpans = [];
+    private readonly List<StateSpan> _pumpModeSpans = [];
     private readonly List<long> _timelineStarts = [];
     private readonly Mock<ISleepSessionRepository> _sleep = new();
+    private readonly Mock<IStatisticsService> _statistics = new();
 
     public LoopAnalysisServiceReadTests()
     {
@@ -51,8 +57,8 @@ public class LoopAnalysisServiceReadTests
             .ReturnsAsync([]);
         _series
             .Setup(b => b.BuildAsync(
-                It.IsAny<List<TempBasal>>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<double>(), It.IsAny<IReadOnlyList<ScaleFactorInterval>>(), It.IsAny<CancellationToken>()))
-            .Callback((List<TempBasal> temps, long _, long _, double _, IReadOnlyList<ScaleFactorInterval> overrides, CancellationToken _) =>
+                It.IsAny<List<TempBasal>>(), It.IsAny<long>(), It.IsAny<long>(), It.IsAny<IReadOnlyList<ScaleFactorInterval>>(), It.IsAny<CancellationToken>()))
+            .Callback((List<TempBasal> temps, long _, long _, IReadOnlyList<ScaleFactorInterval> overrides, CancellationToken _) =>
             {
                 _seriesTemps.AddRange(temps);
                 _seriesOverrides.AddRange(overrides);
@@ -72,6 +78,7 @@ public class LoopAnalysisServiceReadTests
             .ReturnsAsync(() => new Dictionary<StateSpanCategory, List<StateSpan>>
             {
                 [StateSpanCategory.Override] = [.. _overrideSpans],
+                [StateSpanCategory.PumpMode] = [.. _pumpModeSpans],
             });
         var glucose = new Mock<ISensorGlucoseRepository>();
         glucose
@@ -86,7 +93,7 @@ public class LoopAnalysisServiceReadTests
             .ReturnsAsync(new TherapyTimeline([
                 new TherapySegment(0, long.MaxValue,
                     new TherapySnapshot(5.0, TherapySnapshot.DefaultCarbsPerHour,
-                        null, null, 0, null, null, null)),
+                        null, null, 0, null, null)),
             ]));
 
         return new LoopAnalysisService(
@@ -103,17 +110,43 @@ public class LoopAnalysisServiceReadTests
             therapySettingsResolver: Mock.Of<ITherapySettingsResolver>(),
             activeProfileResolver: profiles.Object,
             basalSeriesBuilder: _series.Object,
-            basalSegmentService: Mock.Of<IBasalSegmentService>(),
+            basalSegmentService: MockBasalSegments.None().Object,
             iobCalculator: new IobCalculator(
-                Mock.Of<ITherapySettingsResolver>(), Mock.Of<ISensitivityResolver>(), Mock.Of<IBasalSegmentService>(),
+                Mock.Of<ITherapySettingsResolver>(), Mock.Of<ISensitivityResolver>(), MockBasalSegments.None().Object,
                 Mock.Of<IApsSnapshotRepository>(), Mock.Of<IPumpSnapshotRepository>(), MockStateSpans.Empty().Object),
             cobCalculator: Mock.Of<ICobCalculator>(),
             therapySettingsRepository: Mock.Of<ITherapySettingsRepository>(),
-            aidSystemMetrics: null!,
+            aidSystemMetrics: MetricsReader(),
             deviceDates: DeviceDateClockDoubles.Utc(),
             deviceEventRepository: Mock.Of<IDeviceEventRepository>(),
             treatmentFoodRepository: Mock.Of<ITreatmentFoodRepository>(),
-            sleepSessionRepository: _sleep.Object);
+            sleepSessionRepository: _sleep.Object,
+            exerciseAdjustmentRepository: Mock.Of<IExerciseAdjustmentRepository>());
+    }
+
+    /// <summary>The reader the CGM coverage is read through, over <see cref="_statistics"/>.</summary>
+    private AidSystemMetricsReader MetricsReader()
+    {
+        var aid = new Mock<IAidMetricsService>();
+        aid.Setup(a => a.Calculate(
+                It.IsAny<IReadOnlyList<DeviceSegmentInput>>(), It.IsAny<IReadOnlyList<ApsLoopCycle>>(),
+                It.IsAny<IReadOnlyList<TempBasal>>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<string?>(),
+                It.IsAny<double?>(), It.IsAny<double?>(), It.IsAny<double?>(), It.IsAny<DateTime>(), It.IsAny<DateTime>()))
+            .Returns((IReadOnlyList<DeviceSegmentInput> _, IReadOnlyList<ApsLoopCycle> _, IReadOnlyList<TempBasal> _, int _,
+                    string? _, string? _, double? cgmActivePercent, double? _, double? _, DateTime _, DateTime _) =>
+                new AidSystemMetrics { CgmActivePercent = cgmActivePercent });
+        return new AidSystemMetricsReader(
+            _devices.Object,
+            Mock.Of<IApsSnapshotRepository>(),
+            Mock.Of<ITempBasalRepository>(),
+            Mock.Of<IDeviceEventRepository>(),
+            Mock.Of<ISensorGlucoseRepository>(),
+            Mock.Of<ITargetRangeScheduleRepository>(),
+            Mock.Of<IActiveProfileResolver>(),
+            _statistics.Object,
+            aid.Object,
+            DeviceDateClockDoubles.Utc(),
+            TimeProvider.System);
     }
 
     [Fact]
@@ -167,6 +200,48 @@ public class LoopAnalysisServiceReadTests
             new DateTimeOffset(From.AddHours(2)).ToUnixTimeMilliseconds(),
             new DateTimeOffset(From.AddHours(4)).ToUnixTimeMilliseconds(),
             0.5));
+    }
+
+    [Fact]
+    public async Task SettingsEvidence_StatesTheCgmCoverageOfTheRange_AsLoopHealthReadsIt()
+    {
+        _statistics
+            .Setup(s => s.CalculateCgmActivePercent(
+                It.IsAny<IEnumerable<SensorGlucose>>(), From, To, It.IsAny<IReadOnlyCollection<CgmDeviceWindow>?>()))
+            .Returns(82.0);
+
+        var report = await Service().GetSettingsEvidenceAsync(new LoopAnalysisFilter { From = From, To = To, Now = To }, Utc);
+
+        report.Primary!.CgmActivePercent.Should().Be(82.0, "over the range itself, not the window read around it");
+    }
+
+    [Fact]
+    public async Task SettingsEvidence_StatesTheSettingsDiaOfTheTimelineOverTheRange_InLocalTime()
+    {
+        var report = await Service().GetSettingsEvidenceAsync(new LoopAnalysisFilter { From = From, To = To, Now = To }, Utc);
+
+        report.Primary!.InsulinAction.SettingsDias.Should().ContainSingle().Which.Should().BeEquivalentTo(new SettingsEvidenceDiaSpan
+        {
+            From = From, To = To, Hours = 5.0,
+            FromDate = "2026-06-09", FromTime = "00:00", ToDate = "2026-06-10", ToTime = "00:00",
+        });
+        report.Primary.InsulinAction.OwnDias.Should().BeEmpty("no record in the range carries a DIA of its own");
+    }
+
+    [Fact]
+    public async Task SettingsEvidence_AndEvents_StateTheMealAnnouncementOfTheRange()
+    {
+        var filter = new LoopAnalysisFilter { From = From, To = To, Now = To };
+
+        var evidence = await Service().GetSettingsEvidenceAsync(filter, Utc);
+        var events = await Service().GetEventResponseAsync(filter,
+            new EventResponseDefinition { Cohorts = [new EventCohortDefinition { Cohort = 1, Anchor = EventAnchorKind.Meal }] }, Utc);
+
+        evidence.Primary!.MealAnnouncement.Should().BeEquivalentTo(new MealAnnouncementProfile
+        {
+            Days = 1, LoggedMealsPerDay = 0, UnannouncedRisesPerDay = 0, Style = MealAnnouncementStyle.Unannounced,
+        });
+        events.Primary.MealAnnouncement.Should().BeEquivalentTo(evidence.Primary.MealAnnouncement);
     }
 
     [Fact]
@@ -260,6 +335,61 @@ public class LoopAnalysisServiceReadTests
 
         report.Primary.Predictions.Should().Be(counted,
             "a Loop snapshot with dosing off is open loop, and one with dosing on or unknown is closed, whatever the pump is registered as");
+    }
+
+    [Theory]
+    [InlineData("Manual", 0)]
+    [InlineData("manual", 0)]
+    [InlineData("Off", 0)]
+    [InlineData("OFF", 0)]
+    [InlineData("Automatic", 1)]
+    [InlineData("automatic", 1)]
+    public async Task Predictions_AreOpenLoop_UnderAManualOrOffPumpModeSpan_InAnyCase(string state, int counted)
+    {
+        var start = From.AddHours(10);
+        _pumpModeSpans.Add(new StateSpan
+        {
+            Category = StateSpanCategory.PumpMode,
+            State = state,
+            StartTimestamp = start.AddHours(-1),
+            EndTimestamp = start.AddHours(1),
+        });
+        _snapshots
+            .Setup(r => r.GetPredictionsAsync(It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new ApsPredictionPoint(start, "loop://iPhone", true, AidAlgorithm.Loop, "[120,120,120,120,120,120,120]", null, null, null, null)]);
+
+        var report = await Service().GetPredictionAccuracyAsync(new LoopAnalysisFilter { From = From, To = To, Now = To.AddDays(1) }, Utc);
+
+        report.Primary.Predictions.Should().Be(counted,
+            "a pump mode of Manual or Off is open loop, and any other is not, whatever case it is stored in");
+    }
+
+    [Theory]
+    [InlineData("Cancelled", 0)]
+    [InlineData("cancelled", 0)]
+    [InlineData("CaNcElLeD", 0)]
+    [InlineData("Active", 1)]
+    [InlineData("active", 1)]
+    public void MaskSources_TakeATemporaryTargetOutOfTheMask_WhenItIsCancelledInAnyCase(string state, int masked)
+    {
+        var spans = new Dictionary<StateSpanCategory, List<StateSpan>>
+        {
+            [StateSpanCategory.TemporaryTarget] =
+            [
+                new StateSpan
+                {
+                    Category = StateSpanCategory.TemporaryTarget,
+                    State = state,
+                    StartTimestamp = From.AddHours(1),
+                    EndTimestamp = From.AddHours(2),
+                },
+            ],
+        };
+
+        var sources = LoopAnalysisService.MaskSources(
+            spans, new HashSet<AdjustmentIdentity>(), [], new DeviceDateClock(new TimezoneTimeline([]), null, null), [], [], To.ToMills());
+
+        sources.TemporaryTargets.Should().HaveCount(masked);
     }
 
     [Theory]

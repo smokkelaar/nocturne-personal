@@ -15,6 +15,7 @@ using Nocturne.API.Services.AidDetection;
 using Nocturne.API.Services.Alerts;
 using Nocturne.API.Services.Alerts.Webhooks;
 using Nocturne.API.Services.Analytics;
+using Nocturne.API.Services.Audit;
 using Nocturne.API.Services.Auth;
 using Nocturne.API.Services.BackgroundServices;
 using Nocturne.API.Services.BolusWizard;
@@ -30,6 +31,7 @@ using Nocturne.API.Services.ChartData;
 using Nocturne.API.Services.ChartData.Stages;
 using Nocturne.API.Services.ConnectorPublishing;
 using Nocturne.API.Services.Connectors;
+using Nocturne.API.Services.Connectors.Tandem;
 using Nocturne.API.Services.Demo;
 using Nocturne.API.Services.Devices;
 using Nocturne.API.Services.DeviceStatuses;
@@ -41,6 +43,7 @@ using Nocturne.API.Services.Health;
 using Nocturne.API.Services.Identity;
 using Nocturne.API.Services.Legacy;
 using Nocturne.API.Services.Jobs;
+using Nocturne.API.Services.Legacy.Socket;
 using Nocturne.API.Services.Monitoring;
 using Nocturne.API.Services.NotificationActionHandlers;
 using Nocturne.API.Services.Notifications;
@@ -120,6 +123,12 @@ public static class ServiceRegistrationExtensions
     public const string PageViewRateLimitPolicy = "page-view";
 
     /// <summary>
+    /// Rate-limiting policy for the public year-in-review endpoints, named here so the controller's attribute and
+    /// the registration read the same value.
+    /// </summary>
+    public const string WrappedPublicRateLimitPolicy = "wrapped-public";
+
+    /// <summary>
     /// The rate-limiting policies partitioned on the calling client, with the ceiling and window
     /// each applies. Held as one table so all of them resolve their partition through
     /// <see cref="ClientRateLimitKey"/>, whose address is the one <see cref="ClientAddressResolver"/>
@@ -189,6 +198,9 @@ public static class ServiceRegistrationExtensions
         // real ceiling is DemoSessionLimits.MaxLiveSessions, enforced on the subject id.
         ("demo-session", 10, TimeSpan.FromMinutes(5)),
         ("support-issues", 5, TimeSpan.FromHours(1)),
+        // The public year-in-review pages and images, which anyone with a link fetches, crawlers included. A miss
+        // is not cached, so this bounds the route lookups an address can cost; 80 bits of token make a sweep useless.
+        (WrappedPublicRateLimitPolicy, 300, TimeSpan.FromMinutes(1)),
         // Each contribution opens an upstream PR, directly or through the relay, so the ceiling
         // bounds how much of that a caller can spend. The page is server-rendered, so the address
         // only distinguishes contributors when it comes off the signed header. One bucket for
@@ -435,6 +447,14 @@ public static class ServiceRegistrationExtensions
         services.AddSingleton<IXmlDocumentationService, XmlDocumentationService>();
         services.AddScoped<IDocumentProcessingService, DocumentProcessingService>();
 
+        services.AddScoped<ILegacySocketCollection, TreatmentSocketCollection>();
+        services.AddScoped<ILegacySocketCollection, EntrySocketCollection>();
+        services.AddScoped<ILegacySocketCollection, DeviceStatusSocketCollection>();
+        services.AddScoped<ILegacySocketCollection, ProfileSocketCollection>();
+        services.AddScoped<ILegacySocketCollection, FoodSocketCollection>();
+        services.AddScoped<ILegacySocketCollection, ActivitySocketCollection>();
+        services.AddScoped<LegacySocketWriteService>();
+
         services.AddScoped<IBraceExpansionService, BraceExpansionService>();
         services.AddScoped<ITimeQueryService, TimeQueryService>();
 
@@ -660,6 +680,7 @@ public static class ServiceRegistrationExtensions
         services.AddSingleton<DelegatedConnectorSyncLimiter>();
         services.AddSingleton<GuestActivationLimiter>();
         services.AddSingleton<TeamCreationLimiter>();
+        services.AddSingleton<WrappedLinkCreateLimiter>();
         services.AddSingleton<TeamRenameLimiter>();
 
         return services;
@@ -703,6 +724,7 @@ public static class ServiceRegistrationExtensions
         services.AddOperatorWebhookClient(OperatorWebhook.AccountLinkClient);
         services.AddOperatorWebhookClient(OperatorWebhook.SlugValidationClient);
         services.AddOperatorWebhookClient(OperatorWebhook.UsernameValidationClient);
+        services.AddOperatorWebhookClient(OperatorWebhook.ReferralLinkClient);
         services.AddScoped<IRefreshTokenService, RefreshTokenService>();
         services.AddScoped<CallerSessionLiveness>();
         services.AddSingleton<IRotationSuccessorCache, RotationSuccessorCache>();
@@ -804,6 +826,9 @@ public static class ServiceRegistrationExtensions
             .Validate(
                 config => OperatorConfiguration.IsUnsetOrAbsoluteHttpUrl(config.AccountLinkWebhookUrl),
                 "Operator:AccountLinkWebhookUrl must be an absolute http or https URL")
+            .Validate(
+                config => OperatorConfiguration.IsUnsetOrAbsoluteHttpUrl(config.ReferralLinkWebhookUrl),
+                "Operator:ReferralLinkWebhookUrl must be an absolute http or https URL")
             .ValidateOnStart();
 
         services.AddScoped<ITenantAccessor, HttpContextTenantAccessor>();
@@ -1065,7 +1090,15 @@ public static class ServiceRegistrationExtensions
         services.AddScoped<IShareClockReader, ShareClockReader>();
         services.AddScoped<TenantClockResolver>();
         services.AddScoped<ILoopAnalysisService, LoopAnalysisService>();
+        services.AddScoped<IExerciseAdjustmentService, ExerciseAdjustmentService>();
         services.AddScoped<IDataOverviewService, DataOverviewService>();
+        services.AddScoped<Nocturne.API.Services.Wrapped.WrappedCalendar>();
+        services.AddScoped<Nocturne.API.Services.Wrapped.WrappedDataReader>();
+        services.AddScoped<Nocturne.API.Services.Wrapped.IWrappedService, Nocturne.API.Services.Wrapped.WrappedService>();
+        services.AddScoped<Nocturne.API.Services.Wrapped.IWrappedLinkService, Nocturne.API.Services.Wrapped.WrappedLinkService>();
+        services.AddScoped<Nocturne.API.Services.Wrapped.WrappedPublicReader>();
+        services.AddSingleton<Nocturne.Core.Contracts.Platform.IReferralLinkSource, Nocturne.API.Services.Platform.OperatorWebhookReferralLinkSource>();
+        services.AddScheduledJob<Nocturne.API.Services.Wrapped.WrappedLinkPurgeJob>();
 
         return services;
     }
@@ -1105,6 +1138,7 @@ public static class ServiceRegistrationExtensions
         services.AddSingleton<IAidDetectionStrategy, NoAidStrategy>();
         services.AddScoped<IAidMetricsService, AidMetricsService>();
         services.AddScoped<AidSystemMetricsReader>();
+        services.AddScoped<TreatmentRecordsReader>();
         services.AddScoped<InsulinDeliveryReader>();
         services.AddScoped<RangeAnalyticsReader>();
         services.AddScoped<PunchCardReader>();
@@ -1352,6 +1386,8 @@ public static class ServiceRegistrationExtensions
         services.AddScoped<PlatformSettingsService>();
         services.AddScoped<IConnectorSyncService, ConnectorSyncService>();
         services.AddScoped<IConnectorCursorResetService, ConnectorCursorResetService>();
+        services.AddScoped<MutationAuditHorizon>();
+        services.AddScoped<TandemRedate>();
         // One process-wide gate shared by every connector caller, so a manual sync and the
         // scheduled poller agree on which (tenant, connector) keys are in flight.
         services.TryAddSingleton<TenantRunGuard>();

@@ -31,8 +31,7 @@ namespace Nocturne.API.Controllers.V4.Analytics;
 /// </list>
 /// Glucose values are linearly interpolated from surrounding <see cref="Entry"/> records.
 /// The point reads IOB and COB through <see cref="IIobCobReader"/>, the timeline through <see cref="IIobCobSeriesReader"/>.
-/// Scheduled basal falls back to <see cref="IBasalRateResolver.GetBasalRateAsync"/> when no temp basal
-/// treatment is active.
+/// The basal is the temp basal in force, else the scheduled rate; with neither there is no basal.
 /// </remarks>
 /// <seealso cref="IIobCalculator"/>
 /// <seealso cref="ICobCalculator"/>
@@ -47,7 +46,7 @@ public class RetrospectiveController : ControllerBase
     private readonly IEntryService _entryService;
     private readonly ITempBasalRepository _tempBasalRepository;
     private readonly IBolusRepository _bolusRepository;
-    private readonly ITherapyTimelineResolver _therapyTimelineResolver;
+    private readonly IBasalSegmentService _basalSegments;
     private readonly IStateSpanRepository _stateSpanRepository;
     private readonly IIobCobReader _iobCobReader;
     private readonly IIobCobSeriesReader _iobCobSeriesReader;
@@ -57,7 +56,7 @@ public class RetrospectiveController : ControllerBase
         IEntryService entryService,
         ITempBasalRepository tempBasalRepository,
         IBolusRepository bolusRepository,
-        ITherapyTimelineResolver therapyTimelineResolver,
+        IBasalSegmentService basalSegments,
         IStateSpanRepository stateSpanRepository,
         IIobCobReader iobCobReader,
         IIobCobSeriesReader iobCobSeriesReader,
@@ -68,7 +67,7 @@ public class RetrospectiveController : ControllerBase
         _entryService = entryService;
         _tempBasalRepository = tempBasalRepository;
         _bolusRepository = bolusRepository;
-        _therapyTimelineResolver = therapyTimelineResolver;
+        _basalSegments = basalSegments;
         _stateSpanRepository = stateSpanRepository;
         _iobCobReader = iobCobReader;
         _iobCobSeriesReader = iobCobSeriesReader;
@@ -155,6 +154,7 @@ public class RetrospectiveController : ControllerBase
             Time = time,
             TimeFormatted = DateTimeOffset.FromUnixTimeMilliseconds(time).ToString("HH:mm:ss", CultureInfo.InvariantCulture),
             Glucose = glucoseData,
+            NoInsulinActionTime = reading.NoInsulinActionTime,
             Iob = new IobData
             {
                 Total = iobResult.Iob,
@@ -245,12 +245,12 @@ public class RetrospectiveController : ControllerBase
                 TimeLabel = timestamp.ToString("HH:mm", CultureInfo.InvariantCulture),
                 Glucose = glucose?.Value,
                 GlucoseDirection = glucose?.Direction,
-                Iob = ScaledRounding.Round(tick.Iob, 3),
-                BolusIob = ScaledRounding.Round(tick.BolusIob ?? 0, 3),
-                BasalIob = ScaledRounding.Round(tick.BasalIob ?? 0, 3),
-                Cob = ScaledRounding.Round(tick.Cob, 1),
-                BasalRate = basal.Rate,
-                IsTemp = basal.IsTemp
+                Iob = tick.Iob is { } iob ? ScaledRounding.Round(iob, 3) : null,
+                BolusIob = tick.Iob is null ? null : ScaledRounding.Round(tick.BolusIob ?? 0, 3),
+                BasalIob = tick.Iob is null ? null : ScaledRounding.Round(tick.BasalIob ?? 0, 3),
+                Cob = tick.Cob is { } cob ? ScaledRounding.Round(cob, 1) : null,
+                BasalRate = basal?.Rate,
+                IsTemp = basal?.IsTemp ?? false
             });
         }
         var response = new RetrospectiveTimelineResponse
@@ -316,8 +316,8 @@ public class RetrospectiveController : ControllerBase
                 Hour = timestamp.Hour,
                 Minute = timestamp.Minute,
                 TimeLabel = timestamp.ToString("HH:mm", CultureInfo.InvariantCulture),
-                Rate = basal.Rate,
-                IsTemp = basal.IsTemp
+                Rate = basal?.Rate,
+                IsTemp = basal?.IsTemp ?? false
             });
         }
         var response = new BasalTimelineResponse
@@ -421,24 +421,25 @@ public class RetrospectiveController : ControllerBase
         }
         return null;
     }
-    private async Task<ScheduledBasal> ScheduledBasalAsync(long from, long to, CancellationToken ct)
-    {
-        var timeline = await _therapyTimelineResolver.BuildAsync(from, to + 1, ct: ct);
-        return await InsulinDeliveryReader.ScheduledBasalAsync(_stateSpanRepository, timeline.BasalSegments(), from, to, ct);
-    }
+    private async Task<ScheduledBasal> ScheduledBasalAsync(long from, long to, CancellationToken ct) =>
+        await InsulinDeliveryReader.ScheduledBasalAsync(
+            _stateSpanRepository, await _basalSegments.GetSegmentsAsync(from, to + 1, ct).ToListAsync(ct), from, to, ct);
 
     /// <summary>
-    /// The temp basal in force at <paramref name="targetTime"/>, else <paramref name="scheduledRateAt"/>.
+    /// The temp basal in force at <paramref name="targetTime"/>, else <paramref name="scheduledRateAt"/>;
+    /// null when neither gives a rate.
     /// </summary>
-    private static BasalData GetBasalRateAtTime(
-        List<TempBasal> tempBasals, long targetTime, Func<long, double> scheduledRateAt)
+    private static BasalData? GetBasalRateAtTime(
+        List<TempBasal> tempBasals, long targetTime, Func<long, double?> scheduledRateAt)
     {
         foreach (var tb in tempBasals.Where(tb => tb.EndMills is not null))
         {
             if (targetTime >= tb.StartMills && targetTime < tb.EndMills && tb.Rate is { } rate)
                 return new BasalData { Rate = rate, IsTemp = true };
         }
-        return new BasalData { Rate = scheduledRateAt(targetTime), IsTemp = false };
+        return scheduledRateAt(targetTime) is { } scheduled
+            ? new BasalData { Rate = scheduled, IsTemp = false }
+            : null;
     }
     #endregion
 }
@@ -457,7 +458,8 @@ public class GlucoseData
 /// </summary>
 public class IobData
 {
-    public double Total { get; set; }
+    /// <summary>Null while the IOB is unknown (<see cref="IobResult.Iob"/>), and so are its parts.</summary>
+    public double? Total { get; set; }
 
     /// <summary>The bolus part of <see cref="Total"/>; null when a device reported the total without it.</summary>
     public double? Bolus { get; set; }
@@ -508,6 +510,9 @@ public class RetrospectiveDataResponse
     public long Time { get; set; }
     public string? TimeFormatted { get; set; }
     public GlucoseData? Glucose { get; set; }
+
+    /// <summary>As <see cref="Nocturne.Core.Models.Widget.V4SummaryResponse.NoInsulinActionTime"/>: why <see cref="IobData.Total"/> is null.</summary>
+    public bool NoInsulinActionTime { get; set; }
     public IobData? Iob { get; set; }
     public CobData? Cob { get; set; }
     public BasalData? Basal { get; set; }
@@ -524,11 +529,16 @@ public class RetrospectiveDataPoint
     public string? TimeLabel { get; set; }
     public int? Glucose { get; set; }
     public string? GlucoseDirection { get; set; }
-    public double Iob { get; set; }
-    public double BolusIob { get; set; }
-    public double BasalIob { get; set; }
-    public double Cob { get; set; }
-    public double BasalRate { get; set; }
+    /// <summary>Null while the IOB is unknown, and so are its parts.</summary>
+    public double? Iob { get; set; }
+    public double? BolusIob { get; set; }
+    public double? BasalIob { get; set; }
+
+    /// <summary>Null while the COB is unknown.</summary>
+    public double? Cob { get; set; }
+
+    /// <summary>The temp basal rate in force, else the scheduled rate; null when there is neither.</summary>
+    public double? BasalRate { get; set; }
     public bool IsTemp { get; set; }
 }
 /// <summary>
@@ -552,7 +562,9 @@ public class BasalDataPoint
     public int Hour { get; set; }
     public int Minute { get; set; }
     public string? TimeLabel { get; set; }
-    public double Rate { get; set; }
+
+    /// <summary>As <see cref="RetrospectiveDataPoint.BasalRate"/>.</summary>
+    public double? Rate { get; set; }
     public bool IsTemp { get; set; }
 }
 /// <summary>

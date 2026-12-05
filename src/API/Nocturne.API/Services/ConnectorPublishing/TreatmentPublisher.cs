@@ -34,7 +34,6 @@ internal sealed class TreatmentPublisher : ConnectorPublisherBase, ITreatmentPub
     private readonly IDeviceEventRepository _deviceEventRepository;
     private readonly IPatientInsulinRepository _patientInsulinRepository;
     private readonly IBasalRateResolver _basalRateResolver;
-    private readonly ITherapySettingsResolver _therapySettingsResolver;
     private readonly IPatientDeviceStamper _patientDeviceStamper;
 
     public TreatmentPublisher(
@@ -49,7 +48,6 @@ internal sealed class TreatmentPublisher : ConnectorPublisherBase, ITreatmentPub
         IDeviceEventRepository deviceEventRepository,
         IPatientInsulinRepository patientInsulinRepository,
         IBasalRateResolver basalRateResolver,
-        ITherapySettingsResolver therapySettingsResolver,
         IPatientDeviceStamper patientDeviceStamper,
         IAuditContext auditContext,
         PublishSkipTally skips,
@@ -68,7 +66,6 @@ internal sealed class TreatmentPublisher : ConnectorPublisherBase, ITreatmentPub
         _deviceEventRepository = deviceEventRepository ?? throw new ArgumentNullException(nameof(deviceEventRepository));
         _patientInsulinRepository = patientInsulinRepository ?? throw new ArgumentNullException(nameof(patientInsulinRepository));
         _basalRateResolver = basalRateResolver ?? throw new ArgumentNullException(nameof(basalRateResolver));
-        _therapySettingsResolver = therapySettingsResolver ?? throw new ArgumentNullException(nameof(therapySettingsResolver));
         _patientDeviceStamper = patientDeviceStamper ?? throw new ArgumentNullException(nameof(patientDeviceStamper));
     }
 
@@ -183,69 +180,12 @@ internal sealed class TreatmentPublisher : ConnectorPublisherBase, ITreatmentPub
             incomingLegacyIds,
             cancellationToken);
 
-        var reclassifiedCount = await ReclassifyScheduledAlgorithmicBasalsAsync(recordList, cancellationToken);
+        var reclassifiedCount = await ReportedTempBasals.SettleAsync(_basalRateResolver, recordList, cancellationToken);
         if (reclassifiedCount > 0)
             Logger.LogInformation(
                 "Reclassified {Count}/{Total} TempBasal records from Scheduled to Algorithm "
                 + "(rate differs from programmed basal schedule) for {Source}",
                 reclassifiedCount, recordList.Count, source);
-
-        foreach (var record in recordList)
-        {
-            record.AdditionalProperties = TempBasalAutomaticFlag.Keep(
-                record.AdditionalProperties, TempBasalAutomaticFlag.Of(record.Origin));
-            record.OriginEvidence = TempBasalOriginEvidence.Reported;
-        }
-    }
-
-    /// <summary>
-    /// Connectors that flatten algorithm-driven adjustments (e.g. Tandem Control-IQ via Glooko's
-    /// ScheduledBasal stream) emit <see cref="TempBasalOrigin.Scheduled"/> records whose
-    /// <see cref="TempBasal.Rate"/> reflects what the pump actually delivered, not the user's
-    /// programmed basal profile. Compare each Scheduled record's rate against the resolved
-    /// schedule rate; when they diverge, reclassify as <see cref="TempBasalOrigin.Algorithm"/>
-    /// so downstream chart code emits the correct overlay. In either case, overwrite
-    /// <see cref="TempBasal.ScheduledRate"/> with the resolved programmed rate (some connectors
-    /// copy Rate into ScheduledRate, which makes the chart's reference line track the algorithm).
-    /// </summary>
-    private async Task<int> ReclassifyScheduledAlgorithmicBasalsAsync(
-        List<TempBasal> records,
-        CancellationToken cancellationToken)
-    {
-        // Floating-point noise guard. Real pump precision is ≥0.025 U/hr; algorithm-driven
-        // adjustments differ by far more.
-        const double rateTolerance = 0.005;
-
-        var scheduledRecords = records
-            .Where(r => r.Origin == TempBasalOrigin.Scheduled)
-            .ToList();
-        if (scheduledRecords.Count == 0) return 0;
-
-        // Without therapy settings on file, the resolver falls back to a hardcoded default and
-        // would mass-reclassify every record. Skip — we don't yet know what the schedule is.
-        if (!await _therapySettingsResolver.HasDataAsync(cancellationToken))
-            return 0;
-
-        var minMills = scheduledRecords.Min(r => r.StartMills);
-        var maxMills = scheduledRecords.Max(r => r.StartMills);
-
-        // The range is half-open, and the last record's own start has to fall inside it.
-        var resolve = await _basalRateResolver.BuildResolverAsync(minMills, maxMills + 1, cancellationToken);
-
-        var reclassified = 0;
-        foreach (var record in scheduledRecords)
-        {
-            var programmedRate = resolve(record.StartMills);
-            record.ScheduledRate = programmedRate;
-
-            if (record.Rate is { } rate && Math.Abs(rate - programmedRate) > rateTolerance)
-            {
-                record.Origin = TempBasalOrigin.Algorithm;
-                reclassified++;
-            }
-        }
-
-        return reclassified;
     }
 
     public Task<bool> PublishBasalInjectionsAsync(
@@ -265,35 +205,37 @@ internal sealed class TreatmentPublisher : ConnectorPublisherBase, ITreatmentPub
     /// <remarks>The v1 <c>treatments</c> collection spans every decomposed treatment type.</remarks>
     public Task<DateTime?> GetLatestTreatmentTimestampAsync(
         string source,
+        DateTime notAfter,
         CancellationToken cancellationToken = default)
         => LatestTimestampAsync(
-            () => _bolusRepository.GetLatestTimestampAsync(source, cancellationToken),
-            () => _carbIntakeRepository.GetLatestTimestampAsync(source, cancellationToken),
-            () => _bgCheckRepository.GetLatestTimestampAsync(source, cancellationToken),
-            () => _bolusCalculationRepository.GetLatestTimestampAsync(source, cancellationToken),
-            () => _tempBasalRepository.GetLatestTimestampAsync(source, cancellationToken),
-            () => _basalInjectionRepository.GetLatestTimestampAsync(source, cancellationToken),
-            () => _noteRepository.GetLatestTimestampAsync(source, cancellationToken),
-            () => _deviceEventRepository.GetLatestTimestampAsync(source, cancellationToken));
+            () => _bolusRepository.GetLatestTimestampAsync(source, notAfter, cancellationToken),
+            () => _carbIntakeRepository.GetLatestTimestampAsync(source, notAfter, cancellationToken),
+            () => _bgCheckRepository.GetLatestTimestampAsync(source, notAfter, cancellationToken),
+            () => _bolusCalculationRepository.GetLatestTimestampAsync(source, notAfter, cancellationToken),
+            () => _tempBasalRepository.GetLatestTimestampAsync(source, notAfter, cancellationToken),
+            () => _basalInjectionRepository.GetLatestTimestampAsync(source, notAfter, cancellationToken),
+            () => _noteRepository.GetLatestTimestampAsync(source, notAfter, cancellationToken),
+            () => _deviceEventRepository.GetLatestTimestampAsync(source, notAfter, cancellationToken));
 
     /// <inheritdoc />
     public Task<DateTime?> GetLatestTreatmentTimestampAsync(
         SyncDataType type,
         string source,
+        DateTime notAfter,
         CancellationToken cancellationToken = default)
         => type switch
         {
-            SyncDataType.Boluses => _bolusRepository.GetLatestTimestampAsync(source, cancellationToken),
-            SyncDataType.CarbIntake => _carbIntakeRepository.GetLatestTimestampAsync(source, cancellationToken),
+            SyncDataType.Boluses => _bolusRepository.GetLatestTimestampAsync(source, notAfter, cancellationToken),
+            SyncDataType.CarbIntake => _carbIntakeRepository.GetLatestTimestampAsync(source, notAfter, cancellationToken),
             SyncDataType.ManualBG or SyncDataType.BGChecks =>
-                _bgCheckRepository.GetLatestTimestampAsync(source, cancellationToken),
+                _bgCheckRepository.GetLatestTimestampAsync(source, notAfter, cancellationToken),
             SyncDataType.BolusCalculations =>
-                _bolusCalculationRepository.GetLatestTimestampAsync(source, cancellationToken),
-            SyncDataType.TempBasals => _tempBasalRepository.GetLatestTimestampAsync(source, cancellationToken),
+                _bolusCalculationRepository.GetLatestTimestampAsync(source, notAfter, cancellationToken),
+            SyncDataType.TempBasals => _tempBasalRepository.GetLatestTimestampAsync(source, notAfter, cancellationToken),
             SyncDataType.BasalInjections =>
-                _basalInjectionRepository.GetLatestTimestampAsync(source, cancellationToken),
-            SyncDataType.Notes => _noteRepository.GetLatestTimestampAsync(source, cancellationToken),
-            SyncDataType.DeviceEvents => _deviceEventRepository.GetLatestTimestampAsync(source, cancellationToken),
+                _basalInjectionRepository.GetLatestTimestampAsync(source, notAfter, cancellationToken),
+            SyncDataType.Notes => _noteRepository.GetLatestTimestampAsync(source, notAfter, cancellationToken),
+            SyncDataType.DeviceEvents => _deviceEventRepository.GetLatestTimestampAsync(source, notAfter, cancellationToken),
             _ => throw new ArgumentOutOfRangeException(nameof(type), type, "Not a treatment type."),
         };
 
@@ -396,7 +338,7 @@ internal sealed class TreatmentPublisher : ConnectorPublisherBase, ITreatmentPub
 
         if (needsResolution.Count == 0) return;
 
-        var cache = await BuildPatientInsulinCacheAsync(ct);
+        var cache = (await _patientInsulinRepository.GetAllAsync(ct)).ToList();
 
         foreach (var bolus in needsResolution)
         {
@@ -422,7 +364,7 @@ internal sealed class TreatmentPublisher : ConnectorPublisherBase, ITreatmentPub
 
         if (needsResolution.Count == 0) return;
 
-        var cache = await BuildPatientInsulinCacheAsync(ct);
+        var cache = (await _patientInsulinRepository.GetAllAsync(ct)).ToList();
 
         foreach (var injection in needsResolution)
         {
@@ -433,19 +375,13 @@ internal sealed class TreatmentPublisher : ConnectorPublisherBase, ITreatmentPub
     }
 
     /// <summary>
-    /// Builds a lookup of existing patient insulins keyed by (name, role).
-    /// A <see cref="InsulinRole.Both"/> entry satisfies either Basal or Bolus lookups.
-    /// </summary>
-    private async Task<List<PatientInsulin>> BuildPatientInsulinCacheAsync(CancellationToken ct)
-    {
-        var existing = await _patientInsulinRepository.GetAllAsync(ct);
-        return existing.ToList();
-    }
-
-    /// <summary>
-    /// Finds an existing <see cref="PatientInsulin"/> by name and compatible role, or creates one
-    /// from the <see cref="TreatmentInsulinContext"/> catalog data. Returns a new context with the
-    /// real <c>PatientInsulinId</c> populated.
+    /// Finds an existing <see cref="PatientInsulin"/> by name or formulation and compatible role
+    /// (<see cref="FindExistingPatientInsulin"/>), or creates one from the
+    /// <see cref="TreatmentInsulinContext"/> catalog data. Returns a new context with the
+    /// real <c>PatientInsulinId</c> populated. A context with no curve of its own
+    /// (<see cref="TreatmentInsulinContext.HoldsNoCurveOfItsOwn"/>) takes the found insulin's, so a
+    /// record reads the action time the person set for that insulin
+    /// (<see cref="PatientInsulin.HoldsACurveThePersonSet"/>); an insulin without one is linked and the record keeps its own.
     /// </summary>
     private async Task<TreatmentInsulinContext> ResolveOrCreatePatientInsulinAsync(
         TreatmentInsulinContext context,
@@ -458,21 +394,20 @@ internal sealed class TreatmentPublisher : ConnectorPublisherBase, ITreatmentPub
         if (string.IsNullOrWhiteSpace(name) || name == "Unknown")
             return context;
 
-        // Match by name AND compatible role (exact match or Role.Both)
-        var existing = cache.FirstOrDefault(i =>
-            i.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
-            (i.Role == role || i.Role == InsulinRole.Both));
+        var formulation = InsulinCatalog.MatchName(name);
+        var existing = FindExistingPatientInsulin(cache, name, formulation, role);
 
         if (existing != null)
-            return context with { PatientInsulinId = existing.Id };
-
-        // Auto-create a PatientInsulin from the catalog data in the context
-        var formulation = InsulinCatalog.GetAll()
-            .FirstOrDefault(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-
-        // Check if a primary already exists for this role (including Role.Both entries)
-        var hasPrimary = cache.Any(i =>
-            i.IsPrimary && (i.Role == role || i.Role == InsulinRole.Both));
+            return context.HoldsNoCurveOfItsOwn() && existing.HoldsACurveThePersonSet()
+                ? context with
+                {
+                    PatientInsulinId = existing.Id,
+                    Dia = existing.Dia,
+                    Peak = existing.Peak,
+                    Curve = existing.Curve,
+                    Concentration = existing.Concentration,
+                }
+                : context with { PatientInsulinId = existing.Id };
 
         var newInsulin = new PatientInsulin
         {
@@ -488,10 +423,12 @@ internal sealed class TreatmentPublisher : ConnectorPublisherBase, ITreatmentPub
             Concentration = context.Concentration,
             Role = role == InsulinRole.Basal ? InsulinRole.Basal : InsulinRole.Bolus,
             IsCurrent = true,
-            IsPrimary = !hasPrimary,
         };
+        newInsulin.IsPrimary = newInsulin.TakesPrimaryAmong(cache);
 
         var created = await _patientInsulinRepository.CreateAsync(newInsulin, origin, ct);
+        if (created.IsPrimary)
+            await _patientInsulinRepository.SetPrimaryAsync(created.Id, ct);
         cache.Add(created);
 
         Logger.LogInformation(
@@ -499,5 +436,30 @@ internal sealed class TreatmentPublisher : ConnectorPublisherBase, ITreatmentPub
             created.Name, role, created.Id);
 
         return context with { PatientInsulinId = created.Id };
+    }
+
+    /// <summary>
+    /// The insulin whose name is <paramref name="name"/>, else one of the same
+    /// <paramref name="formulation"/> (its <see cref="PatientInsulin.FormulationId"/> alone when set, else the
+    /// formulation its name holds), among those whose role is <paramref name="role"/> or <see cref="InsulinRole.Both"/>.
+    /// Of several of one formulation the current one wins, then the primary, then the oldest, so a
+    /// repeated sync always links the same insulin and the one the person has used longest.
+    /// </summary>
+    private static PatientInsulin? FindExistingPatientInsulin(
+        List<PatientInsulin> cache, string name, InsulinFormulation? formulation, InsulinRole role)
+    {
+        var compatible = cache.Where(i => i.Role == role || i.Role == InsulinRole.Both).ToList();
+
+        var byName = compatible.FirstOrDefault(i => i.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (byName != null || formulation is null)
+            return byName;
+
+        return compatible
+            .Where(i => (i.FormulationId ?? InsulinCatalog.MatchName(i.Name)?.Id) == formulation.Id)
+            .OrderByDescending(i => i.IsCurrent)
+            .ThenByDescending(i => i.IsPrimary)
+            .ThenBy(i => i.CreatedAt)
+            .ThenBy(i => i.Id)
+            .FirstOrDefault();
     }
 }

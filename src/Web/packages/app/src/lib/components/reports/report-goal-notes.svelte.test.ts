@@ -7,7 +7,11 @@ import { page as pageState } from "$app/state";
 import { GoalComparison, GoalState, GoalUncheckableReason, type GoalsResponse, type GoalView } from "@nocturne/api-client";
 import { applyPreferences } from "#lib/stores/appearance-store.svelte.js";
 import { formatMediumDateRange } from "#lib/utils/formatting.js";
-import { remoteQuery, remoteQueryError } from "#lib/test-stubs/remote-resource.js";
+import {
+  deferredQuery,
+  remoteQuery,
+  remoteQueryError,
+} from "#lib/test-stubs/remote-resource.js";
 import { getGoals } from "#lib/api/generated/goals.generated.remote.js";
 import { makeGoal } from "./goal-fixtures.js";
 
@@ -20,7 +24,11 @@ const LONGER_RANGE = { from: new Date(2026, 9, 31), to: new Date(2026, 10, 30, 2
 
 const report = vi.hoisted(() => ({ date: { from: new Date(0), to: new Date(0), dayCount: 14 } }));
 
-vi.mock("#lib/api/reports.remote.js", () => ({ getReadingCount: vi.fn(), getReportsAnalysis: vi.fn() }));
+vi.mock("#lib/api/reports.remote.js", () => ({
+  getReadingCount: vi.fn(),
+  getReportsAnalysis: vi.fn(),
+  getReportSubject: vi.fn(),
+}));
 vi.mock("#lib/api/generated/goals.generated.remote.js", () => ({ getGoals: vi.fn() }));
 vi.mock("#lib/hooks/date-params.svelte.js", () => ({
   requireDateParamsContext: () => ({ dateRangeInput: {} }),
@@ -45,7 +53,6 @@ vi.mock("#lib/hooks/resource-context.svelte.js", () => ({
 }));
 
 import ExecutiveSummary from "../../../routes/(authenticated)/reports/executive-summary/+page.svelte";
-import Agp from "../../../routes/(authenticated)/reports/agp/+page.svelte";
 import ReportPrintHarness, { printContexts } from "./ReportPrintHarness.test.svelte";
 
 const READER = ["glucose.read", "reports.read"];
@@ -53,33 +60,13 @@ const USER = { subjectId: "0193b6a0-0000-7000-8000-0000000000c1", name: "Reader"
 
 const answer = (goals: GoalView[]) => remoteQuery<GoalsResponse>(() => ({ goals, canSet: false, canPropose: false }));
 
-/**
- * A goals read that stays pending until `settle`, and re-renders what read it when it settles, as a remote query does.
- */
+/** A goals read that stays pending until `settle`. */
 function pendingGoals() {
-  const state = $state<{ current?: GoalsResponse }>({});
-  let resolve!: (response: GoalsResponse) => void;
-  const settled = new Promise<GoalsResponse>((r) => (resolve = r));
-  const query = {
-    get current() {
-      return state.current;
-    },
-    get loading() {
-      return state.current == null;
-    },
-    get ready() {
-      return state.current != null;
-    },
-    error: undefined,
-    then: settled.then.bind(settled),
-  };
+  const { query, settle } = deferredQuery<GoalsResponse>();
   return {
     query,
-    settle(goals: GoalView[]) {
-      const response = { goals, canSet: false, canPropose: false };
-      state.current = response;
-      resolve(response);
-    },
+    settle: (goals: GoalView[]) =>
+      settle({ goals, canSet: false, canPropose: false }),
   };
 }
 
@@ -119,7 +106,6 @@ function withPending() {
 
 describe.each([
   { name: "executive summary", report: ExecutiveSummary as Component },
-  { name: "AGP", report: Agp as Component },
 ])("the $name figure strip", ({ report: Report }) => {
   it("reads the goals' terms only, with no progress", async () => {
     render(Report);

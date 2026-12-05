@@ -38,12 +38,14 @@ internal sealed class GlucoseDistributionByHourDataset : ReportDataset<GlucoseDi
     public override IReadOnlyList<ReportField> Fields { get; } =
     [
         new("hour", "Hour", ReportFieldKind.TimeOfDay, "min", "Start of the local hour, minutes after midnight."),
+        new("glucoseP5", "Glucose P5", ReportFieldKind.Number, ReportField.GlucoseUnit, "5th percentile of the hour's readings.", Aggregate: ReportAggregate.Mean),
         new("glucoseP10", "Glucose P10", ReportFieldKind.Number, ReportField.GlucoseUnit, "10th percentile of the hour's readings.", Aggregate: ReportAggregate.Mean),
         new("glucoseP25", "Glucose P25", ReportFieldKind.Number, ReportField.GlucoseUnit, "25th percentile of the hour's readings.", Aggregate: ReportAggregate.Mean),
         new("glucoseP50", "Glucose median", ReportFieldKind.Number, ReportField.GlucoseUnit, "Median of the hour's readings.",
             Color: ChartColor.GlucoseInRange, GlucoseScale: true, Aggregate: ReportAggregate.Mean),
         new("glucoseP75", "Glucose P75", ReportFieldKind.Number, ReportField.GlucoseUnit, "75th percentile of the hour's readings.", Aggregate: ReportAggregate.Mean),
         new("glucoseP90", "Glucose P90", ReportFieldKind.Number, ReportField.GlucoseUnit, "90th percentile of the hour's readings.", Aggregate: ReportAggregate.Mean),
+        new("glucoseP95", "Glucose P95", ReportFieldKind.Number, ReportField.GlucoseUnit, "95th percentile of the hour's readings.", Aggregate: ReportAggregate.Mean),
         new("mean", "Mean", ReportFieldKind.Number, ReportField.GlucoseUnit, "Mean of the hour's readings.", Aggregate: ReportAggregate.Mean),
         new("readings", "Readings", ReportFieldKind.Number, null, "Readings in the hour across the range.", Aggregate: ReportAggregate.Sum),
         new("days", "Days", ReportFieldKind.Number, null, "Local days with a reading in the hour.", Aggregate: ReportAggregate.Max),
@@ -53,6 +55,12 @@ internal sealed class GlucoseDistributionByHourDataset : ReportDataset<GlucoseDi
         new("aboveTightRange", "Above tight range", ReportFieldKind.Percent, "%", "Percent of the hour's covered time above the tight range but in range.", Aggregate: ReportAggregate.Mean),
         new("high", "High", ReportFieldKind.Percent, "%", "Percent of the hour's covered time high.", Color: ChartColor.GlucoseHigh, Aggregate: ReportAggregate.Mean),
         new("veryHigh", "Very high", ReportFieldKind.Percent, "%", "Percent of the hour's covered time very high.", Color: ChartColor.GlucoseVeryHigh, Aggregate: ReportAggregate.Mean),
+        new("targetLow", "Consensus target range low", ReportFieldKind.Number, ReportField.GlucoseUnit,
+            "The lower limit of the in-range band, 70 mg/dL (3.9 mmol/L), the clinical consensus limit the reports use, the same every hour: an AGP shades the range behind its bands. Not the user's profile target.",
+            Color: ChartColor.MutedForeground, Aggregate: ReportAggregate.Mean, Setting: ReportSetting.FixedLimit) { OnRequest = true },
+        new("targetHigh", "Consensus target range high", ReportFieldKind.Number, ReportField.GlucoseUnit,
+            "The upper limit of the in-range band, 180 mg/dL (10.0 mmol/L), the clinical consensus limit the reports use, the same every hour. Not the user's profile target.",
+            Color: ChartColor.MutedForeground, Aggregate: ReportAggregate.Mean, Setting: ReportSetting.FixedLimit) { OnRequest = true },
         new(ReportField.SentenceField, "Sentence", ReportFieldKind.Category, null,
             "One sentence that states the hour's glucose figures; the chart shows it for the hour under the pointer.", Companion: true),
     ];
@@ -98,6 +106,7 @@ internal sealed class GlucoseDistributionByHourDataset : ReportDataset<GlucoseDi
         var hours = services.GetRequiredService<IStatisticsService>().CalculateAveragedStats(entries, clock.Zone).ToList();
 
         var useMmol = request.UseMmol;
+        var consensus = ReportThresholds.Of(null, useMmol);
         var rows = hours.Select(h =>
         {
             var any = h.Count > 0;
@@ -106,11 +115,13 @@ internal sealed class GlucoseDistributionByHourDataset : ReportDataset<GlucoseDi
             return (IReadOnlyDictionary<string, object?>)new Dictionary<string, object?>
             {
                 ["hour"] = h.Hour * 60,
+                ["glucoseP5"] = G(h.Percentiles.P5),
                 ["glucoseP10"] = G(h.Percentiles.P10),
                 ["glucoseP25"] = G(h.Percentiles.P25),
                 ["glucoseP50"] = G(h.Percentiles.P50),
                 ["glucoseP75"] = G(h.Percentiles.P75),
                 ["glucoseP90"] = G(h.Percentiles.P90),
+                ["glucoseP95"] = G(h.Percentiles.P95),
                 ["mean"] = G(h.Mean),
                 ["readings"] = h.Count,
                 ["days"] = h.DayCount,
@@ -120,6 +131,8 @@ internal sealed class GlucoseDistributionByHourDataset : ReportDataset<GlucoseDi
                 ["aboveTightRange"] = P(h.TimeInRange.AboveTightTarget),
                 ["high"] = P(h.TimeInRange.High),
                 ["veryHigh"] = P(h.TimeInRange.VeryHigh),
+                ["targetLow"] = consensus.Low,
+                ["targetHigh"] = consensus.High,
                 [ReportField.SentenceField] = HourSentence(h, useMmol),
             };
         }).ToList();
@@ -156,7 +169,7 @@ internal sealed class GlucoseDistributionByHourDataset : ReportDataset<GlucoseDi
     }
 
     /// <summary>The fields of the hour's glucose: a median, a percentile or the mean.</summary>
-    private const string GlucoseFields = "glucoseP10|glucoseP25|glucoseP50|glucoseP75|glucoseP90|mean";
+    private const string GlucoseFields = "glucoseP5|glucoseP10|glucoseP25|glucoseP50|glucoseP75|glucoseP90|glucoseP95|mean";
 
     public override IReadOnlyList<string>? RowSentenceAbout => [GlucoseFields];
 

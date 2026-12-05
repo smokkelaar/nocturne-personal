@@ -1231,6 +1231,17 @@ public class ChartDataServiceTests
             ChartColorMapper.FromPumpMode(state).Should().Be(expected);
         }
 
+        [Theory]
+        [InlineData("suspended", ChartColor.PumpModeSuspended)]
+        [InlineData("SUSPENDED", ChartColor.PumpModeSuspended)]
+        [InlineData("automatic", ChartColor.PumpModeAutomatic)]
+        [InlineData("8", ChartColor.PumpModeManual)]
+        [InlineData(" Suspended", ChartColor.PumpModeManual)]
+        public void FromPumpMode_ReadsTheStateAsThePumpModeLinesDo(string state, ChartColor expected)
+        {
+            ChartColorMapper.FromPumpMode(state).Should().Be(expected);
+        }
+
         [Fact]
         public void FromPumpMode_UnknownState_DefaultsToManual()
         {
@@ -1698,20 +1709,15 @@ public class ChartDataServiceTests
                     It.IsAny<int>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync([running]);
 
-            var basalRate = new Mock<IBasalRateResolver>();
-            basalRate
-                .Setup(r => r.GetBasalRateAsync(It.IsAny<long>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync(0.8);
             var segments = new Mock<IBasalSegmentService>();
             segments
                 .Setup(s => s.GetSegmentsAsync(It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
-                .Returns(AsyncEnumerable.Empty<BasalSegment>());
+                .Returns((long from, long to, CancellationToken _) =>
+                    new[] { new BasalSegment(from, to, 0.8, 0.8, "Default") }.ToAsyncEnumerable());
 
             var series = await Service(
                     repository.Object,
                     new FakeTimeProvider(DateTimeOffset.FromUnixTimeMilliseconds(now)),
-                    hasTherapySettings: true,
-                    basalRate.Object,
                     segments.Object)
                 .GetBasalSeriesAsync(Start, End);
 
@@ -1754,7 +1760,7 @@ public class ChartDataServiceTests
             using var cts = new CancellationTokenSource();
 
             var series = await Service(
-                    repository.Object, TimeProvider.System, hasTherapySettings: true,
+                    repository.Object, TimeProvider.System,
                     segments: segments.Object, stateSpans: stateSpans.Object)
                 .GetBasalSeriesAsync(Start, End, cts.Token);
 
@@ -1786,7 +1792,7 @@ public class ChartDataServiceTests
                 MockStateSpans.Suspension(Start + 10 * Minute, Start + 40 * Minute));
 
             var series = await Service(
-                    repository.Object, TimeProvider.System, hasTherapySettings: true,
+                    repository.Object, TimeProvider.System,
                     segments: segments.Object, stateSpans: stateSpans.Object)
                 .GetBasalSeriesAsync(Start, End);
 
@@ -1796,27 +1802,69 @@ public class ChartDataServiceTests
                 (Start + 40 * Minute, 1.0, BasalDeliveryOrigin.Inferred));
         }
 
+        [Theory]
+        [InlineData(0.8, 2.0)]
+        [InlineData(null, 2.5)]
+        public async Task WithAxis_SizesTheAxisFromTheScheduledRateAtTheWindowEnd(double? scheduled, double expected)
+        {
+            var repository = new Mock<ITempBasalRepository>();
+            repository
+                .Setup(r => r.GetAsync(
+                    It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<string?>(), It.IsAny<string?>(),
+                    It.IsAny<int>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync([]);
+            var rates = new Mock<IBasalRateResolver>();
+            rates.Setup(r => r.GetBasalRateAsync(End, null, It.IsAny<CancellationToken>())).ReturnsAsync(scheduled);
+
+            var response = await Service(repository.Object, TimeProvider.System, rates: rates.Object)
+                .GetBasalSeriesWithAxisAsync(Start, End);
+
+            response.MaxBasalRate.Should().Be(expected);
+            response.Points.Should().BeEmpty();
+        }
+
+        [Fact]
+        public async Task WithAxis_ReachesTheHighestRateDrawn()
+        {
+            var high = new TempBasal
+            {
+                StartTimestamp = DateTimeOffset.FromUnixTimeMilliseconds(Start + 10 * Minute).UtcDateTime,
+                EndTimestamp = DateTimeOffset.FromUnixTimeMilliseconds(Start + 20 * Minute).UtcDateTime,
+                Rate = 4.5,
+                Origin = TempBasalOrigin.Algorithm,
+            };
+            var repository = new Mock<ITempBasalRepository>();
+            repository
+                .Setup(r => r.GetAsync(
+                    It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<string?>(), It.IsAny<string?>(),
+                    It.IsAny<int>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync([high]);
+            var rates = new Mock<IBasalRateResolver>();
+            rates.Setup(r => r.GetBasalRateAsync(It.IsAny<long>(), null, It.IsAny<CancellationToken>())).ReturnsAsync(0.8);
+
+            var response = await Service(repository.Object, TimeProvider.System, rates: rates.Object)
+                .GetBasalSeriesWithAxisAsync(Start, End);
+
+            response.MaxBasalRate.Should().Be(4.5);
+            response.Points.Should().Contain(p => p.Rate == 4.5);
+        }
+
         private static ChartDataService Service(
             ITempBasalRepository repository,
             TimeProvider timeProvider,
-            bool hasTherapySettings = false,
-            IBasalRateResolver? basalRate = null,
             IBasalSegmentService? segments = null,
             IStateSpanRepository? stateSpans = null,
-            IBolusRepository? boluses = null)
+            IBolusRepository? boluses = null,
+            IBasalRateResolver? rates = null)
         {
-            var settings = new Mock<ITherapySettingsResolver>();
-            settings.Setup(s => s.HasDataAsync(It.IsAny<CancellationToken>())).ReturnsAsync(hasTherapySettings);
             return new ChartDataService(
                 [],
                 Mock.Of<IChartDataAssembler>(),
-                new BasalSeriesBuilder(
-                    settings.Object, segments ?? Mock.Of<IBasalSegmentService>(), NullLogger<BasalSeriesBuilder>.Instance),
+                new BasalSeriesBuilder(segments ?? MockBasalSegments.None().Object, NullLogger<BasalSeriesBuilder>.Instance),
+                rates ?? Mock.Of<IBasalRateResolver>(),
                 repository,
                 boluses ?? Mock.Of<IBolusRepository>(),
                 stateSpans ?? NoOverrides(),
-                settings.Object,
-                basalRate ?? Mock.Of<IBasalRateResolver>(),
                 timeProvider,
                 NullLogger<ChartDataService>.Instance);
         }
@@ -1863,12 +1911,11 @@ public class ChartDataServiceTests
             var service = new ChartDataService(
                 [],
                 Mock.Of<IChartDataAssembler>(),
-                new BasalSeriesBuilder(Mock.Of<ITherapySettingsResolver>(), Mock.Of<IBasalSegmentService>(), NullLogger<BasalSeriesBuilder>.Instance),
+                new BasalSeriesBuilder(MockBasalSegments.None().Object, NullLogger<BasalSeriesBuilder>.Instance),
+                Mock.Of<IBasalRateResolver>(),
                 repository.Object,
                 Mock.Of<IBolusRepository>(),
                 NoOverrides(),
-                Mock.Of<ITherapySettingsResolver>(),
-                Mock.Of<IBasalRateResolver>(),
                 new FakeTimeProvider(DateTimeOffset.FromUnixTimeMilliseconds(End)),
                 NullLogger<ChartDataService>.Instance);
 

@@ -8,9 +8,10 @@ namespace Nocturne.API.Services.BackgroundServices;
 /// <summary>
 /// The handler of a named <see cref="IHttpClientFactory"/> connector client, for a client library that
 /// sends without an <see cref="HttpClient"/> the factory built: a WebSocket's handshake, or a
-/// connection that builds an <see cref="HttpClient"/> of its own. What is sent through it passes the
-/// same <see cref="LinkLocalGuardHandler"/>, <see cref="PinnedConnector"/> and telemetry mark as the
-/// client's own requests.
+/// connection that builds an <see cref="HttpClient"/> of its own, and the client itself for a library
+/// that sends with one it is given (<see cref="GuardedClient"/>). What is sent through either passes
+/// the same <see cref="LinkLocalGuardHandler"/>, <see cref="HeaderValueGuardHandler"/>,
+/// <see cref="PinnedConnector"/> and telemetry mark as the client's own requests.
 /// </summary>
 /// <remarks>
 /// The factory owns the handler. An invoker over it is told not to dispose it, and a dispose that
@@ -21,8 +22,9 @@ internal static class ConnectorClientHandler
 {
     /// <summary>
     /// The handler of <paramref name="clientName"/>, required to be a connector client's: a
-    /// <see cref="LinkLocalGuardHandler"/> in its chain, over a transport that follows no redirects
-    /// and connects through a <see cref="PinnedConnector"/>. The factory answers every name with a
+    /// <see cref="LinkLocalGuardHandler"/> in its chain with a <see cref="HeaderValueGuardHandler"/>
+    /// beneath it, over a transport that follows no redirects and connects through a
+    /// <see cref="PinnedConnector"/>. The factory answers every name with a
     /// handler, and a name's options do not tell a registered client from another once client
     /// defaults configure every name, so the handler itself is read.
     /// </summary>
@@ -40,7 +42,26 @@ internal static class ConnectorClientHandler
         return handler;
     }
 
-    /// <summary>Connects <paramref name="socket"/> with its handshake sent through <paramref name="handler"/>.</summary>
+    /// <summary>
+    /// The <see cref="HttpClient"/> of <paramref name="clientName"/>, required to be a connector
+    /// client's (<see cref="Guarded"/>), for a client library that sends with a client it is given.
+    /// The factory builds every handler of a name from the one registration, so the handler read
+    /// here answers for the one the client holds.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The client is not a connector client.</exception>
+    public static HttpClient GuardedClient(
+        IHttpClientFactory clients,
+        IHttpMessageHandlerFactory handlers,
+        string clientName)
+    {
+        Guarded(handlers, clientName);
+        return clients.CreateClient(clientName);
+    }
+
+    /// <summary>
+    /// Connects <paramref name="socket"/> with its handshake sent through <paramref name="handler"/>,
+    /// which the caller has from <see cref="Guarded"/>.
+    /// </summary>
     public static async Task ConnectAsync(
         ClientWebSocket socket,
         Uri uri,
@@ -63,11 +84,15 @@ internal static class ConnectorClientHandler
 
     private static bool IsGuarded(HttpMessageHandler? handler)
     {
-        var guarded = false;
+        var linkLocal = false;
+        var headerValues = false;
         for (; handler is DelegatingHandler outer; handler = outer.InnerHandler)
-            guarded |= outer is LinkLocalGuardHandler;
+        {
+            linkLocal |= outer is LinkLocalGuardHandler;
+            headerValues |= linkLocal && outer is HeaderValueGuardHandler;
+        }
 
-        return guarded
+        return headerValues
             && handler is SocketsHttpHandler { AllowAutoRedirect: false, ConnectCallback.Target: PinnedConnector };
     }
 }

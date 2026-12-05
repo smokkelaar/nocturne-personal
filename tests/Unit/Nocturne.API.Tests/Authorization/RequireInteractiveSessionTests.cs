@@ -12,6 +12,7 @@ using Nocturne.API.Controllers.Authentication;
 using Nocturne.API.Controllers.V4.Analytics;
 using Nocturne.API.Controllers.V4.Identity;
 using Nocturne.API.Controllers.V4.Platform;
+using Nocturne.API.Controllers.V4.Wrapped;
 using Nocturne.Core.Models.Authorization;
 using Xunit;
 
@@ -31,6 +32,7 @@ public class RequireInteractiveSessionTests
     {
         { typeof(DirectGrantController), nameof(DirectGrantController.Create) },
         { typeof(DirectGrantController), nameof(DirectGrantController.List) },
+        { typeof(DirectGrantController), nameof(DirectGrantController.GetScopeOptions) },
         { typeof(DirectGrantController), nameof(DirectGrantController.Revoke) },
         { typeof(DirectGrantController), nameof(DirectGrantController.Keep) },
 
@@ -63,6 +65,7 @@ public class RequireInteractiveSessionTests
         { typeof(CustomReportsController), nameof(CustomReportsController.CreateCustomReport) },
         { typeof(CustomReportsController), nameof(CustomReportsController.UpdateCustomReport) },
         { typeof(CustomReportsController), nameof(CustomReportsController.DeleteCustomReport) },
+        { typeof(ExerciseAdjustmentsController), nameof(ExerciseAdjustmentsController.SaveExerciseAdjustments) },
         { typeof(ServicesController), nameof(ServicesController.GetConnections) },
         { typeof(GuestLinkController), nameof(GuestLinkController.CreateGuestLink) },
         { typeof(ShareLinkController), nameof(ShareLinkController.RevealShareLink) },
@@ -75,6 +78,14 @@ public class RequireInteractiveSessionTests
         { typeof(RecoveryEmailController), nameof(RecoveryEmailController.GetRecoveryEmail) },
         { typeof(RecoveryEmailController), nameof(RecoveryEmailController.SetRecoveryEmail) },
         { typeof(RecoveryEmailController), nameof(RecoveryEmailController.DeleteRecoveryEmail) },
+
+        // A public year-in-review link publishes health data to anyone who holds it, like the share link.
+        { typeof(WrappedLinksController), nameof(WrappedLinksController.GetLinks) },
+        { typeof(WrappedLinksController), nameof(WrappedLinksController.CreateStoryLink) },
+        { typeof(WrappedLinksController), nameof(WrappedLinksController.CreateCardLink) },
+        { typeof(WrappedLinksController), nameof(WrappedLinksController.DeleteLink) },
+        // The snapshot a create would publish, read only to draw that create's uploads.
+        { typeof(WrappedLinksController), nameof(WrappedLinksController.GetSnapshot) },
 
         // A person's own flag rules, set from their own sign-in.
         { typeof(FlagRulesController), nameof(FlagRulesController.GetFlagRules) },
@@ -97,6 +108,7 @@ public class RequireInteractiveSessionTests
         { typeof(TeamsController), nameof(TeamsController.GetMyTeams) },
         { typeof(TeamsController), nameof(TeamsController.CreateTeam) },
         { typeof(TeamsController), nameof(TeamsController.GetTeam) },
+        { typeof(TeamsController), nameof(TeamsController.GetTeamPersonStaff) },
         { typeof(TeamsController), nameof(TeamsController.RenameTeam) },
         { typeof(TeamsController), nameof(TeamsController.RemoveManager) },
         { typeof(TeamsController), nameof(TeamsController.CreateManagerInvite) },
@@ -115,9 +127,8 @@ public class RequireInteractiveSessionTests
         { typeof(TeamsController), nameof(TeamsController.CreateGroup) },
         { typeof(TeamsController), nameof(TeamsController.RenameGroup) },
         { typeof(TeamsController), nameof(TeamsController.DeleteGroup) },
-        { typeof(TeamsController), nameof(TeamsController.AddGroupPerson) },
         { typeof(TeamsController), nameof(TeamsController.RemoveGroupPerson) },
-        { typeof(TeamsController), nameof(TeamsController.AddGroupStaff) },
+        { typeof(TeamsController), nameof(TeamsController.AddGroupMembers) },
         { typeof(TeamsController), nameof(TeamsController.RemoveGroupStaff) },
         { typeof(TeamsController), nameof(TeamsController.SetStaffReach) },
 
@@ -173,6 +184,7 @@ public class RequireInteractiveSessionTests
             [AuthType.Guest] = false,
             [AuthType.InstanceKey] = false,
             [AuthType.PlatformAccess] = false,
+            [AuthType.RemoteSession] = false,
         };
 
     public static TheoryData<AuthType> CredentialTypes => new(Enum.GetValues<AuthType>());

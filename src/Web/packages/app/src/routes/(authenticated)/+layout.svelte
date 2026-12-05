@@ -6,6 +6,7 @@
     calculatedBasalInjection,
     calculatedCob,
     calculatedIob,
+    noInsulinActionTime,
     displayedGlucose,
     refreshSummaryOnNewReading,
   } from "#lib/stores/current-glucose-status.svelte.js";
@@ -39,6 +40,7 @@
   import InitialReadsPrefetch from "#lib/components/layout/InitialReadsPrefetch.svelte";
   import GuestBanner from "#lib/components/layout/GuestBanner.svelte";
   import BackupSignInPrompt from "#lib/components/layout/BackupSignInPrompt.svelte";
+  import WrappedAnnouncement from "#lib/components/wrapped/entry/WrappedAnnouncement.svelte";
   import RecoveryEmailPrompt from "#lib/components/layout/RecoveryEmailPrompt.svelte";
   import ImportInBackgroundBanner from "#lib/components/migration/ImportInBackgroundBanner.svelte";
   import ImportInBackgroundNotice from "#lib/components/migration/ImportInBackgroundNotice.svelte";
@@ -103,6 +105,8 @@
       data.canViewRealtimeData &&
       satisfiesScope(data.effectivePermissions ?? [], "treatments.read");
     realtimeStore.calculatedIob = canViewTreatments ? calculatedIob() : undefined;
+    realtimeStore.noInsulinActionTime =
+      canViewTreatments && noInsulinActionTime();
     realtimeStore.calculatedCob = canViewTreatments ? calculatedCob() : undefined;
     realtimeStore.calculatedBasalInjection = canViewTreatments
       ? calculatedBasalInjection()
@@ -385,6 +389,9 @@
         {#if satisfiesScope(data.effectivePermissions ?? [], "alerts.read")}
           <AlertSurfaces />
         {/if}
+      {/if}
+      {#if !tenantless && data.user && !data.isGuestSession && !data.isDemo}
+        <WrappedAnnouncement allowed={satisfiesScope(data.effectivePermissions ?? [], "reports.read")} />
       {/if}
       <main id="main-content" tabindex="-1" class="@container/main flex-1 overflow-x-clip focus:outline-none">
         {#if joinWelcome.component}

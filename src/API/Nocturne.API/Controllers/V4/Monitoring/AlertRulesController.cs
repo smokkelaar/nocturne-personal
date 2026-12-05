@@ -480,10 +480,10 @@ public class AlertRulesController : ControllerBase
         var states = await AlertChannelStates.LoadAsync(
             [channel], _tenantAccessor.TenantId, _time.GetUtcNow().UtcDateTime, _members, _contextFactory, ct);
         if (!states.Of(channel).TypedIn)
-            return Problem(detail: KeepMemberChannelDetail, statusCode: StatusCodes.Status400BadRequest);
+            return this.BadRequestProblem(KeepMemberChannelDetail);
 
         if (HttpContext?.GetSubjectId() is not { } subjectId)
-            return Problem(detail: KeepWithoutMemberDetail, statusCode: StatusCodes.Status400BadRequest);
+            return this.BadRequestProblem(KeepWithoutMemberDetail);
 
         if (!await _rules.RestampChannelAsync(ruleId, channelId, subjectId, HttpContext.CallerAccessEndsAt(), ct))
             return NotFound();
@@ -827,13 +827,8 @@ public class AlertRulesController : ControllerBase
             .ToDictionary(
                 g => g.Key,
                 g => g.Select(i => i.Field is null ? i.Reason : $"{i.Reason}:{i.Field}").ToArray());
-        var problem = new ValidationProblemDetails(errors)
-        {
-            Title = "The rule's conditions cannot be saved.",
-            Status = StatusCodes.Status400BadRequest,
-        };
-        problem.Extensions["issues"] = issues;
-        return ValidationProblem(problem);
+        return this.BadRequestValidationProblem(
+            errors, "The rule's conditions cannot be saved.", new Dictionary<string, object?> { ["issues"] = issues });
     }
 
     /// <summary>

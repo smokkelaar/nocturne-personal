@@ -40,8 +40,9 @@ namespace Nocturne.API.Tests.Services.Platform;
 /// </summary>
 [Parity("api.status.test.js")]
 [Collection(ProcessEnvironmentCollection.Name)]
-public class StatusServiceTests
+public class StatusServiceTests : IDisposable
 {
+    private readonly string? _previousPostgresVersion = PostgresVersionCache.Swap("16.4");
     private readonly Mock<ICacheService> _mockCacheService;
     private readonly Mock<ITenantService> _tenants = new();
     private readonly Mock<IDemoModeService> _mockDemoModeService;
@@ -51,6 +52,8 @@ public class StatusServiceTests
     private readonly NocturneDbContext _dbContext;
     private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly StatusService _statusService;
+
+    public void Dispose() => PostgresVersionCache.Swap(_previousPostgresVersion);
 
     public StatusServiceTests()
     {
@@ -555,6 +558,19 @@ public class StatusServiceTests
     }
 
     [Fact]
+    public async Task GetV3SystemStatusAsync_WhenTheStorageVersionCannotBeRead_ThrowsAndCachesNothing()
+    {
+        PostgresVersionCache.Swap(null);
+        var failure = new InvalidOperationException("storage unreachable");
+        var service = CreateStatusService(_configuration, _dbContext, platformFailure: failure);
+
+        var act = () => service.GetV3SystemStatusAsync();
+
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
+        PostgresVersionCache.Current.Should().BeNull();
+    }
+
+    [Fact]
     public async Task GetV3SystemStatusAsync_ReportsTheV3ApiLevelNotTheGitHead()
     {
         _mockCacheService
@@ -637,6 +653,30 @@ public class StatusServiceTests
         var result = await service.GetLastModifiedAsync();
 
         result.ServerTime.Should().Be(instant.UtcDateTime);
+    }
+
+    [Fact]
+    public async Task GetLastModifiedAsync_SettingsStampIsTheNewestRow_ADeletedOneIncluded()
+    {
+        var older = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+        var newest = new DateTime(2026, 11, 2, 0, 0, 0, DateTimeKind.Utc);
+        var dbName = $"nocturne_lastmod_{Guid.NewGuid()}";
+        await using var context = TestDbContextFactory.CreateInMemoryContext(dbName);
+        context.TenantId = SettableTenantAccessor.DefaultTenantId;
+        var live = new SettingsEntity { Id = Guid.CreateVersion7(), Key = "live" };
+        var deleted = new SettingsEntity { Id = Guid.CreateVersion7(), Key = "deleted" };
+        context.Settings.AddRange(live, deleted);
+        await context.SaveChangesAsync();
+        deleted.DeletedAt = newest;
+        await context.SaveChangesAsync();
+        live.SysUpdatedAt = older;
+        deleted.SysUpdatedAt = newest;
+        await context.SaveChangesAsync();
+        var service = CreateStatusService(_configuration, context, dbName);
+
+        var result = await service.GetLastModifiedAsync();
+
+        result.Settings.Should().Be(newest, "a delete moves the collection's stamp, as upstream's isValid: false does");
     }
 
     [Fact]
@@ -989,7 +1029,7 @@ public class StatusServiceTests
     public async Task GetSystemStatusAsync_IgnoresTheLegacyFeaturesUnitsUntilTheOwnerChooses()
     {
         _dbContext.TenantId = SettableTenantAccessor.DefaultTenantId;
-        await new UISettingsService(new TestNocturneDbContextFactory(_dbContext), TimeProvider.System, Mock.Of<ILogger<UISettingsService>>()).PatchSectionAsync<FeatureSettings>(
+        await new UISettingsService(new TestNocturneDbContextFactory(_dbContext), Mock.Of<ILogger<UISettingsService>>()).PatchSectionAsync<FeatureSettings>(
             "features", JsonDocument.Parse("""{"display":{"units":"mmol"}}""").RootElement);
         var configuration = new ConfigurationBuilder().Build();
 
@@ -1621,7 +1661,6 @@ public class StatusServiceTests
                 Key = "test-setting",
                 Value = "{}",
                 SysUpdatedAt = now.AddHours(-6),
-                SrvModified = now.AddHours(-6),
             }
         );
 
@@ -1670,7 +1709,8 @@ public class StatusServiceTests
         IAlertRepository? alertRepository = null,
         CacheFlights? flights = null,
         ITenantAppearanceReader? appearanceReader = null,
-        TimeProvider? time = null
+        TimeProvider? time = null,
+        Exception? platformFailure = null
     )
     {
         var dbName = databaseName ?? $"nocturne_status_tests_{Guid.NewGuid()}";
@@ -1685,9 +1725,11 @@ public class StatusServiceTests
         mockTenantDbContextFactory
             .Setup(f => f.CreateAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(FactoryContext);
-        mockTenantDbContextFactory
-            .Setup(f => f.CreatePlatformAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(FactoryContext);
+        var platform = mockTenantDbContextFactory.Setup(f => f.CreatePlatformAsync(It.IsAny<CancellationToken>()));
+        if (platformFailure is null)
+            platform.ReturnsAsync(FactoryContext);
+        else
+            platform.ThrowsAsync(platformFailure);
         appearanceReader ??= Mock.Of<ITenantAppearanceReader>(r =>
             r.GetTenantAppearanceAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>())
                 == Task.FromResult(appearance ?? new UserDisplayPreferences()));

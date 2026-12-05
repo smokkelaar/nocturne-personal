@@ -1,13 +1,11 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
-using Moq;
+using Nocturne.API.Controllers.V4.Base;
 using Nocturne.API.Controllers.V4.Connectors;
 using Nocturne.API.Extensions;
-using Nocturne.Core.Contracts.Auth;
 using Nocturne.Core.Contracts.Connectors;
 using Nocturne.Core.Models.Authorization;
-using Xunit;
 
 namespace Nocturne.API.Tests.Controllers.V4.Connectors;
 
@@ -116,19 +114,21 @@ public class ConfigurationControllerSaveSecretsTests
     }
 
     [Fact]
-    public async Task SecretEncryptionNotConfigured_IsA400ProblemThatCarriesNoExceptionText()
+    public async Task SecretEncryptionNotConfigured_IsTheCoded400ThatCarriesNoExceptionText()
     {
         _configService
             .Setup(s => s.SaveSecretsAsync(
                 It.IsAny<string>(), It.IsAny<Dictionary<string, string>>(), It.IsAny<string?>(),
                 It.IsAny<ConnectorSecretSaver?>(), It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new SecretEncryptionNotConfiguredException("api-secret internals"));
+            .ThrowsAsync(new SecretEncryptionNotConfiguredException());
 
         var result = await Controller(AuthType.SessionCookie).SaveSecrets(
             "dexcom", new Dictionary<string, string> { ["password"] = "s" }, CancellationToken.None);
 
-        var problem = result.ShouldBeProblem(StatusCodes.Status400BadRequest);
-        problem.Detail.Should().Be("Secrets cannot be saved until secret encryption is configured.");
+        result.ShouldBeProblem(
+            StatusCodes.Status400BadRequest,
+            V4Problems.SecretEncryptionNotConfiguredCode,
+            "Secrets cannot be saved until secret encryption is configured.");
     }
 
     [Fact]

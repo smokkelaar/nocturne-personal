@@ -170,6 +170,10 @@ export function exampleChart(store: RealtimeStore) {
   });
   const data: DashboardChartData = {
     thresholds: store.chartThresholds ?? undefined,
+    maxBasalRate: 1.2,
+    minIob: 0.4,
+    maxIob: 2.5,
+    maxCob: 30,
     glucoseData: store.entries.toReversed().map((e) => ({
       time: e.mills,
       sgv: e.sgv,

@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -71,6 +72,39 @@ public class TreatmentDecomposerPumpSuspensionStoreTests : IDisposable
             ("pump-suspended-tx:ahead", Ahead, (DateTime?)Ahead),
             ("pump-suspended-tx:suspend", Now, (DateTime?)Now.AddHours(1)),
         ]);
+    }
+
+    [Theory]
+    [InlineData("suspended")]
+    [InlineData("SUSPENDED")]
+    public async Task AResume_EndsASuspensionStoredInAnotherCase(string state)
+    {
+        await DecomposeAsync(PumpEvent("suspend", "Pump Suspend", Now));
+        await StoreStateAsync("pump-suspended-tx:suspend", state);
+        _clock.SetUtcNow(new DateTimeOffset(Now.AddHours(1)));
+        await DecomposeAsync(PumpEvent("resume", "Pump Resume", Now.AddHours(1)));
+
+        (await _spans.GetStateSpansAsync(category: StateSpanCategory.PumpMode))
+            .Select(s => (s.OriginalId, s.State, s.StartTimestamp, s.EndTimestamp))
+            .Should().Equal([("pump-suspended-tx:suspend", state, Now, (DateTime?)Now.AddHours(1))]);
+    }
+
+    [Theory]
+    [InlineData(PumpFoldSpans.Suspensions)]
+    [InlineData(PumpFoldSpans.SuspensionsAndLoopModes)]
+    public async Task ASuspensionStoredInAnotherCase_StillOpen_DrawsTheRefoldWindowBackToItsStart(PumpFoldSpans spans)
+    {
+        await DecomposeAsync(PumpEvent("suspend", "Pump Suspend", Now));
+        await StoreStateAsync("pump-suspended-tx:suspend", "suspended");
+
+        (await _spans.GetPumpModeWindowStartAsync(Now.AddHours(1), spans)).Should().Be(Now);
+    }
+
+    private async Task StoreStateAsync(string originalId, string state)
+    {
+        await _context.StateSpans.Where(s => s.LegacyId == originalId)
+            .ExecuteUpdateAsync(u => u.SetProperty(s => s.State, state));
+        _context.ChangeTracker.Clear();
     }
 
     /// <summary>
@@ -485,6 +519,113 @@ public class TreatmentDecomposerPumpSuspensionStoreTests : IDisposable
             ("pump-suspended-tx:first", Now, (DateTime?)Now.AddHours(2)),
             ("pump-suspended-tx:between", between, (DateTime?)between),
         ]);
+    }
+
+    /// <summary>
+    /// A suspension that ended before a new one starts is not ended again by it: the new one and its resume
+    /// at one instant end nothing, so they do not reopen the suspension that ended.
+    /// </summary>
+    [Fact]
+    public async Task ASuspensionThatEndedBeforeANewOne_IsNotReopenedBySuspendAndResumeAtOneInstant()
+    {
+        _clock.SetUtcNow(new DateTimeOffset(Now.AddHours(2)));
+        await DecomposeAsync(
+            PumpEvent("ended", "Pump Suspend", Now),
+            PumpEvent("ended-resume", "Pump Resume", Now.AddMinutes(10)),
+            PumpEvent("suspend", "Pump Suspend", Now.AddHours(2)),
+            PumpEvent("resume", "Pump Resume", Now.AddHours(2)));
+
+        (await SuspensionsAsync()).Should().BeEquivalentTo(
+        [
+            ("pump-suspended-tx:ended", Now, (DateTime?)Now.AddMinutes(10)),
+            ("pump-suspended-tx:suspend", Now.AddHours(2), (DateTime?)Now.AddHours(2)),
+        ]);
+    }
+
+    /// <summary>
+    /// A suspension that starts at the instant of a new one is not before it, so the new one does not end it
+    /// and both stay open until the resume, which ends them both.
+    /// </summary>
+    [Fact]
+    public async Task ASuspensionStartingAtTheInstantOfANewOne_IsNotEndedByIt_AndTheResumeEndsBoth()
+    {
+        await DecomposeAsync(PumpEvent("first", "Pump Suspend", Now));
+        _clock.SetUtcNow(new DateTimeOffset(Now.AddHours(1)));
+        await DecomposeAsync(PumpEvent("same", "Pump Suspend", Now), PumpEvent("resume", "Pump Resume", Now.AddHours(1)));
+
+        (await SuspensionsAsync()).Should().BeEquivalentTo(
+        [
+            ("pump-suspended-tx:first", Now, (DateTime?)Now.AddHours(1)),
+            ("pump-suspended-tx:same", Now, (DateTime?)Now.AddHours(1)),
+        ]);
+    }
+
+    /// <summary>
+    /// A second uploader's suspension at the instant of the first's, stored after the first's resume was folded,
+    /// is ended by its own resume under another id, although a suspension already ends at that instant.
+    /// </summary>
+    [Fact]
+    public async Task ASuspensionAtTheInstantOfOneAResumeAlreadyEnded_IsEndedByASecondResume()
+    {
+        _clock.SetUtcNow(new DateTimeOffset(Now.AddHours(1)));
+        await DecomposeAsync(PumpEvent("first", "Pump Suspend", Now), PumpEvent("resume", "Pump Resume", Now.AddHours(1)));
+        await DecomposeAsync(PumpEvent("same", "Pump Suspend", Now), PumpEvent("resume-b", "Pump Resume", Now.AddHours(1)));
+
+        (await SuspensionsAsync()).Should().BeEquivalentTo(
+        [
+            ("pump-suspended-tx:first", Now, (DateTime?)Now.AddHours(1)),
+            ("pump-suspended-tx:same", Now, (DateTime?)Now.AddHours(1)),
+        ]);
+    }
+
+    /// <summary>
+    /// A second uploader dates the same suspension a second after the first, which the linker still takes for one
+    /// event, and its own resume ends it although a suspension already ends at that instant.
+    /// </summary>
+    [Fact]
+    public async Task ASuspensionASecondAfterOneAResumeAlreadyEnded_IsEndedByASecondResume()
+    {
+        _clock.SetUtcNow(new DateTimeOffset(Now.AddHours(1)));
+        await DecomposeAsync(PumpEvent("first", "Pump Suspend", Now), PumpEvent("resume", "Pump Resume", Now.AddHours(1)));
+        await DecomposeAsync(PumpEvent("same", "Pump Suspend", Now.AddSeconds(1)), PumpEvent("resume-b", "Pump Resume", Now.AddHours(1)));
+
+        (await SuspensionsAsync()).Should().BeEquivalentTo(
+        [
+            ("pump-suspended-tx:first", Now, (DateTime?)Now.AddHours(1)),
+            ("pump-suspended-tx:same", Now.AddSeconds(1), (DateTime?)Now.AddHours(1)),
+        ]);
+    }
+
+    /// <summary>
+    /// Two uploaders' suspends at one instant are linked, and the resume ends both. The second uploader then sends
+    /// its suspend again on its own, which the fold reads no stored span for, since its copy is hidden.
+    /// </summary>
+    [Fact]
+    public async Task ALinkedSuspensionEndedByAResume_SentAgainOnItsOwn_StaysEnded_AndTheRepairKeepsThePumpRunning()
+    {
+        await using var dedupContext = _db.CreateContext();
+        var linker = DeduplicationModules.Linker(dedupContext.AsFactory());
+        var spans = new StateSpanRepository(_factory, linker, _audit, NullLogger<StateSpanRepository>.Instance);
+        var decomposer = TreatmentDecomposerDoubles.Stored(
+            _factory, linker, _audit,
+            stateSpans: new StateSpanService(spans, NullLogger<StateSpanService>.Instance),
+            time: _clock);
+        Task DecomposeLinkedAsync(params Treatment[] treatments) =>
+            decomposer.DecomposeBatchAsync([.. treatments], WriteOrigin.Live, default, new TreatmentDecomposition());
+
+        await DecomposeLinkedAsync(PumpEvent("suspend-a", "Pump Suspend", Now));
+        await DecomposeLinkedAsync(PumpEvent("suspend-b", "Pump Suspend", Now));
+        (await _context.StateSpans.AsNoTracking().CountAsync(s => s.IsDuplicate)).Should().Be(1);
+        _clock.SetUtcNow(new DateTimeOffset(Now.AddHours(1)));
+        await DecomposeLinkedAsync(PumpEvent("resume", "Pump Resume", Now.AddHours(1)));
+
+        await DecomposeLinkedAsync(PumpEvent("suspend-b", "Pump Suspend", Now));
+        await DeduplicationModules.Reconciler(dedupContext.AsFactory()).RepairStateSpanPrimariesAsync();
+
+        (await _context.StateSpans.AsNoTracking().Select(s => s.EndTimestamp).ToListAsync())
+            .Should().Equal(Now.AddHours(1), Now.AddHours(1));
+        (await spans.GetActiveAtAsync(StateSpanCategory.PumpMode, PumpModeState.Suspended.ToString(), Now.AddHours(2)))
+            .Should().BeNull();
     }
 
     private async Task StoreSuspensionEndedAtItsOwnStartAsync(DateTime at)

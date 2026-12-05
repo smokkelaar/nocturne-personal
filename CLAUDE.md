@@ -62,7 +62,7 @@ curl -X POST http://localhost:1610/api/v4/dev-only/admin/seed-tenant \
 
 # Seeded sample data stays live: in run mode the API continues each seed's simulation every
 # minute (readings, treatments, loop status, heart rate, steps, sleep, device changes). The seed
-# records its timeline in the tenant's settings (`sample-data:timeline`); a tenant seeded
+# records its timeline in the tenant's `sample_data_timelines` row; a tenant seeded
 # before that existed stays frozen until re-seeded. Turn it off to keep data as seeded:
 Dev__LiveSampleData=false aspire start
 
@@ -378,7 +378,8 @@ A pin replaces only the tenant or subject: share, clamp and audit state always c
 scope, so a pin can narrow what a reader sees but never widen it. The one exception is
 `CreateSystemPinnedAsync(tenantId)`, a tenant pin that reads as no reader, for an allowlist of
 instance-level reads (members of `TenantSetupMiddleware`, `PasskeyController` and
-`InstanceSetupState`; pinned per member by `SystemPinnedAllowlistTests`). Its remarks give the
+`InstanceSetupState`, and the public year-in-review read in `WrappedPublicReader`; pinned per member by
+`SystemPinnedAllowlistTests`). Its remarks give the
 reason. A singleton needs no system pin: its root-resolved factory already reads as no reader.
 
 The factory is transient. Resolved from the root (singletons, hosted services, middleware

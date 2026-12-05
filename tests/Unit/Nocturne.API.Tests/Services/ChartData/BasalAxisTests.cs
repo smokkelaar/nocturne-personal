@@ -14,6 +14,12 @@ public class BasalAxisTests
     public void WithNoSchedule_IsTheUnscheduledLimit() =>
         BasalAxis.MaxRate(null, []).Should().Be(2.5);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WithZeroSchedule_KeepsTheAxisPositive(bool hasZeroPoint) =>
+        BasalAxis.MaxRate(0, hasZeroPoint ? Rates(0) : []).Should().Be(BasalAxis.MinimumAxisMax);
+
     [Fact]
     public void IsNeverBelowTheHighestRateDrawn() =>
         BasalAxis.MaxRate(0.8, Rates(0.5, 3.4)).Should().Be(3.4);

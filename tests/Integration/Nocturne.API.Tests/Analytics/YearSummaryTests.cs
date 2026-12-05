@@ -67,11 +67,9 @@ public class YearSummaryTests(ApiIntegrationTestFixture fixture, ITestOutputHelp
         standaloneCommands.Should().Be(source is null ? 15 : 14);
         commands.Reset();
         var combined = await service.GetYearSummaryAsync(2024, sources);
-        // The five common projections are shared. The schedule read may also hit its short-lived cache.
-        if (source is null)
-            commands.Count.Should().BeInRange(standaloneCommands - 6, standaloneCommands - 5);
-        else
-            commands.Count.Should().Be(standaloneCommands - 5);
+        // The five common projections are shared. The schedule read may also hit its short-lived
+        // cache, including when a source filter is supplied.
+        commands.Count.Should().BeInRange(standaloneCommands - 6, standaloneCommands - 5);
         JsonSerializer.Serialize(combined.DailySummary).Should().Be(JsonSerializer.Serialize(daily));
         JsonSerializer.Serialize(combined.GriTimeline).Should().Be(JsonSerializer.Serialize(gri));
         if (clamped || categories == "")

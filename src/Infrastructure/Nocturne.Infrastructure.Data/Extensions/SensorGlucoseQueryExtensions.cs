@@ -19,6 +19,6 @@ public static class SensorGlucoseQueryExtensions
 
     /// <summary>Query form of <see cref="SensorGlucoseQualityRules.HasUsableValue"/>.</summary>
     public static IQueryable<SensorGlucoseEntity> WithUsableValue(this IQueryable<SensorGlucoseEntity> query) =>
-        // PostgreSQL sorts NaN above infinity, so an upper bound excludes both before LIMIT.
-        query.Where(e => e.Mgdl > 0 && e.Mgdl < double.PositiveInfinity).Trusted();
+        // PostgreSQL sorts NaN above finite values. A finite bound also works in SQLite tests.
+        query.Where(e => e.Mgdl > 0 && e.Mgdl <= double.MaxValue).Trusted();
 }

@@ -309,7 +309,7 @@ public class ClockFacesControllerTests
 
         // The clock UUID is the capability: with no valid clock, no glucose is ever read.
         _sensorGlucoseRepositoryMock.Verify(
-            r => r.GetAsync(
+            r => r.GetForEntriesAsync(
                 It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<string?>(), It.IsAny<string?>(),
                 It.IsAny<int>(), It.IsAny<int>(), It.IsAny<bool>(),
                 It.IsAny<DateTime?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>(),
@@ -343,7 +343,7 @@ public class ClockFacesControllerTests
         };
 
         _sensorGlucoseRepositoryMock
-            .Setup(r => r.GetAsync(
+            .Setup(r => r.GetForEntriesAsync(
                 It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<string?>(), It.IsAny<string?>(),
                 It.IsAny<int>(), It.IsAny<int>(), It.IsAny<bool>(),
                 It.IsAny<DateTime?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>(),
@@ -365,14 +365,14 @@ public class ClockFacesControllerTests
     }
 
     [Fact]
-    public async Task GetGlucose_RequestsOnlyTheLatestTwoCanonicalReadings_NewestFirst()
+    public async Task GetGlucose_RequestsOnlyTheLatestTwoTrustedCanonicalReadings_NewestFirst()
     {
         var id = Guid.NewGuid();
         _clockFaceServiceMock
             .Setup(s => s.GetByIdAsync(id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ClockFace { Id = id, UserId = _owner.ToString(), Config = new ClockFaceConfig() });
         _sensorGlucoseRepositoryMock
-            .Setup(r => r.GetAsync(
+            .Setup(r => r.GetForEntriesAsync(
                 It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<string?>(), It.IsAny<string?>(),
                 It.IsAny<int>(), It.IsAny<int>(), It.IsAny<bool>(),
                 It.IsAny<DateTime?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>(),
@@ -382,7 +382,7 @@ public class ClockFacesControllerTests
         await CreateController().GetGlucose(id);
 
         _sensorGlucoseRepositoryMock.Verify(
-            r => r.GetAsync(
+            r => r.GetForEntriesAsync(
                 null, null, null, null,
                 2, 0, true,
                 It.IsAny<DateTime?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>(),
@@ -439,7 +439,7 @@ public class ClockFacesControllerTests
             .Setup(s => s.GetByIdAsync(id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ClockFace { Id = id, UserId = _owner.ToString(), Config = new ClockFaceConfig() });
         _sensorGlucoseRepositoryMock
-            .Setup(r => r.GetAsync(
+            .Setup(r => r.GetForEntriesAsync(
                 It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<string?>(), It.IsAny<string?>(),
                 It.IsAny<int>(), It.IsAny<int>(), It.IsAny<bool>(),
                 It.IsAny<DateTime?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))

@@ -158,8 +158,9 @@ public class ClockFacesController : ControllerBase
             return [];
         }
 
-        // Latest two canonical readings: the newest drives the value/trend; the previous is a delta fallback.
-        var readings = await _sensorGlucoseRepository.GetAsync(
+        // This response has no quality flag, so select trusted readings before applying the limit.
+        // The newest drives the value/trend; the previous is a delta fallback.
+        var readings = await _sensorGlucoseRepository.GetForEntriesAsync(
             from: null, to: null, device: null, source: null,
             limit: 2, offset: 0, descending: true, ct: HttpContext.RequestAborted,
             streams: GlucoseStreams.Canonical);

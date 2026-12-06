@@ -21,4 +21,8 @@ public class BasalAxisTests
     [Fact]
     public void OfAnEmptyWindow_IsZero() =>
         BasalAxis.MaxRate([]).Should().Be(0);
+
+    [Fact]
+    public void OfZeroRateSuspension_HasADrawableScale() =>
+        BasalAxis.MaxRate([Point(0, 0), Point(0)]).Should().Be(0.1);
 }

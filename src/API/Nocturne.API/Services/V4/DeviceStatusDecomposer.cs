@@ -1613,7 +1613,7 @@ internal class DeviceStatusDecomposer : DecomposerBase, IDeviceStatusDecomposer
             IsCharging = ds.IsCharging ?? ds.Uploader?.IsCharging,
             Temperature = ds.Uploader?.Temperature,
             Type = ds.Uploader?.Type,
-            HasUploaderBlock = ds.HasUploaderKey,
+            HasUploaderBlock = ds.Uploader is not null,
             AdditionalProperties = UploadedExtras.OfUploader(ds.Uploader),
         };
     }

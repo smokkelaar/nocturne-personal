@@ -201,8 +201,8 @@ public class SensorGlucoseRepository : SyncUpsertRepositoryBase<SensorGlucose, S
         }
         catch (Exception ex) when (CallerCancellation.IsNot(ex, ct))
         {
-            Logger.LogError(ex, "Canonical stream gate failed; broadcasting unfiltered");
-            return models;
+            Logger.LogError(ex, "Canonical stream gate failed; broadcasting trusted readings without stream filtering");
+            return models.Where(m => m.IsTrusted()).ToList();
         }
     }
 

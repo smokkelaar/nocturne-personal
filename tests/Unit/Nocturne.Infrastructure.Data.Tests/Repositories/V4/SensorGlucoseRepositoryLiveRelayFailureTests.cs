@@ -86,6 +86,21 @@ public class SensorGlucoseRepositoryLiveRelayFailureTests
     }
 
     [Fact]
+    public async Task The_canonical_stream_gate_does_not_broadcast_invalid_readings_when_it_fails()
+    {
+        var readings = new[]
+        {
+            new SensorGlucose { Id = Guid.CreateVersion7(), Mgdl = 120, Quality = SensorGlucoseQuality.Valid },
+            new SensorGlucose { Id = Guid.CreateVersion7(), Mgdl = 40, Quality = SensorGlucoseQuality.Invalid },
+        };
+
+        var shown = await new Exposed(ContextsThatThrow(new NpgsqlException("connection refused")),
+            new ListLogger<SensorGlucoseRepository>()).Gate(readings);
+
+        shown.Should().ContainSingle().Which.Id.Should().Be(readings[0].Id);
+    }
+
+    [Fact]
     public async Task The_canonical_stream_gate_lets_the_callers_cancellation_through()
     {
         using var shutdown = new CancellationTokenSource();

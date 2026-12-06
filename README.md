@@ -276,6 +276,8 @@ dotnet ef database update -p src/Infrastructure/Nocturne.Infrastructure.Data.Mig
 
 The API loads the migrations project at runtime and applies pending migrations on startup. `dotnet watch` does not see that project, so after adding a migration restart the API: `aspire resource nocturne-api restart`.
 
+When upgrading an existing database to Personal 0.4.5, review the carbohydrate absorption rate in each tenant's profiles. Earlier versions stored 20 g/hour when an upload omitted `carbs_hr`; the new nullable column cannot distinguish that old default from an explicitly configured 20. If a profile never specified a rate, re-upload it with `carbs_hr` omitted so COB is correctly shown as unknown until configured. Keep an explicitly configured 20 or replace it with the intended rate. Do not clear every stored value of 20.
+
 ## API Documentation
 
 API documentation is available via [Scalar](https://scalar.com/) at `https://localhost:1612/scalar` when running locally.

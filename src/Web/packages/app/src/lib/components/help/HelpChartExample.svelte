@@ -141,7 +141,7 @@
   {/if}
   <div class="min-w-0 pb-3" data-example-chart={kind}>
     {#if kind === "agp"}
-      <div class="h-80"><AmbulatoryGlucoseProfile {averagedStats} /></div>
+      <div class="h-80"><AmbulatoryGlucoseProfile {averagedStats} glucoseYMaxOverride={400} /></div>
     {:else if kind === "bands" || kind === "bars"}
       <TimeOfDayPanel
         id="help-chart"

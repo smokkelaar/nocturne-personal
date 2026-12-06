@@ -101,7 +101,8 @@ export function exampleRealtimeStore() {
     targetHigh: _high,
     ...thresholds
   } = resolveChartThresholds();
-  store.chartThresholds = { ...thresholds, targetLow: 90, targetHigh: 140 };
+  // This fictional data has no API response to supply the server's axis ceiling.
+  store.chartThresholds = { ...thresholds, glucoseYMax: 400, targetLow: 90, targetHigh: 140 };
   store.entries = Array.from({ length: 73 }, (_, i) => ({
     _id: `help-glucose-${i}`,
     type: "sgv",

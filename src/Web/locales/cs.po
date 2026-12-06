@@ -243,6 +243,7 @@ msgstr "Kriticky vysoká"
 #: src/lib/components/reports/sleep/single-night/OvernightLowsCard.svelte
 #: src/lib/components/schedule/ScheduleView.svelte
 #: src/lib/components/settings/alarm-profile/AlarmGeneralTab.svelte
+#: src/lib/help/reference.svelte.ts
 #: src/lib/stores/alarm-state.svelte.ts
 #: src/lib/stores/alarm-state.svelte.ts
 #: src/lib/stores/alarm-state.svelte.ts
@@ -267,6 +268,7 @@ msgstr "Nízká"
 #: src/lib/components/reports/sensor-integrity/format.svelte.ts
 #: src/lib/components/schedule/ScheduleView.svelte
 #: src/lib/components/settings/alarm-profile/AlarmGeneralTab.svelte
+#: src/lib/help/reference.svelte.ts
 #: src/lib/stores/alarm-state.svelte.ts
 #: src/lib/stores/alarm-state.svelte.ts
 #: src/routes/(authenticated)/reports/agp/+page.svelte
@@ -456,6 +458,7 @@ msgstr "Nepojmenováno ({0})"
 #: src/lib/components/reports/loop-analysis/LoopHealthBody.svelte
 #: src/lib/components/reports/sleep/single-night/Hypnogram.svelte
 #: src/lib/components/status-pills/TrackerPill.svelte
+#: src/lib/help/report-meanings.svelte.ts
 #: src/routes/(authenticated)/compatibility/[id]/+page.svelte
 #: src/routes/(authenticated)/compatibility/[id]/+page.svelte
 #: src/routes/(authenticated)/reports/battery/+page.svelte
@@ -550,7 +553,6 @@ msgstr "Ověřovací kód"
 #: src/lib/components/people/PeoplePage.svelte
 #: src/lib/components/people/PeopleViewsManager.svelte
 #: src/lib/components/people/PeopleViewsManager.svelte
-#: src/lib/components/profile/ProfileCreateDialog.svelte
 #: src/lib/components/profile/ProfileEditDialog.svelte
 #: src/lib/components/profile/ProfileSwitchDialog.svelte
 #: src/lib/components/reports/loop-analysis/ExerciseAdjustmentChoice.svelte
@@ -675,6 +677,7 @@ msgstr "Žádná explicitní oprávnění"
 #: src/lib/components/reports/sleep/single-night/Hypnogram.svelte
 #: src/lib/components/therapy-timeline/TimelineStage.svelte
 #: src/lib/components/therapy-timeline/TimelineStage.svelte
+#: src/lib/help/report-meanings.svelte.ts
 #: src/lib/utils/data-type-labels.svelte.ts
 #: src/routes/(authenticated)/reports/year-overview/+page.svelte
 #: src/routes/(authenticated)/time-spans/+page.svelte
@@ -1076,6 +1079,7 @@ msgstr "Další informace o tomto uživateli"
 #: src/lib/components/layout/UserMenu.svelte
 #: src/lib/components/members/CreateInviteCard.svelte
 #: src/lib/components/members/MemberCard.svelte
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/routes/(authenticated)/settings/access-requests/+page.svelte
 msgid "Roles"
 msgstr "Role"
@@ -1150,11 +1154,13 @@ msgstr "Začátek"
 #: src/lib/components/alerts/RuleBuilderLeafEditor.svelte
 #: src/lib/components/profile/ProfileSwitchDialog.svelte
 #: src/lib/components/reports/sensor-integrity/ClusterTable.svelte
+#: src/lib/help/meanings.svelte.ts
 msgid "Duration"
 msgstr "Trvání"
 
 #: src/lib/components/alerts/AlertHistoryCard.svelte
 #: src/lib/components/alerts/alert-labels.svelte.ts
+#: src/lib/help/meanings.svelte.ts
 #: src/routes/(authenticated)/alerts/+page.svelte
 #: src/routes/(authenticated)/alerts/[id]/+page.svelte
 #: src/routes/(authenticated)/alerts/history/+page.svelte
@@ -1223,16 +1229,17 @@ msgstr "<0/> Potvrdit"
 msgid "No condition configured"
 msgstr "Není nakonfigurována žádná podmínka"
 
+#. 0: facts.googleHealthSyncIntervalMinutes
 #. 0: toleranceMinutes
+#: src/lib/components/help/HelpReference.svelte
 #: src/routes/(authenticated)/reports/data-quality/cgm-comparison/+page.svelte
 msgid "{0} minutes"
 msgstr "{0} min"
 
-#. 0: source.readingCount; 1: source.readingCount === 1 ? "" \\: "s"
-#: src/lib/components/patient/PatientDeviceManager.svelte
-msgid "{0} reading{1}"
-msgstr "Počet hodnot: {0}"
+#~ msgid "{0} reading{1}"
+#~ msgstr "Počet hodnot: {0}"
 
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/routes/(authenticated)/settings/appearance/+page.svelte
 #: src/routes/(authenticated)/settings/appearance/+page.svelte
 #: src/routes/(authenticated)/settings/integrations/discord/+page.svelte
@@ -1314,6 +1321,7 @@ msgstr "Vlastní"
 #~ msgstr "Zesilující hlasitost"
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/help/settings.svelte.ts
 msgid "Telegram"
 msgstr "Telegram"
 
@@ -1349,6 +1357,7 @@ msgid "Description (optional)"
 msgstr "Popis (volitelné)"
 
 #: src/lib/components/alerts/wizard/DeliveryStep.svelte
+#: src/lib/help/meanings.svelte.ts
 #: src/routes/(authenticated)/alerts/[id]/+page.svelte
 msgid "Severity"
 msgstr "Závažnost"
@@ -1379,7 +1388,6 @@ msgid "General"
 msgstr "Obecné"
 
 #: src/lib/components/patient/PatientClinicalForm.svelte
-#: src/lib/components/profile/ProfileCreateDialog.svelte
 #: src/lib/components/profile/ProfileEditDialog.svelte
 #: src/routes/(authenticated)/settings/appearance/+page.svelte
 #: src/routes/(authenticated)/settings/profile/+page.svelte
@@ -1533,6 +1541,7 @@ msgstr "Hledat typy..."
 #: src/lib/components/connectors/ConnectorDetailsDialog.svelte
 #: src/lib/components/dashboard/glucose-chart/dialogs/DeliveryInspectionDialog.svelte
 #: src/lib/components/meals/MealsTable.svelte
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/routes/(authenticated)/compatibility/+page.svelte
 #: src/routes/(authenticated)/reports/data-quality/compression-lows/+page.svelte
 #: src/routes/(authenticated)/settings/connectors/google-health/GoogleHealthCategoryTable.svelte
@@ -1801,6 +1810,7 @@ msgstr "Bazál:"
 
 #: src/lib/components/calendar/CalendarHeader.svelte
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/help/pages.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 msgid "Calendar"
 msgstr "Kalendář"
@@ -2131,6 +2141,7 @@ msgid "Show"
 msgstr "Zobrazit"
 
 #: src/lib/components/clock-builder/ElementInspector.svelte
+#: src/lib/help/report-meanings.svelte.ts
 msgid "Categories"
 msgstr "Kategorie"
 
@@ -2184,8 +2195,10 @@ msgid "System"
 msgstr "Systémové"
 
 #: src/lib/components/clock-builder/TextStyleControls.svelte
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
+#: src/lib/help/data-routes.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Weight"
 msgstr "Hmotnost / tloušťka"
@@ -2413,6 +2426,7 @@ msgstr "Data byla úspěšně smazána"
 #: src/lib/components/treatments/FoodSearchCombobox.svelte
 #: src/lib/components/treatments/TreatmentFoodSelectorDialog.svelte
 #: src/lib/components/treatments/TreatmentFoodSelectorDialog.svelte
+#: src/lib/help/pages.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 #: src/lib/utils/data-type-labels.svelte.ts
 msgid "Food"
@@ -3038,6 +3052,7 @@ msgid "Initializing"
 msgstr "Inicializace"
 
 #: src/lib/components/connectors/DeduplicationDialog.svelte
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/routes/(unauthenticated)/start/+page@.svelte
 msgid "Progress"
 msgstr "Průběh"
@@ -3314,6 +3329,7 @@ msgstr "({0} min)"
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/settings/ClientDevices.svelte
 #: src/lib/components/therapy-timeline/TimelineStage.svelte
+#: src/lib/help/settings.svelte.ts
 #: src/lib/setup-hub/items.svelte.ts
 #: src/routes/(authenticated)/reports/data-quality/cgm-comparison/+page.svelte
 #: src/routes/(authenticated)/settings/patient/+page.svelte
@@ -3321,12 +3337,14 @@ msgstr "({0} min)"
 msgid "Devices"
 msgstr "Zařízení"
 
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/routes/(authenticated)/settings/patient/+page.svelte
 msgid "Insulins"
 msgstr "Inzuliny"
 
 #: src/lib/components/alerts/factText.svelte.ts
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/components/help/DashboardExplanation.svelte
 #: src/lib/components/people/PeopleRoster.svelte
 #: src/lib/components/people/people-column-text.svelte.ts
 #: src/lib/components/people/people-sort-text.svelte.ts
@@ -3369,6 +3387,7 @@ msgid "Cone of probabilities"
 msgstr "Kužel pravděpodobnosti"
 
 #: src/lib/components/dashboard/PredictionSettings.svelte
+#: src/lib/components/dashboard/glucose-chart/GlucoseChartCard.svelte
 msgid "Cone"
 msgstr "Kužel"
 
@@ -3377,6 +3396,7 @@ msgid "All prediction lines"
 msgstr "Všechny křivky predikce"
 
 #: src/lib/components/dashboard/PredictionSettings.svelte
+#: src/lib/components/dashboard/glucose-chart/GlucoseChartCard.svelte
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 msgid "Lines"
 msgstr "Křivky"
@@ -3674,14 +3694,17 @@ msgstr "<0/> Přidat do {0}"
 #~ msgstr "Nebyla nalezena žádná jednotka."
 
 #: src/lib/components/entries/BGCheckSection.svelte
+#: src/lib/help/dashboard-examples.svelte.ts
 msgid "Finger"
 msgstr "Z prstu"
 
 #: src/lib/components/dashboard/glucose-chart/chart-labels.svelte.ts
 #: src/lib/components/entries/BGCheckSection.svelte
+#: src/lib/components/help/HelpDashboard.svelte
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/trackers/TrackerEditorDialog.svelte
 #: src/lib/components/trackers/legacy-kind-label.svelte.ts
+#: src/lib/help/dashboard-examples.svelte.ts
 #: src/routes/(authenticated)/trackers/+page.svelte
 msgid "Sensor"
 msgstr "Senzor"
@@ -3693,6 +3716,7 @@ msgstr "Senzor"
 #: src/lib/components/entries/BGCheckSection.svelte
 #: src/lib/components/trackers/ReservoirReportDialog.svelte
 #: src/lib/components/treatments/edit-dialog/BGCheckFormFields.svelte
+#: src/lib/help/report-meanings.svelte.ts
 #: src/routes/(authenticated)/settings/profile/+page.svelte
 #: src/routes/(authenticated)/settings/profile/+page.svelte
 #: src/routes/(unauthenticated)/setup/SetupWizard.svelte
@@ -4052,6 +4076,8 @@ msgstr "Zvýšení (Boost)"
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/therapy-timeline/TimelineStage.svelte
 #: src/lib/constants/scope-labels.svelte.ts
+#: src/lib/help/data-routes.svelte.ts
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 #: src/lib/utils/data-type-labels.svelte.ts
 #: src/routes/(authenticated)/reports/sleep/+page.svelte
@@ -4066,6 +4092,7 @@ msgstr "Spánek"
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/reports/loop-analysis/event-labels.svelte.ts
 #: src/lib/components/reports/loop-analysis/filter-labels.svelte.ts
+#: src/lib/help/dashboard-examples.svelte.ts
 msgid "Exercise"
 msgstr "Cvičení"
 
@@ -4107,6 +4134,7 @@ msgstr "Svačina"
 #: src/lib/components/dashboard/glucose-chart/dialogs/GlucoseInspectionDialog.svelte
 #: src/lib/components/dashboard/glucose-chart/engine/point-inspection.svelte.ts
 #: src/lib/components/dashboard/widgets/TddWidget.svelte
+#: src/lib/components/help/HelpDashboard.svelte
 #: src/lib/components/profile/ProfileEditDialog.svelte
 #: src/lib/components/reports/InsulinDeliveryChart.svelte
 #: src/lib/components/reports/InsulinDonutChart.svelte
@@ -4134,6 +4162,7 @@ msgstr "Místo vpichu / kanyla"
 
 #: src/lib/components/dashboard/glucose-chart/chart-labels.svelte.ts
 #: src/lib/components/trackers/TrackerEditorDialog.svelte
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 #: src/routes/(authenticated)/trackers/+page.svelte
 msgid "Battery"
@@ -4235,6 +4264,8 @@ msgid "Accept"
 msgstr "Přijmout"
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/help/pages.svelte.ts
+#: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 msgid "Dashboard"
 msgstr "Přehled"
@@ -4255,6 +4286,8 @@ msgstr "Reporty"
 
 #: src/lib/components/alerts/receipts.svelte.ts
 #: src/lib/components/dashboard/widgets/ClockWidget.svelte
+#: src/lib/help/dashboard-guide.svelte.ts
+#: src/lib/help/pages.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 msgid "Clock"
 msgstr "Hodiny"
@@ -4269,17 +4302,20 @@ msgstr "Souhrn"
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/reports/loop-analysis/event-labels.svelte.ts
 #: src/lib/components/wrapped/engine/chapter-titles.svelte.ts
+#: src/lib/help/pages.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 #: src/routes/(authenticated)/meals/+page.svelte
 msgid "Meals"
 msgstr "Jídla"
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/help/pages.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 #: src/routes/(authenticated)/tools/+page.svelte
 msgid "Tools"
 msgstr "Nástroje"
 
+#: src/lib/help/pages.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 msgid "Packing"
 msgstr "Balení"
@@ -4287,6 +4323,7 @@ msgstr "Balení"
 #~ msgid "Dev Tools"
 #~ msgstr "Vývojářské nástroje"
 
+#: src/lib/help/pages.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 msgid "Compatibility"
 msgstr "Kompatibilita"
@@ -4300,12 +4337,14 @@ msgstr "Otestovat kompatibilitu koncového bodu"
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/support/IssueCreatorDialog.svelte
+#: src/lib/help/settings.svelte.ts
 #: src/routes/(authenticated)/alerts/new/+page.svelte
 #: src/routes/(authenticated)/settings/+page.svelte
 #: src/routes/(authenticated)/trackers/new/+page.svelte
 msgid "Settings"
 msgstr "Nastavení"
 
+#: src/lib/help/pages.svelte.ts
 #: src/lib/navigation/settings-navigation.svelte.ts
 #: src/routes/(unauthenticated)/setup/SetupWizard.svelte
 msgid "Setup"
@@ -4315,6 +4354,7 @@ msgstr "Prvotní nastavení"
 #: src/lib/components/layout/UserMenu.svelte
 #: src/lib/components/rbac/permission-categories.svelte.ts
 #: src/lib/components/settings/TokenScopeSelector.svelte
+#: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/settings-navigation.svelte.ts
 #: src/routes/(authenticated)/settings/account/+page.svelte
 #: src/routes/(unauthenticated)/setup/SetupWizard.svelte
@@ -4327,12 +4367,16 @@ msgid "Patient Record"
 msgstr "Karta pacienta"
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/components/help/DashboardExplanation.svelte
+#: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/settings-navigation.svelte.ts
 #: src/routes/(authenticated)/settings/appearance/+page.svelte
 msgid "Appearance"
 msgstr "Vzhled"
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/components/help/DashboardExplanation.svelte
+#: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 #: src/lib/navigation/settings-navigation.svelte.ts
 msgid "Therapy"
@@ -4433,6 +4477,7 @@ msgstr "<0/> Resetovat"
 #: src/lib/components/layout/SidebarNotifications.svelte
 #: src/lib/components/settings/BrowserCapabilities.svelte
 #: src/lib/components/ui/dropdown-menu/nested-in-popover.test.svelte
+#: src/lib/help/pages.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 #: src/routes/(authenticated)/notifications/+page.svelte
 msgid "Notifications"
@@ -4583,12 +4628,8 @@ msgstr "Současným filtrům neodpovídají žádná jídla."
 msgid "Insulin"
 msgstr "Inzulin"
 
-#. 0: recentMeals.length; 1: recentMeals.length !== 1 ? "s" \\: ""
-#. 0: day.meals.length; 1: day.meals.length !== 1 ? "s" \\: ""
-#: src/lib/components/dashboard/widgets/MealsWidget.svelte
-#: src/lib/components/meals/MealsTable.svelte
-msgid "{0} meal{1}"
-msgstr "Počet jídel: {0}"
+#~ msgid "{0} meal{1}"
+#~ msgstr "Počet jídel: {0}"
 
 #: src/lib/components/meals/MealsTable.svelte
 msgid "Attributed"
@@ -4596,6 +4637,7 @@ msgstr "Přiřazeno"
 
 #: src/lib/components/meals/MealsTable.svelte
 #: src/lib/components/treatments/CarbBreakdownBar.svelte
+#: src/lib/help/meanings.svelte.ts
 msgid "Unattributed"
 msgstr "Nepřiřazeno"
 
@@ -4635,6 +4677,7 @@ msgstr "Odkaz s pozvánkou byl vytvořen. Sdílejte jej s novým členem."
 #: src/lib/components/members/CreateInviteCard.svelte
 #: src/lib/components/members/MemberCard.svelte
 #: src/lib/components/settings/ApiTokenCreateDialog.svelte
+#: src/lib/help/settings.svelte.ts
 #: src/routes/(authenticated)/settings/access-requests/+page.svelte
 msgid "Only last 24 hours"
 msgstr "Pouze posledních 24 hodin"
@@ -5062,24 +5105,20 @@ msgstr "<0/> {0} inzulin"
 #~ msgid "Delete Insulin"
 #~ msgstr "Odstranit inzulin"
 
-#: src/lib/components/profile/ProfileCreateDialog.svelte
-msgid "Profile name is required"
-msgstr "Název profilu je povinný"
+#~ msgid "Profile name is required"
+#~ msgstr "Název profilu je povinný"
 
-#: src/lib/components/profile/ProfileCreateDialog.svelte
-msgid "DIA must be between 0 and 10 hours"
-msgstr "DIA musí být mezi 0 a 10 hodinami"
+#~ msgid "DIA must be between 0 and 10 hours"
+#~ msgstr "DIA musí být mezi 0 a 10 hodinami"
 
-#: src/lib/components/profile/ProfileCreateDialog.svelte
-msgid "Carbs/hr must be between 0 and 100"
-msgstr "Sacharidy/h musí být mezi 0 a 100"
+#~ msgid "Carbs/hr must be between 0 and 100"
+#~ msgstr "Sacharidy/h musí být mezi 0 a 100"
 
 #~ msgid "<0/> Create New Profile"
 #~ msgstr "<0/> Vytvořit nový profil"
 
-#: src/lib/components/profile/ProfileCreateDialog.svelte
-msgid "Create a new therapy profile with your insulin settings."
-msgstr "Vytvořte nový terapeutický profil s nastavením inzulinu."
+#~ msgid "Create a new therapy profile with your insulin settings."
+#~ msgstr "Vytvořte nový terapeutický profil s nastavením inzulinu."
 
 #~ msgid "Profile Name *"
 #~ msgstr "Název profilu *"
@@ -5090,29 +5129,23 @@ msgstr "Vytvořte nový terapeutický profil s nastavením inzulinu."
 #~ msgid "Blood Glucose Units"
 #~ msgstr "Jednotky glykémie"
 
-#: src/lib/components/profile/ProfileCreateDialog.svelte
-msgid "Select units"
-msgstr "Vyberte jednotky"
+#~ msgid "Select units"
+#~ msgstr "Vyberte jednotky"
 
-#: src/lib/components/profile/ProfileCreateDialog.svelte
-msgid "DIA (hours)"
-msgstr "DIA (hodiny)"
+#~ msgid "DIA (hours)"
+#~ msgstr "DIA (hodiny)"
 
-#: src/lib/components/profile/ProfileCreateDialog.svelte
-msgid "Carbs/hr (g/hr)"
-msgstr "Vstřebávání sacharidů (g/h)"
+#~ msgid "Carbs/hr (g/hr)"
+#~ msgstr "Vstřebávání sacharidů (g/h)"
 
-#: src/lib/components/profile/ProfileCreateDialog.svelte
-msgid "Creating..."
-msgstr "Vytváření..."
+#~ msgid "Creating..."
+#~ msgstr "Vytváření..."
 
 #~ msgid "Create Profile"
 #~ msgstr "Vytvořit profil"
 
-#. 0: member.directPermissions.length; 1: member .directPermissions.length !== 1 ? "s" \\: ""
-#: src/lib/components/members/MemberCard.svelte
-msgid "{0} direct permission{1}"
-msgstr "Přímá oprávnění: {0}"
+#~ msgid "{0} direct permission{1}"
+#~ msgstr "Přímá oprávnění: {0}"
 
 #: src/lib/components/members/MemberCard.svelte
 #: src/lib/components/members/MemberCard.svelte
@@ -5321,6 +5354,7 @@ msgstr "Plný přístup"
 #: src/lib/components/migration/CollectionLanes.svelte
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/constants/scope-labels.svelte.ts
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 msgid "Treatments"
 msgstr "Terapie"
@@ -5331,6 +5365,7 @@ msgstr "Identita"
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
 #: src/lib/components/rbac/permission-categories.svelte.ts
+#: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/settings-navigation.svelte.ts
 #: src/routes/(authenticated)/settings/admin/+page.svelte
 msgid "Administration"
@@ -6045,10 +6080,8 @@ msgstr "Přejít na konec"
 msgid "No scheduled basal rate data"
 msgstr "Nejsou k dispozici žádná data o naplánované bazální dávce"
 
-#. 0: info.lastChangedAt ? formatNumericDate(new Date(info.lastChangedAt)) \\: 'during period'; 1: info.changeCount; 2: info.changeCount === 1 ? '' \\: 's'
-#: src/lib/components/reports/ScheduleFooter.svelte
-msgid "Changed {0} ({1} change{2} during this period)"
-msgstr "Změněno {0} ({1} změn v tomto období)"
+#~ msgid "Changed {0} ({1} change{2} during this period)"
+#~ msgstr "Změněno {0} ({1} změn v tomto období)"
 
 #~ msgid "Correction Range"
 #~ msgstr "Korekční rozmezí"
@@ -6449,10 +6482,8 @@ msgstr "Minimum: {0}"
 msgid "Maximum: {0}"
 msgstr "Maximum: {0}"
 
-#. 0: advancedGroup.properties.length
-#: src/lib/components/settings/ConnectorConfigForm.svelte
-msgid "{0} settings"
-msgstr "Počet nastavení: {0}"
+#~ msgid "{0} settings"
+#~ msgstr "Počet nastavení: {0}"
 
 #: src/lib/components/settings/ConnectorConfigForm.svelte
 msgid "<0/> Credentials"
@@ -6868,6 +6899,7 @@ msgstr "Aktivita"
 
 #: ../portal/src/lib/components/AuroraPool.svelte
 #: ../portal/src/lib/components/features/ConnectorsDemo.svelte
+#: src/lib/components/help/HelpDashboard.svelte
 #: src/lib/components/status-pills/LoopPill.svelte
 #: src/lib/components/status-pills/LoopPill.svelte
 msgid "Loop"
@@ -7188,6 +7220,7 @@ msgstr "Kanyla"
 
 #: src/lib/components/alerts/factText.svelte.ts
 #: src/lib/components/dashboard/glucose-chart/chart-labels.svelte.ts
+#: src/lib/components/help/HelpDashboard.svelte
 #: src/lib/components/people/PeopleRoster.svelte
 #: src/lib/components/people/PersonStatusLine.svelte
 #: src/lib/components/people/people-column-text.svelte.ts
@@ -7351,16 +7384,15 @@ msgstr "★ Oblíbené"
 msgid "· {0}h lifespan"
 msgstr "· životnost {0} h"
 
-#. 0: def.notificationThresholds.length; 1: def .notificationThresholds.length > 1 ? "s" \\: ""
-#: src/lib/components/trackers/TrackerDefinitionsTab.svelte
-msgid "· {0} threshold{1}"
-msgstr "· prahové hodnoty: {0}"
+#~ msgid "· {0} threshold{1}"
+#~ msgstr "· prahové hodnoty: {0}"
 
 #: src/lib/components/trackers/TrackerDefinitionsTab.svelte
 msgid "<0/> Start"
 msgstr "<0/> Spustit"
 
 #: src/lib/components/trackers/TrackerHistoryTab.svelte
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 msgid "History"
 msgstr "Historie"
@@ -7530,10 +7562,8 @@ msgstr "Vymazat"
 msgid "<0/> Columns"
 msgstr "<0/> Sloupce"
 
-#. 0: selectedCount; 1: selectedCount !== 1 ? "s" \\: ""
-#: src/lib/components/treatments/DataTableToolbar.svelte
-msgid "{0} record{1} selected"
-msgstr "Vybráno záznamů: {0}"
+#~ msgid "{0} record{1} selected"
+#~ msgstr "Vybráno záznamů: {0}"
 
 #~ msgid "<0/> Delete Selected"
 #~ msgstr "<0/> Odstranit vybrané"
@@ -7995,6 +8025,7 @@ msgstr "Žádné"
 #: ../portal/src/lib/components/AuroraPool.svelte
 #: ../portal/src/routes/features/+page.svelte
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/help/connectors.svelte.ts
 #: src/routes/(authenticated)/compatibility/+page.svelte
 #: src/routes/(authenticated)/compatibility/[id]/+page.svelte
 #: src/routes/(authenticated)/compatibility/[id]/+page.svelte
@@ -8080,12 +8111,8 @@ msgstr "Zkusit znovu"
 #~ msgid "No foods yet — add one to get started"
 #~ msgstr "Zatím zde nejsou žádné potraviny — začněte přidáním první"
 
-#. 0: picked.length
-#. 0: state.foods.length
-#: src/lib/components/reports/loop-analysis/EventCohortBuilder.svelte
-#: src/routes/(authenticated)/food/+page.svelte
-msgid "{0} foods"
-msgstr "{0} potravin"
+#~ msgid "{0} foods"
+#~ msgstr "{0} potravin"
 
 #: src/routes/(authenticated)/food/+page.svelte
 msgid "<0/> Export"
@@ -8102,10 +8129,8 @@ msgstr "<0/> Importovat CSV"
 msgid "<0/> Add food"
 msgstr "<0/> Přidat potravinu"
 
-#. 0: state.foods.length
-#: src/routes/(authenticated)/food/+page.svelte
-msgid "Search {0} foods..."
-msgstr "Hledat v {0} potravinách..."
+#~ msgid "Search {0} foods..."
+#~ msgstr "Hledat v {0} potravinách..."
 
 #: src/lib/components/meals/MealsFilterBar.svelte
 #: src/routes/(authenticated)/food/+page.svelte
@@ -8301,10 +8326,8 @@ msgstr "na {0} {1}"
 #~ msgid "{0} kcal"
 #~ msgstr "{0} kcal"
 
-#. 0: attributionCount; 1: 'treatment' + (attributionCount === 1 ? '' \\: 's')
-#: src/routes/(authenticated)/food/InlineEditor.svelte
-msgid "Used in {0} {1}."
-msgstr "Použito u záznamů léčby: {0}."
+#~ msgid "Used in {0} {1}."
+#~ msgstr "Použito u záznamů léčby: {0}."
 
 #: src/routes/(authenticated)/food/InlineEditor.svelte
 msgid "Delete <0/>? <1/>"
@@ -8634,9 +8657,8 @@ msgstr "Nocturne je open-source platforma pro správu diabetologických dat prov
 msgid "Because Nocturne is self-hosted, we (the Nocturne project developers) do not have access to your data. Specifically:"
 msgstr "Protože je Nocturne provozováno na vašem vlastním serveru, my (vývojáři projektu Nocturne) k vašim datům nemáme přístup. Konkrétně:"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "<0>No analytics:</0> Nocturne does not send usage analytics or telemetry to us by default."
-msgstr "<0>Žádná analytika:</0> Nocturne nám ve výchozím nastavení neposílá analytická data o používání ani telemetrii."
+#~ msgid "<0>No analytics:</0> Nocturne does not send usage analytics or telemetry to us by default."
+#~ msgstr "<0>Žádná analytika:</0> Nocturne nám ve výchozím nastavení neposílá analytická data o používání ani telemetrii."
 
 #~ msgid "<0>No tracking:</0> We don't track your usage, browsing, or behavior."
 #~ msgstr "<0>Žádné sledování:</0> Nesledujeme, jak aplikaci používáte, jak procházíte obsah ani jak se chováte."
@@ -8751,17 +8773,14 @@ msgstr "Další prostřednictvím komunitních pluginů"
 #~ msgid "In the future, Nocturne may offer optional, opt-in features for:"
 #~ msgstr "V budoucnu může Nocturne nabídnout volitelné funkce, které si uživatel sám zapne:"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "<0>Error reporting:</0> Send crash reports and error logs to help us improve Nocturne"
-msgstr "<0>Hlášení chyb:</0> Odesílání hlášení o pádech a protokolů chyb, které nám pomohou Nocturne zlepšovat"
+#~ msgid "<0>Error reporting:</0> Send crash reports and error logs to help us improve Nocturne"
+#~ msgstr "<0>Hlášení chyb:</0> Odesílání hlášení o pádech a protokolů chyb, které nám pomohou Nocturne zlepšovat"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "<0>Anonymous usage analytics:</0> Aggregated, anonymized usage statistics"
-msgstr "<0>Anonymní analytika používání:</0> Agregované a anonymizované statistiky používání"
+#~ msgid "<0>Anonymous usage analytics:</0> Aggregated, anonymized usage statistics"
+#~ msgstr "<0>Anonymní analytika používání:</0> Agregované a anonymizované statistiky používání"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "If we add these features:"
-msgstr "Pokud tyto funkce přidáme:"
+#~ msgid "If we add these features:"
+#~ msgstr "Pokud tyto funkce přidáme:"
 
 #: src/routes/(legal)/privacy/+page.svelte
 msgid "They will be <0>opt-in only</0> - disabled by default"
@@ -8781,9 +8800,8 @@ msgstr "Data budou, kdykoli to bude možné, anonymizována a agregována"
 msgid "No health data or personally identifiable information will be included"
 msgstr "Nebudou zahrnuty žádné zdravotní údaje ani osobně identifikovatelné informace"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "<0>Current status:</0> As of this writing, Nocturne does not include any analytics or error reporting features."
-msgstr "<0>Aktuální stav:</0> V době vzniku tohoto textu Nocturne neobsahuje žádné funkce analytiky ani hlášení chyb."
+#~ msgid "<0>Current status:</0> As of this writing, Nocturne does not include any analytics or error reporting features."
+#~ msgstr "<0>Aktuální stav:</0> V době vzniku tohoto textu Nocturne neobsahuje žádné funkce analytiky ani hlášení chyb."
 
 #~ msgid "6. Your Rights and Data Control"
 #~ msgstr "6. Vaše práva a kontrola nad daty"
@@ -9004,20 +9022,26 @@ msgstr "Nocturne se integruje s různými službami třetích stran pro diabetol
 #: ../portal/src/lib/components/AuroraPool.svelte
 #: ../portal/src/lib/components/features/ConnectorsDemo.svelte
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/help/connectors.svelte.ts
 #: src/routes/(legal)/terms/+page.svelte
 msgid "Dexcom"
 msgstr "Dexcom"
 
 #: ../portal/src/lib/components/AuroraPool.svelte
+#: src/lib/help/connectors.svelte.ts
 #: src/routes/(legal)/terms/+page.svelte
 msgid "FreeStyle Libre"
 msgstr "FreeStyle Libre"
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/help/connectors.svelte.ts
+#: src/lib/help/data-routes.svelte.ts
+#: src/lib/help/data-routes.svelte.ts
 #: src/routes/(legal)/terms/+page.svelte
 msgid "Glooko"
 msgstr "Glooko"
 
+#: src/lib/help/connectors.svelte.ts
 #: src/routes/(legal)/terms/+page.svelte
 msgid "Tidepool"
 msgstr "Tidepool"
@@ -9461,6 +9485,7 @@ msgstr "Naplánované ({0})"
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/reports/loop-analysis/filter-labels.svelte.ts
+#: src/lib/help/dashboard-guide.svelte.ts
 msgid "Overrides"
 msgstr "Dočasné úpravy"
 
@@ -9511,6 +9536,7 @@ msgstr "{0} měření"
 #~ msgstr "Dnes nejsou žádná data"
 
 #: src/lib/components/dashboard/widgets/ConnectionStatusWidget.svelte
+#: src/lib/help/dashboard-guide.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-page.svelte
 msgid "Connection"
 msgstr "Připojení"
@@ -9540,10 +9566,13 @@ msgstr "Léčba"
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
 #: src/lib/components/dashboard/widgets/TrackersWidget.svelte
+#: src/lib/components/help/DashboardExplanation.svelte
 #: src/lib/components/people/PeopleRoster.svelte
 #: src/lib/components/people/people-column-text.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/settings/DashboardRailConfigurator.svelte
+#: src/lib/help/dashboard-guide.svelte.ts
+#: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 #: src/routes/(authenticated)/trackers/+page.svelte
@@ -9628,6 +9657,7 @@ msgid "TDD"
 msgstr "TDD"
 
 #: src/lib/components/reports/year-overview/YearHeatmap.svelte
+#: src/lib/help/settings-meaning.svelte.ts
 msgid "Counts"
 msgstr "Počty"
 
@@ -9916,10 +9946,8 @@ msgstr "Na tomto zařízení není k dispozici"
 msgid "Blocked on this device"
 msgstr "Na tomto zařízení je blokováno"
 
-#. 0: categoryTotal
-#: src/lib/components/tools/packing/supply-category.svelte
-msgid "{0} items"
-msgstr "{0} položek"
+#~ msgid "{0} items"
+#~ msgstr "{0} položek"
 
 #~ msgid "<0/> Snooze Settings"
 #~ msgstr "<0/> Nastavení odložení"
@@ -10376,6 +10404,7 @@ msgstr "{0} o {1}"
 
 #: src/lib/components/reports/ApsStateCard.svelte
 #: src/lib/components/status-pills/LoopPill.svelte
+#: src/lib/help/report-meanings.svelte.ts
 #: src/routes/(authenticated)/compatibility/[id]/+page.svelte
 #: src/routes/(authenticated)/reports/data-quality/rejected-uploads/+page.svelte
 msgid "Reason"
@@ -10479,8 +10508,10 @@ msgstr "Zadejte kód zobrazený na zařízení"
 #~ msgid "Summary <0/>"
 #~ msgstr "Souhrn <0/>"
 
+#. 0: facts.googleHealthDefaultHistoryDays
 #. 0: expiresInDays
 #. 0: count
+#: src/lib/components/help/HelpReference.svelte
 #: src/lib/components/members/CreateInviteCard.svelte
 #: src/lib/components/wrapped/share/card-text.svelte.ts
 msgid "{0} days"
@@ -10838,10 +10869,8 @@ msgstr "Zamítnuto"
 #~ msgid "{0} events"
 #~ msgstr ""
 
-#. 0: pendingCount; 1: pendingCount !== 1 ? 's' \\: ''
-#: src/routes/(authenticated)/reports/data-quality/+page.svelte
-msgid "You have {0} item{1} waiting for review"
-msgstr "Ke kontrole: {0}"
+#~ msgid "You have {0} item{1} waiting for review"
+#~ msgstr "Ke kontrole: {0}"
 
 #~ msgid "Review detected compression lows to improve your statistics accuracy"
 #~ msgstr ""
@@ -11083,10 +11112,8 @@ msgstr "Report vytvořen: {0}"
 #~ msgid "Tight Range"
 #~ msgstr "Úzké cílové rozmezí"
 
-#. 0: dateRangeDisplay; 1: overallStats.totalReadings
-#: src/routes/(authenticated)/reports/glucose-distribution/+page.svelte
-msgid "{0} • {1} readings"
-msgstr "{0} • {1} měření"
+#~ msgid "{0} • {1} readings"
+#~ msgstr "{0} • {1} měření"
 
 #~ msgid "Distribution Chart"
 #~ msgstr "Graf rozložení"
@@ -11143,6 +11170,7 @@ msgstr "PGS"
 msgid "Fluctuation"
 msgstr "Kolísání"
 
+#: src/lib/help/report-meanings.svelte.ts
 #: src/routes/(authenticated)/reports/glucose-distribution/+page.svelte
 msgid "Daily glucose changes"
 msgstr "Denní změny glykémie"
@@ -11577,10 +11605,14 @@ msgstr "Denní průběh počtu kroků s překryvem glykémie"
 #~ msgid "<0/> Step Count Actogram"
 #~ msgstr "<0/> Aktogram počtu kroků"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
+#: src/lib/components/help/HelpHarness.test.svelte
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/wizard/WizardProgress.svelte
 #: src/lib/components/wrapped/slides/headlines.svelte.ts
+#: src/lib/help/data-routes.svelte.ts
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 #: src/lib/utils/data-type-labels.svelte.ts
 #: src/routes/(authenticated)/reports/steps/+page.svelte
@@ -11666,10 +11698,8 @@ msgstr "Odstranění se nezdařilo"
 #~ msgid "Delete {0} Records"
 #~ msgstr "Odstranit záznamy ({0})"
 
-#. 0: rowsToDelete.length; 1: rowsToDelete.length !== 1 ? "s" \\: ""
-#: src/routes/(authenticated)/reports/treatments/+page.svelte
-msgid "Are you sure you want to delete {0} selected record{1}? This action cannot be undone."
-msgstr "Opravdu chcete odstranit vybrané záznamy ({0})? Tuto akci nelze vrátit zpět."
+#~ msgid "Are you sure you want to delete {0} selected record{1}? This action cannot be undone."
+#~ msgstr "Opravdu chcete odstranit vybrané záznamy ({0})? Tuto akci nelze vrátit zpět."
 
 #~ msgid "Selected Records"
 #~ msgstr "Vybrané záznamy"
@@ -11683,10 +11713,8 @@ msgstr "... a dalších {0} záznamů"
 msgid "Failed to delete records"
 msgstr "Záznamy se nepodařilo odstranit"
 
-#. 0: rowsToDelete.length; 1: rowsToDelete.length !== 1 ? "s" \\: ""
-#: src/routes/(authenticated)/reports/treatments/+page.svelte
-msgid "Delete {0} Record{1}"
-msgstr "Odstranit záznamy ({0})"
+#~ msgid "Delete {0} Record{1}"
+#~ msgstr "Odstranit záznamy ({0})"
 
 #: src/routes/(authenticated)/settings/access-requests/+page.svelte
 msgid "Access request approved."
@@ -11796,6 +11824,7 @@ msgstr "Účet – Nastavení – Nocturne"
 msgid "Manage your account and security settings"
 msgstr "Správa účtu a nastavení zabezpečení"
 
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/routes/(authenticated)/settings/account/+page.svelte
 #: src/routes/(unauthenticated)/auth/help/+page.svelte
 msgid "Passkeys"
@@ -12072,7 +12101,9 @@ msgstr "Nastavení způsobu zobrazení grafu"
 msgid "Default chart range"
 msgstr "Výchozí rozsah grafu"
 
+#. 0: period
 #. 0: focusHours
+#: src/lib/components/help/HelpDashboard.svelte
 #: src/routes/(authenticated)/settings/appearance/+page.svelte
 msgid "{0} hours"
 msgstr "{0} h"
@@ -12110,10 +12141,8 @@ msgstr "Výchozí nastavení podle zdroje dat"
 msgid "No source rules configured. All uploads use the default processing."
 msgstr "Nejsou nastavena žádná pravidla pro zdroje. Všechna nahraná data používají výchozí způsob zpracování."
 
-#. 0: sourceDefaults.length; 1: sourceDefaults.length === 1 ? '' \\: 's'
-#: src/routes/(authenticated)/settings/appearance/+page.svelte
-msgid "{0} rule{1} configured"
-msgstr "Nakonfigurovaná pravidla: {0}"
+#~ msgid "{0} rule{1} configured"
+#~ msgstr "Nakonfigurovaná pravidla: {0}"
 
 #: src/routes/(authenticated)/settings/appearance/+page.svelte
 msgid "Configure"
@@ -12142,7 +12171,6 @@ msgstr "Zobrazovat ukazatele sledování"
 #~ msgid "Configure measurement units and display formats"
 #~ msgstr ""
 
-#: src/lib/components/profile/ProfileCreateDialog.svelte
 #: src/lib/components/profile/ProfileEditDialog.svelte
 #: src/routes/(authenticated)/settings/appearance/+page.svelte
 msgid "Blood glucose units"
@@ -12476,10 +12504,8 @@ msgstr "Porovnání"
 #~ msgid "Recommendation on whether it is safe to stop using your Nightscout instance"
 #~ msgstr "Doporučení, zda lze bezpečně přestat používat vaši instanci Nightscoutu"
 
-#. 0: status.recommendation.stabilityDaysRemaining; 1: status.recommendation.stabilityDaysRemaining === 1 ? "day" \\: "days"
-#: src/routes/(authenticated)/settings/migration/NightscoutTransitionStatus.svelte
-msgid "{0} stability {1} remaining"
-msgstr "Zbývající doba ověřování stability: {0} d."
+#~ msgid "{0} stability {1} remaining"
+#~ msgstr "Zbývající doba ověřování stability: {0} d."
 
 #: src/routes/(authenticated)/settings/migration/NightscoutTransitionStatus.svelte
 msgid "Blockers"
@@ -12669,17 +12695,11 @@ msgstr "Role byla úspěšně odstraněna."
 msgid "<0/> Edit"
 msgstr "<0/> Upravit"
 
-#. 0: role.permissions?.length ?? 0; 1: (role.permissions?.length ?? 0) !== 1 ? "s" \\: ""
-#: src/lib/components/members/RolesSection.svelte
-msgid "{0} permission{1}"
-msgstr "Počet oprávnění: {0}"
+#~ msgid "{0} permission{1}"
+#~ msgstr "Počet oprávnění: {0}"
 
-#. 0: role.memberCount ?? 0; 1: (role.memberCount ?? 0) !== 1 ? "s" \\: ""
-#. 0: memberCount; 1: memberCount !== 1 ? "s" \\: ""
-#: src/lib/components/members/RolesSection.svelte
-#: src/routes/(authenticated)/settings/members/+page.svelte
-msgid "<0/> {0} member{1}"
-msgstr "<0/> Členové ({0})"
+#~ msgid "<0/> {0} member{1}"
+#~ msgstr "<0/> Členové ({0})"
 
 #~ msgid "No roles configured. Create a role to get started."
 #~ msgstr "Nejsou nastaveny žádné role. Začněte vytvořením role."
@@ -12760,6 +12780,8 @@ msgid "Chat with developers and other users"
 msgstr "Komunikujte s vývojáři a dalšími uživateli"
 
 #: ../portal/src/lib/components/SiteFooter.svelte
+#: src/lib/components/help/HelpBrowser.svelte
+#: src/lib/components/help/HelpPanel.svelte
 #: src/routes/(authenticated)/community/+page.svelte
 msgid "Documentation"
 msgstr "Dokumentace"
@@ -12883,6 +12905,7 @@ msgstr "Popište, co jste dělali, když k problému došlo..."
 #~ msgid "Privacy Note"
 #~ msgstr "Poznámka k ochraně soukromí"
 
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/routes/(authenticated)/settings/support/+page.svelte
 msgid "About Nocturne"
 msgstr "O Nocturne"
@@ -12934,10 +12957,8 @@ msgstr "Spravujte nastavení terapeutického profilu diabetu"
 msgid "Your therapy settings and insulin parameters"
 msgstr "Vaše nastavení léčby a parametry inzulinu"
 
-#. 0: profileNames.length; 1: profileNames.length !== 1 ? "s" \\: ""
-#: src/routes/(authenticated)/settings/profile/+page.svelte
-msgid "<0/> {0} profile{1}"
-msgstr "<0/> Profily ({0})"
+#~ msgid "<0/> {0} profile{1}"
+#~ msgstr "<0/> Profily ({0})"
 
 #~ msgid "No Profile Found"
 #~ msgstr "Nebyl nalezen žádný profil"
@@ -13050,10 +13071,8 @@ msgstr "Cesta"
 msgid "Your 14-day average insulin use is <0>~{0}u/day</0>."
 msgstr "Vaše průměrná spotřeba inzulinu za posledních 14 dní je <0>~{0} U/den</0>."
 
-#. 0: totalItems
-#: src/routes/(authenticated)/tools/packing/+page.svelte
-msgid "{0} items across your selected supplies"
-msgstr "{0} položek ve vybraných zásobách"
+#~ msgid "{0} items across your selected supplies"
+#~ msgstr "{0} položek ve vybraných zásobách"
 
 #: src/routes/(authenticated)/tools/packing/+page.svelte
 msgid "Enable some supplies above to generate your list"
@@ -13473,6 +13492,8 @@ msgstr "Databáze jídel"
 #: src/lib/components/dashboard/glucose-chart/dialogs/GlucoseInspectionDialog.svelte
 #: src/lib/components/migration/CollectionLanes.svelte
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
+#: src/lib/help/dashboard-guide.svelte.ts
+#: src/lib/help/meanings.svelte.ts
 msgid "Activities"
 msgstr "Aktivity"
 
@@ -13955,6 +13976,7 @@ msgstr "Přidat repozitář Nocturne"
 msgid "In HACS, open the menu and select \"Custom repositories\". Add the Nocturne Home Assistant repository URL and select \"Integration\" as the category."
 msgstr "V HACS otevřete nabídku a vyberte „Custom repositories“. Přidejte adresu URL repozitáře Nocturne pro Home Assistant a jako kategorii zvolte „Integration“."
 
+#: src/lib/help/connectors.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/[connector]/+page.svelte
 msgid "Install the integration"
 msgstr "Nainstalovat integraci"
@@ -14003,6 +14025,7 @@ msgstr "Integrace Discordu"
 msgid "Link your Discord account to query glucose and receive alerts through the Nocturne bot."
 msgstr "Propojte účet Discord, abyste mohli získávat údaje o glykémii a přijímat výstrahy prostřednictvím bota Nocturne."
 
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/routes/(authenticated)/settings/integrations/discord/+page.svelte
 msgid "Linked accounts"
 msgstr "Propojené účty"
@@ -14142,6 +14165,7 @@ msgstr "Váš účet Discord je nyní propojen jako <0/> (označení <1/>). Zač
 #~ msgid "Link failed"
 #~ msgstr "Propojení se nezdařilo"
 
+#: src/lib/help/reading-guides.svelte.ts
 #: src/routes/(authenticated)/alerts/[id]/+page.svelte
 msgid "Condition"
 msgstr "Podmínka"
@@ -14296,6 +14320,7 @@ msgstr "Pravidla výstrah"
 #~ msgstr "Přidejte pravidlo, aby vás Nocturne mohlo upozornit, když se glykémie dostane mimo nastavené rozmezí."
 
 #: src/lib/components/alerts/AlertRuleRow.svelte
+#: src/lib/help/pages.svelte.ts
 #: src/routes/(authenticated)/alerts/[id]/+page.svelte
 msgid "Channels"
 msgstr "Kanály"
@@ -14895,6 +14920,7 @@ msgid "FAQ"
 msgstr "Časté dotazy"
 
 #: ../portal/src/lib/components/SiteFooter.svelte
+#: src/lib/help/workflows.svelte.ts
 msgid "Getting Started"
 msgstr "Začínáme"
 
@@ -14905,6 +14931,7 @@ msgstr "Instalace"
 
 #: ../portal/src/lib/components/SiteFooter.svelte
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 #: src/lib/navigation/settings-navigation.svelte.ts
 #: src/routes/(authenticated)/community/+page.svelte
@@ -15686,6 +15713,7 @@ msgstr "Načítání"
 #~ msgstr "Otevřít denní přehled pro tento den"
 
 #: src/lib/components/alerts/ReplayPanel.svelte
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 msgid "Day in review"
 msgstr "Denní přehled"
@@ -16101,6 +16129,8 @@ msgid "Move device down in priority"
 msgstr "Posunout zařízení níže v prioritě"
 
 #: src/lib/components/patient/PatientDeviceManager.svelte
+#: src/lib/help/settings-meaning.svelte.ts
+#: src/lib/help/settings.svelte.ts
 msgid "Discovered sources"
 msgstr "Nalezené zdroje"
 
@@ -16164,6 +16194,7 @@ msgstr "Vytvořte odkaz ke sdílení. Po přihlášení může pozvánku přijmo
 
 #: src/lib/components/members/MembershipRequestsCard.svelte
 #: src/lib/components/members/MembershipRequestsCard.svelte
+#: src/lib/help/settings.svelte.ts
 msgid "Membership requests"
 msgstr "Žádosti o členství"
 
@@ -16221,6 +16252,8 @@ msgstr "Přiřadit role"
 
 #: src/lib/components/members/PublicAccessCard.svelte
 #: src/lib/components/members/PublicAccessCard.svelte
+#: src/lib/help/settings-meaning.svelte.ts
+#: src/lib/help/settings.svelte.ts
 msgid "Public access"
 msgstr "Veřejný přístup"
 
@@ -16308,10 +16341,8 @@ msgstr "<0/> Zobrazit"
 #~ msgid "System roles are managed by Nocturne and can't be changed."
 #~ msgstr "Systémové role spravuje Nocturne a nelze je měnit."
 
-#. 0: deleteMemberCount; 1: deleteMemberCount !== 1 ? "s" \\: ""
-#: src/lib/components/members/RolesSection.svelte
-msgid "This role is currently assigned to {0} member{1}. They will lose any permissions granted by this role."
-msgstr "Tuto roli aktuálně používá počet členů: {0}. Odebráním role ztratí oprávnění, která jim poskytuje."
+#~ msgid "This role is currently assigned to {0} member{1}. They will lose any permissions granted by this role."
+#~ msgstr "Tuto roli aktuálně používá počet členů: {0}. Odebráním role ztratí oprávnění, která jim poskytuje."
 
 #~ msgid "Introduce yourself to the site owner so they know who you are."
 #~ msgstr "Představte se vlastníkovi instance, aby věděl, kdo jste."
@@ -16482,6 +16513,7 @@ msgstr "Všechny ostatní relace byly odhlášeny."
 
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/settings/ActiveSessions.svelte
+#: src/lib/help/settings-meaning.svelte.ts
 msgid "Sessions"
 msgstr "Relace"
 
@@ -16709,10 +16741,8 @@ msgstr "{0} min"
 msgid "Browser, screen size, route, and locale are always included. Toggle additional info below:"
 msgstr "Prohlížeč, velikost obrazovky, aktuální stránka a jazykové nastavení jsou zahrnuty vždy. Další informace lze zapnout níže:"
 
-#. 0: food.portions; 1: food.portions !== 1 ? "s" \\: ""
-#: src/lib/components/treatments/FoodEntryDetails.svelte
-msgid "{0} portion{1}"
-msgstr "Počet porcí: {0}"
+#~ msgid "{0} portion{1}"
+#~ msgstr "Počet porcí: {0}"
 
 #~ msgid "Add Record"
 #~ msgstr "Přidat záznam"
@@ -16732,8 +16762,9 @@ msgstr "Zaznamenat novou položku typu {0}."
 msgid "Log carbs without creating a food entry. The note will be saved with this entry."
 msgstr "Zaznamenat sacharidy bez vytvoření položky v databázi potravin. Poznámka se uloží spolu se záznamem."
 
-#~ msgid "Reading"
-#~ msgstr ""
+#: src/lib/components/help/HelpReference.svelte
+msgid "Reading"
+msgstr ""
 
 #: src/lib/components/trackers/ReservoirReportDialog.svelte
 msgid "Current level"
@@ -17163,6 +17194,7 @@ msgstr "Plynulý přechod"
 msgid "Single color"
 msgstr "Jedna barva"
 
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/routes/(authenticated)/settings/appearance/+page.svelte
 msgid "Line color mode"
 msgstr "Barevný režim čáry"
@@ -17181,6 +17213,7 @@ msgstr "Barevný režim bodů"
 #~ msgid "Deviation"
 #~ msgstr ""
 
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/routes/(authenticated)/settings/appearance/+page.svelte
 msgid "Area fill"
 msgstr "Výplň plochy"
@@ -17334,6 +17367,7 @@ msgstr "Opětovný import byl zahájen."
 msgid "Re-import failed."
 msgstr "Opětovný import se nezdařil."
 
+#: src/lib/help/settings.svelte.ts
 #: src/routes/(authenticated)/settings/patient/+page.svelte
 #: src/routes/(authenticated)/settings/timezone/+page.svelte
 msgid "Timezone history"
@@ -17353,6 +17387,7 @@ msgstr "Historie časových pásem"
 msgid "Delete entry"
 msgstr "Odstranit záznam"
 
+#: src/lib/help/reading-guides.svelte.ts
 #: src/routes/(authenticated)/settings/timezone/+page.svelte
 msgid "Add a location change"
 msgstr "Přidat změnu polohy"
@@ -17439,6 +17474,8 @@ msgstr "Nocturne je bezplatný open-source software vytvořený lidmi s diabetem
 #~ msgid "Weight History - Settings - Nocturne"
 #~ msgstr "Historie hmotnosti – Nastavení – Nocturne"
 
+#: src/lib/components/help/HelpReference.svelte
+#: src/lib/help/settings.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 #: src/routes/(authenticated)/settings/patient/+page.svelte
 #: src/routes/(authenticated)/settings/weight/+page.svelte
@@ -17631,6 +17668,8 @@ msgstr "Kdy"
 
 #: src/lib/components/reports/sensor-integrity/ClusterTable.svelte
 #: src/lib/components/reports/sensor-integrity/HypoAfterNoiseLog.svelte
+#: src/lib/help/report-meanings.svelte.ts
+#: src/lib/help/reports.svelte.ts
 #: src/routes/(authenticated)/reports/data-quality/compression-lows/+page.svelte
 msgid "Confidence"
 msgstr "Spolehlivost"
@@ -17683,12 +17722,8 @@ msgstr "Doba do minima"
 msgid "Insulin in window"
 msgstr "Inzulin v období"
 
-#. 0: selectedDataSources.length
-#. 0: otherSources.length
-#: src/lib/components/reports/year-overview/YearOverviewFilters.svelte
-#: src/routes/(authenticated)/settings/connectors/+page.svelte
-msgid "{0} sources"
-msgstr "Zdroje: {0}"
+#~ msgid "{0} sources"
+#~ msgstr "Zdroje: {0}"
 
 #~ msgid "<0/> Basal Insulin"
 #~ msgstr "<0/> Bazální inzulin"
@@ -17859,6 +17894,7 @@ msgstr "Obnovit pozice synchronizace pro {0}?"
 #~ msgid "Signal Integrity - Nocturne Reports"
 #~ msgstr "Integrita signálu – reporty Nocturne"
 
+#: src/lib/help/report-meanings.svelte.ts
 #: src/routes/(authenticated)/reports/data-quality/sensor-integrity/+page.svelte
 msgid "Daily overview"
 msgstr "Denní přehled"
@@ -17887,6 +17923,7 @@ msgstr "Hypoglykémie po označeném období"
 msgid "Lows recorded within 3 hours of a flagged window, and any insulin dosed during the window."
 msgstr "Nízké hodnoty zaznamenané do 3 hodin po označeném období a veškerý inzulin podaný během tohoto období."
 
+#: src/lib/help/report-meanings.svelte.ts
 #: src/routes/(authenticated)/reports/data-quality/sensor-integrity/+page.svelte
 msgid "Flagged windows"
 msgstr "Označená období"
@@ -17976,8 +18013,10 @@ msgstr "Tandem"
 msgid "Omnipod"
 msgstr "Omnipod"
 
-#~ msgid "MyFitnessPal"
-#~ msgstr ""
+#: src/lib/help/connectors.svelte.ts
+#: src/lib/help/data-routes.svelte.ts
+msgid "MyFitnessPal"
+msgstr ""
 
 #~ msgid "Sugarmate"
 #~ msgstr ""
@@ -17991,8 +18030,9 @@ msgstr "Omnipod"
 #~ msgid "GlucoTracker"
 #~ msgstr ""
 
-#~ msgid "Home Assistant"
-#~ msgstr ""
+#: src/lib/help/connectors.svelte.ts
+msgid "Home Assistant"
+msgstr ""
 
 #~ msgid "SourceGraphic"
 #~ msgstr ""
@@ -18416,6 +18456,7 @@ msgstr "Oura"
 #~ msgstr ""
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/settings-navigation.svelte.ts
 #: src/routes/(authenticated)/people/teams/[teamId]/+layout.svelte
 #: src/routes/(authenticated)/settings/admin/invites/+page.svelte
@@ -18440,10 +18481,8 @@ msgstr "Hledat konektory"
 msgid "{0} coming soon"
 msgstr "Připravujeme: {0}"
 
-#. 0: activeMatches; 1: activeMatches === 1 ? "" \\: "es"
-#: ../portal/src/lib/components/features/ConnectorsDemo.svelte
-msgid "{0} match{1}"
-msgstr "Počet shod: {0}"
+#~ msgid "{0} match{1}"
+#~ msgstr "Počet shod: {0}"
 
 #. 0: activeMatches
 #: ../portal/src/lib/components/features/ConnectorsDemo.svelte
@@ -19675,10 +19714,8 @@ msgstr "Data sledování nejsou dostupná, proto se nezobrazují výměny infuzn
 #~ msgid "Toggle {0}"
 #~ msgstr "Přepnout {0}"
 
-#. 0: rangeLabel; 1: Math.round(personalRange.inRangePercent ?? 0)
-#: src/routes/(authenticated)/reports/+page.svelte
-msgid "Your range: {0} · {1}% of time"
-msgstr "Vaše rozmezí: {0} · {1} % času"
+#~ msgid "Your range: {0} · {1}% of time"
+#~ msgstr "Vaše rozmezí: {0} · {1} % času"
 
 #~ msgid "Consensus target: at least 70%"
 #~ msgstr ""
@@ -19751,6 +19788,7 @@ msgstr "{0} · posledních 14 dní"
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/wrapped/slides/Coda.svelte
 #: src/lib/components/wrapped/slides/names.svelte.ts
+#: src/lib/help/report-meanings.svelte.ts
 #: src/lib/utils/insight-messages.svelte.ts
 #: src/routes/(authenticated)/reports/+page.svelte
 #: src/routes/(authenticated)/reports/executive-summary/+page.svelte
@@ -20355,6 +20393,7 @@ msgstr "{0} % v úzkém cílovém rozmezí"
 #: ../portal/src/routes/docs/+page.svelte
 #: src/lib/components/settings/ApiReference.svelte
 #: src/lib/components/settings/ApiReference.svelte
+#: src/lib/help/settings.svelte.ts
 msgid "API reference"
 msgstr "Dokumentace API"
 
@@ -20672,10 +20711,8 @@ msgstr "Samsung"
 msgid "{0} · includes estimated"
 msgstr "{0} · včetně odhadovaných"
 
-#. 0: tirNightsCount; 1: tirNightsCount === 1 ? "" \\: "s"
-#: src/routes/(authenticated)/reports/sleep/+page.svelte
-msgid "{0} night{1} with CGM"
-msgstr "Nocí s CGM: {0}"
+#~ msgid "{0} night{1} with CGM"
+#~ msgstr "Nocí s CGM: {0}"
 
 #. 0: Math.round(sleepSummary?.coveragePct ?? 0)
 #. 0: Math.round(sleepSummary?.nightsWithHypoPct ?? 0)
@@ -20761,12 +20798,8 @@ msgstr "Odstranit ukázková měření a léčbu vytvořenou pro demonstraci apl
 msgid "Platform default"
 msgstr "Výchozí nastavení platformy"
 
-#. 0: mutations.length; 1: mutationsTotal
-#. 0: reads.length; 1: readsTotal
-#: src/routes/(authenticated)/settings/audit/+page.svelte
-#: src/routes/(authenticated)/settings/audit/+page.svelte
-msgid "Showing the {0} most recent of {1} entries in this range. Narrow the dates to see the rest."
-msgstr "Zobrazeno {0} nejnovějších z celkem {1} záznamů v tomto období. Pro zobrazení dalších zúžte rozsah dat."
+#~ msgid "Showing the {0} most recent of {1} entries in this range. Narrow the dates to see the rest."
+#~ msgstr "Zobrazeno {0} nejnovějších z celkem {1} záznamů v tomto období. Pro zobrazení dalších zúžte rozsah dat."
 
 #: src/routes/(authenticated)/settings/admin/+page.svelte
 msgid "Failed to delete provider."
@@ -21048,6 +21081,7 @@ msgstr "Bdění"
 
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/reports/sleep/SleepCompositionChart.svelte
+#: src/lib/help/meanings.svelte.ts
 #: src/routes/(authenticated)/reports/sleep/+page.svelte
 #: src/routes/(authenticated)/reports/sleep/[date]/+page.svelte
 msgid "Sleep score"
@@ -21175,6 +21209,7 @@ msgstr "Shoda"
 #~ msgid "{0} against {1}, readings matched within {2} minutes."
 #~ msgstr ""
 
+#: src/lib/help/chart-lessons.svelte.ts
 #: src/routes/(authenticated)/reports/data-quality/cgm-comparison/+page.svelte
 #: src/routes/(authenticated)/reports/data-quality/cgm-comparison/+page.svelte
 msgid "Paired readings"
@@ -21203,10 +21238,8 @@ msgstr "V toleranci {0} {1} nebo 15 %"
 msgid "No paired readings in this range at this tolerance."
 msgstr "V tomto období nebyla při zadané toleranci nalezena žádná spárovaná měření."
 
-#. 0: comparison.deviceAName; 1: comparison.readingCountA; 2: comparison.unpairedCountA; 3: comparison.deviceBName; 4: comparison.readingCountB; 5: comparison.unpairedCountB
-#: src/routes/(authenticated)/reports/data-quality/cgm-comparison/+page.svelte
-msgid "{0}: {1} readings, {2} unpaired. {3}: {4} readings, {5} unpaired."
-msgstr "{0}: {1} měření, {2} nespárovaných. {3}: {4} měření, {5} nespárovaných."
+#~ msgid "{0}: {1} readings, {2} unpaired. {3}: {4} readings, {5} unpaired."
+#~ msgstr "{0}: {1} měření, {2} nespárovaných. {3}: {4} měření, {5} nespárovaných."
 
 #~ msgid "Each point is one matched pair; the dashed line is where the two read the same value."
 #~ msgstr "Každý bod představuje jednu spárovanou dvojici; přerušovaná čára označuje shodnou hodnotu obou senzorů."
@@ -21483,11 +21516,13 @@ msgstr "Zvýšená"
 #: src/lib/components/alerts/alert-labels.svelte.ts
 #: src/lib/components/calendar/CalendarHeader.svelte
 #: src/lib/components/dashboard/glucose-chart/chart-labels.svelte.ts
+#: src/lib/components/help/HelpDashboard.svelte
 #: src/lib/components/people/PeopleRoster.svelte
 #: src/lib/components/people/WallLegend.svelte
 #: src/lib/components/people/attention-phrases.svelte.ts
 #: src/lib/components/people/people-sort-text.svelte.ts
 #: src/lib/components/reports/TIRStackedChart.svelte
+#: src/lib/help/reference.svelte.ts
 #: src/routes/(authenticated)/reports/agp/+page.svelte
 #: src/routes/(authenticated)/reports/ehba1c/+page.svelte
 #: src/routes/(authenticated)/reports/glucose-distribution/+page.svelte
@@ -21551,6 +21586,7 @@ msgid "Lab result (not included in the calculation)"
 msgstr "Laboratorní výsledek (není zahrnut do výpočtu)"
 
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
+#: src/lib/help/reports.svelte.ts
 #: src/routes/(authenticated)/reports/ehba1c/+page.svelte
 msgid "Lab results"
 msgstr "Laboratorní výsledky"
@@ -22035,28 +22071,22 @@ msgstr "Ukládání…"
 #~ msgid "<0/> Clear drafts"
 #~ msgstr "<0/> Vymazat koncepty"
 
-#. 0: drafts.size || ""; 1: drafts.size === 1 ? "" \\: "s"
-#: src/routes/(authenticated)/community/translations/[locale]/+page.svelte
-msgid "<0/> Submit {0} draft{1}"
-msgstr "<0/> Odeslat koncepty ({0})"
+#~ msgid "<0/> Submit {0} draft{1}"
+#~ msgstr "<0/> Odeslat koncepty ({0})"
 
 #: src/routes/(authenticated)/community/translations/[locale]/+page.svelte
 msgid "<0/> Loading catalogs…"
 msgstr "<0/> Načítání katalogů…"
 
-#. 0: submitResult.remaining; 1: submitResult.remaining === 1 ? "" \\: "s"
-#: src/routes/(authenticated)/community/translations/[locale]/+page.svelte
-msgid "· {0} draft{1} kept"
-msgstr "· zachované koncepty: {0}"
+#~ msgid "· {0} draft{1} kept"
+#~ msgstr "· zachované koncepty: {0}"
 
 #: src/routes/(authenticated)/community/translations/[locale]/+page.svelte
 msgid "Contribution submitted"
 msgstr "Příspěvek odeslán"
 
-#. 0: submitResult.applied; 1: submitResult.applied === 1 ? "" \\: "s"
-#: src/routes/(authenticated)/community/translations/[locale]/+page.svelte
-msgid "{0} translation{1} proposed <0/>"
-msgstr "Navržené překlady: {0} <0/>"
+#~ msgid "{0} translation{1} proposed <0/>"
+#~ msgstr "Navržené překlady: {0} <0/>"
 
 #: src/routes/(authenticated)/community/translations/[locale]/+page.svelte
 msgid "View the pull request"
@@ -22096,10 +22126,8 @@ msgstr "<0/> Odeslat"
 msgid "Clear all drafts?"
 msgstr "Vymazat všechny koncepty?"
 
-#. 0: drafts.size; 1: drafts.size === 1 ? "" \\: "s"; 2: languageLabel
-#: src/routes/(authenticated)/community/translations/[locale]/+page.svelte
-msgid "All {0} draft{1} for {2} will be deleted. This cannot be undone."
-msgstr "Všechny koncepty pro {2} ({0}) budou odstraněny. Tuto akci nelze vrátit zpět."
+#~ msgid "All {0} draft{1} for {2} will be deleted. This cannot be undone."
+#~ msgstr "Všechny koncepty pro {2} ({0}) budou odstraněny. Tuto akci nelze vrátit zpět."
 
 #: src/routes/(authenticated)/community/translations/[locale]/+page.svelte
 msgid "Clear drafts"
@@ -22269,12 +22297,12 @@ msgstr "Tisk"
 msgid "Glucose target range {0}"
 msgstr "Cílové rozmezí glykémie {0}"
 
-#. 0: bg(targetRange.low)
+#. 0: bgText(targetRange.low)
 #: src/lib/components/ambulatory-glucose-profile/AmbulatoryGlucoseProfile.svelte
 msgid "Low {0}"
 msgstr "Nízká {0}"
 
-#. 0: bg(targetRange.high)
+#. 0: bgText(targetRange.high)
 #: src/lib/components/ambulatory-glucose-profile/AmbulatoryGlucoseProfile.svelte
 msgid "High {0}"
 msgstr "Vysoká {0}"
@@ -22372,9 +22400,11 @@ msgstr "Zobrazeno v mmol/mol (IFCC)"
 #~ msgid "Est. A1c (DCCT %)"
 #~ msgstr ""
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/constants/scope-labels.svelte.ts
+#: src/lib/help/data-routes.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 #: src/lib/utils/data-type-labels.svelte.ts
 #: src/routes/(authenticated)/reports/heart-rate/+page.svelte
@@ -22668,10 +22698,12 @@ msgid "Frequently asked questions"
 msgstr "Časté dotazy"
 
 #: src/lib/components/dashboard/RecentEntriesCard.svelte
+#: src/lib/help/dashboard-guide.svelte.ts
 msgid "Recent readings"
 msgstr "Poslední měření"
 
 #: src/lib/components/dashboard/RecentTreatmentsCard.svelte
+#: src/lib/help/dashboard-guide.svelte.ts
 msgid "Recent treatments"
 msgstr "Poslední záznamy"
 
@@ -22713,12 +22745,14 @@ msgid "Coefficient of variation"
 msgstr "Variační koeficient"
 
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
+#: src/lib/help/report-meanings.svelte.ts
 #: src/lib/utils/insight-messages.svelte.ts
 #: src/routes/(authenticated)/reports/+page.svelte
 msgid "Time below range"
 msgstr "Čas pod cílovým rozmezím"
 
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
+#: src/lib/help/report-meanings.svelte.ts
 #: src/routes/(authenticated)/reports/+page.svelte
 msgid "Typical day"
 msgstr "Typický den"
@@ -22817,10 +22851,8 @@ msgstr "Nad rozmezím"
 msgid "· {0} pending"
 msgstr "· čeká: {0}"
 
-#. 0: acceptedCount
-#: src/routes/(authenticated)/reports/data-quality/+page.svelte
-msgid "{0} events<0/>"
-msgstr "Události: {0}<0/>"
+#~ msgid "{0} events<0/>"
+#~ msgstr "Události: {0}<0/>"
 
 #. 0: committed.b.label
 #: src/routes/(authenticated)/reports/comparison/ComparisonReport.svelte
@@ -22887,6 +22919,7 @@ msgstr "<0/>Léčba"
 msgid "<0/>All reports"
 msgstr "<0/>Všechny reporty"
 
+#: src/lib/help/meanings.svelte.ts
 #: src/routes/(authenticated)/reports/heart-rate/+page.svelte
 msgid "Resting estimate"
 msgstr "Odhad klidové hodnoty"
@@ -22898,6 +22931,7 @@ msgstr "Odhad klidové hodnoty"
 msgid "U/day"
 msgstr "U/den"
 
+#: src/lib/help/report-meanings.svelte.ts
 #: src/routes/(authenticated)/reports/site-change-impact/+page.svelte
 msgid "What to look for"
 msgstr "Na co se zaměřit"
@@ -22923,6 +22957,7 @@ msgstr "Průměrná délka spánku"
 msgid "Nights tracked"
 msgstr "Sledované noci"
 
+#: src/lib/help/meanings.svelte.ts
 #: src/routes/(authenticated)/reports/sleep/+page.svelte
 msgid "Dawn rise"
 msgstr "Ranní vzestup"
@@ -23119,6 +23154,7 @@ msgstr "Zjistěte, co ovlivňuje vaši glykémii"
 #: src/lib/components/alerts/RuleBuilderLeafEditor.svelte
 #: src/lib/components/alerts/RuleBuilderLeafEditor.svelte
 #: src/lib/components/reports/custom/workspace/ReportWorkspace.svelte
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 msgid "Comparison"
 msgstr "Porovnání"
@@ -23196,23 +23232,17 @@ msgstr "Funguje vaše léčba?"
 #~ msgid "Pump battery trends and longevity"
 #~ msgstr "Vývoj baterie pumpy a její výdrž"
 
-#: src/lib/components/shared/SkippedRecordsNote.svelte
-msgid "1 record was not added again because you had deleted it."
-msgstr "1 záznam nebyl znovu přidán, protože jste jej dříve odstranili."
+#~ msgid "1 record was not added again because you had deleted it."
+#~ msgstr "1 záznam nebyl znovu přidán, protože jste jej dříve odstranili."
 
-#. 0: formatNumber(deleted)
-#: src/lib/components/shared/SkippedRecordsNote.svelte
-msgid "{0} records were not added again because you had deleted them."
-msgstr "Záznamy nebyly znovu přidány, protože jste je dříve odstranili. Počet: {0}."
+#~ msgid "{0} records were not added again because you had deleted them."
+#~ msgstr "Záznamy nebyly znovu přidány, protože jste je dříve odstranili. Počet: {0}."
 
-#: src/lib/components/shared/SkippedRecordsNote.svelte
-msgid "1 record was not added because Nocturne does not store that kind of record."
-msgstr "1 záznam nebyl přidán, protože Nocturne tento typ záznamu neukládá."
+#~ msgid "1 record was not added because Nocturne does not store that kind of record."
+#~ msgstr "1 záznam nebyl přidán, protože Nocturne tento typ záznamu neukládá."
 
-#. 0: formatNumber(unsupported)
-#: src/lib/components/shared/SkippedRecordsNote.svelte
-msgid "{0} records were not added because Nocturne does not store that kind of record."
-msgstr "Záznamy nebyly přidány, protože Nocturne tento typ záznamu neukládá. Počet: {0}."
+#~ msgid "{0} records were not added because Nocturne does not store that kind of record."
+#~ msgstr "Záznamy nebyly přidány, protože Nocturne tento typ záznamu neukládá. Počet: {0}."
 
 #: src/lib/components/alerts/RuleBuilderLeafEditor.svelte
 msgid "Profile time zone"
@@ -23440,12 +23470,14 @@ msgstr "Během této relace nebyla zaznamenána žádná nízká hodnota trvají
 #: src/lib/components/alerts/alert-labels.svelte.ts
 #: src/lib/components/calendar/CalendarHeader.svelte
 #: src/lib/components/dashboard/glucose-chart/chart-labels.svelte.ts
+#: src/lib/components/help/HelpDashboard.svelte
 #: src/lib/components/people/PeopleRoster.svelte
 #: src/lib/components/people/WallLegend.svelte
 #: src/lib/components/people/attention-phrases.svelte.ts
 #: src/lib/components/people/people-sort-text.svelte.ts
 #: src/lib/components/reports/TIRStackedChart.svelte
 #: src/lib/components/reports/sleep/single-night/OvernightLowsCard.svelte
+#: src/lib/help/reference.svelte.ts
 #: src/routes/(authenticated)/reports/agp/+page.svelte
 #: src/routes/(authenticated)/reports/glucose-distribution/+page.svelte
 #: src/routes/(authenticated)/settings/appearance/+page.svelte
@@ -23583,6 +23615,7 @@ msgid "No compared hour went below range on {0} or more days."
 msgstr "Žádná porovnávaná hodina nebyla pod rozmezím v {0} nebo více dnech."
 
 #: src/lib/components/reports/hourly-patterns/HourlyGlance.svelte
+#: src/lib/help/report-meanings.svelte.ts
 msgid "At a glance"
 msgstr "Stručný přehled"
 
@@ -23651,6 +23684,7 @@ msgstr "Hodina"
 #: src/lib/components/dashboard/glucose-chart/dialogs/GlucoseInspectionDialog.svelte
 #: src/lib/components/people/WallLegend.svelte
 #: src/lib/components/reports/TIRStackedChart.svelte
+#: src/lib/help/reference.svelte.ts
 #: src/routes/(authenticated)/reports/executive-summary/+page.svelte
 #: src/routes/(authenticated)/reports/glucose-distribution/+page.svelte
 #: src/routes/(authenticated)/reports/glucose-distribution/+page.svelte
@@ -23734,6 +23768,7 @@ msgstr "Hodiny se řídí časovým pásmem nastaveným v profilu ({0})."
 msgid "How to read this report"
 msgstr "Jak číst tento report"
 
+#: src/lib/help/report-meanings.svelte.ts
 #: src/routes/(authenticated)/reports/hourly-stats/+page.svelte
 msgid "Which hours are compared"
 msgstr "Které hodiny se porovnávají"
@@ -23908,11 +23943,13 @@ msgstr "<0/> Skupina"
 msgid "<0/> Condition"
 msgstr "<0/> Podmínka"
 
+#: src/lib/help/pages.svelte.ts
 #: src/routes/(authenticated)/settings/admin/tenants/+page.svelte
 msgid "Tenants"
 msgstr "Tenanty"
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/help/settings.svelte.ts
 msgid "Translations"
 msgstr "Překlady"
 
@@ -24001,6 +24038,10 @@ msgstr "min zpět"
 
 #: src/lib/components/connectors/AddConnectionDialog.svelte
 #: src/lib/components/connectors/AddConnectionDialog.svelte
+#: src/lib/components/help/HelpReference.svelte
+#: src/lib/help/connectors.svelte.ts
+#: src/lib/help/data-routes.svelte.ts
+#: src/lib/help/data-routes.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/+page.svelte
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-page.svelte
 msgid "Google Health"
@@ -24431,6 +24472,7 @@ msgstr "Nalezené typy dat a způsob jejich využití v Nocturne"
 msgid "{0}/{1} selected"
 msgstr "Vybráno {0}/{1}"
 
+#: src/lib/components/help/HelpReference.svelte
 #: src/routes/(authenticated)/settings/connectors/google-health/GoogleHealthCategoryTable.svelte
 msgid "Data type"
 msgstr "Typ dat"
@@ -24647,96 +24689,119 @@ msgstr "Vynecháním bind-data override se deklarované úložiště vrátí zp�
 #~ msgid "One or more connectors failed; review the connector details and retry the failed range."
 #~ msgstr "Jeden nebo více konektorů selhalo; zkontrolujte jejich podrobnosti a zkuste znovu neúspěšné období."
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Sleep sessions and stages"
 msgstr "Spánkové relace a fáze"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Active energy burned"
 msgstr "Aktivně spálená energie"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Total calories"
 msgstr "Celkové kalorie"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Distance"
 msgstr "Vzdálenost"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Floors"
 msgstr "Vystoupaná patra"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Workouts"
 msgstr "Tréninky"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Body fat"
 msgstr "Tělesný tuk"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Height"
 msgstr "Výška"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Nutrition log"
 msgstr "Záznam výživy"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Hydration"
 msgstr "Hydratace"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/lib/constants/scope-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Blood glucose"
 msgstr "Glykémie"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Oxygen saturation"
 msgstr "Saturace kyslíkem"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Heart rate variability"
 msgstr "Variabilita srdeční frekvence"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Resting heart rate"
 msgstr "Klidová srdeční frekvence"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Daily oxygen saturation"
 msgstr "Denní saturace kyslíkem"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Daily respiratory rate"
 msgstr "Denní dechová frekvence"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Sleep respiratory rate"
 msgstr "Dechová frekvence ve spánku"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Core body temperature"
 msgstr "Tělesná teplota"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Menstrual period"
 msgstr "Menstruace"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Ovulation test"
 msgstr "Ovulační test"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Cervical mucus"
 msgstr "Cervikální hlen"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Sexual activity"
 msgstr "Sexuální aktivita"
 
+#: src/lib/components/connectors/google-health-labels.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Unknown data type"
 msgstr "Neznámý typ dat"
@@ -25290,10 +25355,8 @@ msgstr "Záznamy za posledních {0} dní"
 #~ msgid "{0} records in total"
 #~ msgstr "Celkem záznamů: {0}"
 
-#. 0: formatNumber(stream.totalRecords); 1: windowDays
-#: src/routes/(authenticated)/settings/connectors/+page.svelte
-msgid "{0} records in the last {1} days"
-msgstr "Záznamy za posledních {1} dní: {0}"
+#~ msgid "{0} records in the last {1} days"
+#~ msgstr "Záznamy za posledních {1} dní: {0}"
 
 #~ msgid "Unable to load the content"
 #~ msgstr "Obsah se nepodařilo načíst"
@@ -25310,10 +25373,8 @@ msgstr "Záznamy za posledních {1} dní: {0}"
 #~ msgid "There is one way into this account. Add a second passkey, link a sign-in method, or save recovery codes, which are one-time codes you can type in if you lose your device."
 #~ msgstr "Tento účet má pouze jeden způsob přihlášení. Přidejte druhý přístupový klíč, propojte další způsob přihlášení nebo si uložte obnovovací kódy – jednorázové kódy, které můžete zadat při ztrátě zařízení."
 
-#. 0: successfulConnectors; 1: totalConnectors
-#: src/lib/components/connectors/ManualSyncDialog.svelte
-msgid "{0} of {1} connectors synced"
-msgstr "Synchronizované konektory: {0} z {1}"
+#~ msgid "{0} of {1} connectors synced"
+#~ msgstr "Synchronizované konektory: {0} z {1}"
 
 #. 0: result.durationMs
 #. 0: ms
@@ -25360,14 +25421,11 @@ msgstr "Na tomto serveru Nocturne není zapnuto"
 msgid "Not connected"
 msgstr "Nepřipojeno"
 
-#: src/routes/(authenticated)/settings/connectors/google-health/GoogleHealthSyncProgress.svelte
-msgid "1 Google page read for this data type"
-msgstr "Pro tento typ dat načtena 1 stránka Googlu"
+#~ msgid "1 Google page read for this data type"
+#~ msgstr "Pro tento typ dat načtena 1 stránka Googlu"
 
-#. 0: status.syncPagesRead
-#: src/routes/(authenticated)/settings/connectors/google-health/GoogleHealthSyncProgress.svelte
-msgid "{0} Google pages read for this data type"
-msgstr "Pro tento typ dat načteno stránek Googlu: {0}"
+#~ msgid "{0} Google pages read for this data type"
+#~ msgstr "Pro tento typ dat načteno stránek Googlu: {0}"
 
 #: src/routes/(authenticated)/settings/connectors/google-health/google-health-copy.svelte.ts
 msgid "Connect Google Health first."
@@ -25572,22 +25630,17 @@ msgstr "Vyžaduje kontrolu"
 #~ msgid "Part of this rule's conditions is malformed, so the rule may not alert as set. Edit its conditions and save it."
 #~ msgstr "Část podmínek tohoto pravidla má neplatný formát, takže upozornění nemusí fungovat podle nastavení. Upravte podmínky a pravidlo znovu uložte."
 
-#. 0: needsReview
-#: src/routes/(authenticated)/alerts/+page.svelte
-msgid "{0} alert rules need review."
-msgstr "Pravidla upozornění vyžadující kontrolu: {0}."
+#~ msgid "{0} alert rules need review."
+#~ msgstr "Pravidla upozornění vyžadující kontrolu: {0}."
 
 #~ msgid "{0} An update changed or turned off rules set up in an older format, or their conditions may not alert as set. They are marked below."
 #~ msgstr "{0} Aktualizace změnila nebo vypnula pravidla vytvořená ve starším formátu, případně jejich podmínky nemusí fungovat podle původního nastavení. Dotčená pravidla jsou označena níže."
 
-#: src/lib/components/shared/SkippedRecordsNote.svelte
-msgid "1 record could not be stored. It is listed under"
-msgstr "1 záznam se nepodařilo uložit. Najdete jej v části"
+#~ msgid "1 record could not be stored. It is listed under"
+#~ msgstr "1 záznam se nepodařilo uložit. Najdete jej v části"
 
-#. 0: formatNumber(refused)
-#: src/lib/components/shared/SkippedRecordsNote.svelte
-msgid "{0} records could not be stored. They are listed under"
-msgstr "Záznamy se nepodařilo uložit. Počet: {0}. Najdete je v části"
+#~ msgid "{0} records could not be stored. They are listed under"
+#~ msgstr "Záznamy se nepodařilo uložit. Počet: {0}. Najdete je v části"
 
 #~ msgid "Rejected Uploads"
 #~ msgstr "Odmítnuté záznamy"
@@ -26089,6 +26142,7 @@ msgstr "Celkem"
 
 #: src/lib/components/reports/InsulinDeliveryChart.svelte
 #: src/lib/components/reports/InsulinDeliveryChart.svelte
+#: src/lib/help/chart-lessons.svelte.ts
 #: src/routes/(authenticated)/reports/idp/+page.svelte
 msgid "Scheduled basal rate"
 msgstr "Plánovaná bazální rychlost"
@@ -26210,6 +26264,7 @@ msgstr "Každou hranici barvy umístěte mezi její sousední hranice{0}."
 msgid "Focus {0}–{1} {2}"
 msgstr "Rozsah zaměření {0}–{1} {2}"
 
+#: src/lib/components/help/HelpReference.svelte
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 msgid "Band"
 msgstr ""
@@ -26361,6 +26416,8 @@ msgstr "Každý graf zobrazuje všechny dny v období na jedné 24hodinové ose.
 #: src/lib/components/reports/loop-analysis/DailyProfileBody.svelte
 #: src/lib/components/reports/loop-analysis/EventResponseBody.svelte
 #: src/lib/components/reports/loop-analysis/SlotDays.svelte
+#: src/lib/help/report-meanings.svelte.ts
+#: src/lib/help/reports.svelte.ts
 msgid "Net loop correction"
 msgstr "Čistá korekce uzavřeným systémem"
 
@@ -26449,6 +26506,8 @@ msgid "Each chart shows a value for each hour of the day. Use these charts to fi
 msgstr "Každý graf zobrazuje hodnotu pro jednotlivé hodiny dne. Pomocí grafů zjistíte, kdy uzavřený systém zastavuje nebo omezuje podávání inzulinu. Výběrem hodiny zobrazíte pouze mezery, které v ní začaly."
 
 #: src/lib/coach-marks/copy.svelte.ts
+#: src/lib/help/report-meanings.svelte.ts
+#: src/lib/help/reports.svelte.ts
 msgid "Gaps"
 msgstr "Mezery"
 
@@ -26540,6 +26599,7 @@ msgstr "Podklady k nastavení"
 msgid "Report body"
 msgstr "Obsah zprávy"
 
+#: src/lib/components/layout/AppSidebarHarness.test.svelte
 #: src/lib/components/layout/ReportFilterExtensionProbe.test-harness.svelte
 msgid "Report filter"
 msgstr "Filtr zprávy"
@@ -26989,6 +27049,7 @@ msgstr "U za hodinu"
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/reports/loop-analysis/DailyProfileBody.svelte
 #: src/lib/components/reports/loop-analysis/EventResponseBody.svelte
+#: src/lib/help/dashboard-guide.svelte.ts
 msgid "Insulin on board"
 msgstr "Aktivní inzulin (IOB)"
 
@@ -27011,6 +27072,7 @@ msgstr "Většinou vypočteno z dávek"
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/reports/loop-analysis/DailyProfileBody.svelte
 #: src/lib/components/reports/loop-analysis/EventResponseBody.svelte
+#: src/lib/help/dashboard-guide.svelte.ts
 msgid "Carbs on board"
 msgstr "Aktivní sacharidy (COB)"
 
@@ -27022,6 +27084,7 @@ msgstr "V tomto období nejsou žádná data COB"
 msgid "Mostly calculated from carbs"
 msgstr "Většinou vypočteno ze sacharidů"
 
+#: src/lib/components/help/HelpChartExample.svelte
 #: src/lib/components/reports/loop-analysis/DailyProfileBody.svelte
 msgid "U per day"
 msgstr "U za den"
@@ -27348,6 +27411,8 @@ msgstr "Pouze v porovnávaném období"
 #: src/lib/components/reports/loop-analysis/HorizonErrorChart.svelte
 #: src/lib/components/reports/loop-analysis/PredictionAccuracyBody.svelte
 #: src/lib/components/reports/loop-analysis/PredictionContextTable.svelte
+#: src/lib/help/report-meanings.svelte.ts
+#: src/lib/help/report-meanings.svelte.ts
 msgid "Bias"
 msgstr "Odchylka"
 
@@ -28217,6 +28282,7 @@ msgstr "Vyšší bazální dávka znamená více inzulinu za hodinu."
 #: src/lib/components/profile/RawMmolSchedulesAlert.svelte
 #: src/lib/components/reports/loop-analysis/SettingsEvidenceBody.svelte
 #: src/lib/components/schedule/ProfileSchedules.svelte
+#: src/lib/help/settings-meaning.svelte.ts
 msgid "Insulin sensitivity (ISF)"
 msgstr "Citlivost na inzulin (ISF)"
 
@@ -28299,6 +28365,7 @@ msgid "The loop's own sensitivity ratio by hour, in Loop health <0/>"
 msgstr "Vlastní poměr citlivosti smyčky podle hodiny, ve Zdraví smyčky <0/>"
 
 #: src/lib/components/reports/loop-analysis/SettingsEvidenceBody.svelte
+#: src/lib/help/report-meanings.svelte.ts
 msgid "Middle half"
 msgstr "Prostřední polovina"
 
@@ -28422,6 +28489,7 @@ msgid "Drop to window end"
 msgstr "Pokles do konce okna"
 
 #: src/lib/components/reports/loop-analysis/event-labels.svelte.ts
+#: src/lib/help/report-meanings.svelte.ts
 msgid "Lowest glucose"
 msgstr "Nejnižší glukóza"
 
@@ -28513,6 +28581,7 @@ msgid "Isolated events only"
 msgstr "Pouze izolované události"
 
 #: src/lib/components/reports/loop-analysis/filter-labels.svelte.ts
+#: src/lib/help/reports.svelte.ts
 msgid "Only rises with extra loop insulin"
 msgstr "Pouze vzestupy s dodatečným inzulinem ze smyčky"
 
@@ -28601,6 +28670,7 @@ msgid "This page shows your glucose, basal, loop corrections, insulin on board (
 msgstr "Tato stránka zobrazuje glukózu, bazální inzulin, korekce smyčky, inzulin na palubě (IOB) a sacharidy na palubě (COB) v jednotlivých časech dne."
 
 #: src/lib/components/reports/loop-analysis/loop-analysis-pages.svelte.ts
+#: src/lib/help/reports.svelte.ts
 msgid "This page aligns your glucose and insulin on meals, corrections and other events. It shows the time before and after each event."
 msgstr "Tato stránka zarovnává hodnoty glukózy a inzulinu podle jídel, korekcí a dalších událostí. Zobrazuje období před každou událostí i po ní."
 
@@ -28609,6 +28679,7 @@ msgid "This page compares the glucose predictions of the loop with the glucose r
 msgstr "Tato stránka porovnává předpovědi glukózy smyčkou s následnými naměřenými hodnotami glukózy."
 
 #: src/lib/components/reports/loop-analysis/loop-analysis-pages.svelte.ts
+#: src/lib/help/reports.svelte.ts
 msgid "This page shows how much of the time the loop was closed, why it stopped and how frequently it reached its limits."
 msgstr "Tato stránka ukazuje, jak dlouho byla smyčka uzavřená, proč se zastavila a jak často dosahovala svých limitů."
 
@@ -30353,6 +30424,8 @@ msgstr "{0} · {1} g/den · průměrně {2} g/záznam"
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
+#: src/lib/help/reports.svelte.ts
+#: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 #: src/lib/navigation/settings-navigation.svelte.ts
 #: src/routes/(authenticated)/settings/data-quality/+page.svelte
@@ -30510,6 +30583,7 @@ msgstr "Zastaralá data senzoru"
 
 #: src/lib/components/alerts/factText.svelte.ts
 #: src/lib/components/alerts/summarizeCondition.svelte.ts
+#: src/lib/help/meanings.svelte.ts
 msgid "Predicted glucose"
 msgstr "Předpovězená glukóza"
 
@@ -32308,6 +32382,7 @@ msgstr "O kolik jedna jednotka inzulinu sníží glukózu."
 #: src/lib/components/schedule/TargetRangeCard.svelte
 #: src/lib/components/schedule/TargetRangeCard.svelte
 #: src/lib/components/schedule/TargetRangeCard.svelte
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/routes/(unauthenticated)/setup/(guided)/therapy/TherapyEntry.svelte
 msgid "Target range"
 msgstr "Cílový rozsah"
@@ -32439,6 +32514,8 @@ msgstr "Využito"
 msgid "{0}% of {1}"
 msgstr "{0} % z {1}"
 
+#: src/lib/help/settings-meaning.svelte.ts
+#: src/lib/help/settings.svelte.ts
 #: src/routes/(authenticated)/settings/admin/tenants/+page.svelte
 msgid "Database capacity"
 msgstr "Kapacita databáze"
@@ -32516,6 +32593,7 @@ msgid "Manage sharing"
 msgstr "Spravovat sdílení"
 
 #: src/lib/constants/scope-labels.svelte.ts
+#: src/lib/help/settings.svelte.ts
 msgid "Guest links"
 msgstr "Odkazy pro hosty"
 
@@ -32581,17 +32659,20 @@ msgid "Test endpoint compatibility"
 msgstr "Otestovat kompatibilitu koncových bodů"
 
 #: src/lib/components/rbac/permission-categories.svelte.ts
+#: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 #: src/lib/navigation/settings-navigation.svelte.ts
 #: src/routes/(authenticated)/settings/patient/+page.svelte
 msgid "Patient record"
 msgstr "Záznam pacienta"
 
-#~ msgid "Notifications & trackers"
-#~ msgstr ""
+#: src/lib/help/settings.svelte.ts
+msgid "Notifications & trackers"
+msgstr ""
 
-#~ msgid "Active access"
-#~ msgstr ""
+#: src/lib/help/settings.svelte.ts
+msgid "Active access"
+msgstr ""
 
 #: src/lib/navigation/settings-navigation.svelte.ts
 #: src/routes/(authenticated)/settings/connectors/+page.svelte
@@ -32599,6 +32680,7 @@ msgid "Connectors & apps"
 msgstr "Konektory a aplikace"
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/settings-navigation.svelte.ts
 #: src/routes/(authenticated)/settings/members/+page.svelte
 msgid "Sharing & privacy"
@@ -32607,21 +32689,25 @@ msgstr "Sdílení a soukromí"
 #~ msgid "Support & community"
 #~ msgstr ""
 
-#~ msgid "Tenant management"
-#~ msgstr ""
+#: src/lib/help/settings.svelte.ts
+msgid "Tenant management"
+msgstr ""
 
 #: src/lib/navigation/report-navigation.svelte.ts
 msgid "The big picture"
 msgstr "Celkový přehled"
 
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 msgid "Executive summary"
 msgstr "Souhrn pro vedení"
 
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 msgid "Glucose profile (AGP)"
 msgstr "Profil glukózy (AGP)"
 
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 #: src/routes/(authenticated)/reports/executive-summary/+page.svelte
 msgid "Glucose distribution"
@@ -32631,18 +32717,22 @@ msgstr "Rozložení glukózy"
 msgid "Patterns & trends"
 msgstr "Vzorce a trendy"
 
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 msgid "Year overview"
 msgstr "Roční přehled"
 
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 msgid "Day-by-day view"
 msgstr "Přehled po jednotlivých dnech"
 
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 msgid "Week to week"
 msgstr "Týden po týdnu"
 
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 msgid "Hourly patterns"
 msgstr "Hodinové vzorce"
@@ -32673,6 +32763,7 @@ msgstr "Poznatky o léčbě"
 msgid "Treatment log"
 msgstr "Záznamy léčby"
 
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 msgid "Basal rate analysis"
 msgstr "Analýza bazální dávky"
@@ -32681,10 +32772,12 @@ msgstr "Analýza bazální dávky"
 msgid "Basal analysis"
 msgstr "Analýza bazálního inzulinu"
 
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 msgid "Insulin delivery"
 msgstr "Podávání inzulinu"
 
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 msgid "Site change impact"
 msgstr "Vliv změny místa"
@@ -32693,6 +32786,7 @@ msgstr "Vliv změny místa"
 msgid "Insulin dosing profile"
 msgstr "Profil dávkování inzulinu"
 
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 msgid "Loop analysis"
 msgstr "Analýza smyčky"
@@ -32701,22 +32795,27 @@ msgstr "Analýza smyčky"
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
 #: src/lib/components/wrapped/slides/headlines.svelte.ts
 #: src/lib/components/wrapped/slides/names.svelte.ts
+#: src/lib/help/reports.svelte.ts
+#: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 #: src/routes/(authenticated)/reports/data-quality/+page.svelte
 msgid "Compression lows"
 msgstr "Kompresní poklesy"
 
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 #: src/routes/(authenticated)/reports/data-quality/+page.svelte
 msgid "Signal integrity"
 msgstr "Integrita signálu"
 
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 #: src/routes/(authenticated)/reports/data-quality/+page.svelte
 msgid "CGM comparison"
 msgstr "Porovnání CGM"
 
 #: src/lib/components/shared/SkippedRecordsNote.svelte
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 #: src/routes/(authenticated)/reports/data-quality/+page.svelte
 #: src/routes/(authenticated)/reports/data-quality/rejected-uploads/+page.svelte
@@ -32873,6 +32972,8 @@ msgid "<0/> Notification history"
 msgstr "<0/> Historie oznámení"
 
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
+#: src/lib/help/dashboard-guide.svelte.ts
+#: src/lib/help/meanings.svelte.ts
 msgid "Pump modes"
 msgstr ""
 
@@ -32910,13 +33011,11 @@ msgstr "Zásady ochrany osobních údajů"
 msgid "4. Third-party services and connectors"
 msgstr "4. Služby a konektory třetích stran"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "5. Optional analytics and error reporting"
-msgstr "5. Volitelné analytické údaje a hlášení chyb"
+#~ msgid "5. Optional analytics and error reporting"
+#~ msgstr "5. Volitelné analytické údaje a hlášení chyb"
 
-#: src/routes/(legal)/privacy/+page.svelte
-msgid "In the future, Nocturne will possibly offer optional, opt-in features for:"
-msgstr "Nocturne může v budoucnu nabídnout volitelné funkce, které bude možné výslovně zapnout, pro tyto účely:"
+#~ msgid "In the future, Nocturne will possibly offer optional, opt-in features for:"
+#~ msgstr "Nocturne může v budoucnu nabídnout volitelné funkce, které bude možné výslovně zapnout, pro tyto účely:"
 
 #: src/routes/(legal)/privacy/+page.svelte
 msgid "6. Your rights and data control"
@@ -33029,6 +33128,7 @@ msgid "Session expires"
 msgstr "Platnost relace vyprší"
 
 #: src/lib/components/account/UserProfileCard.svelte
+#: src/lib/help/settings-meaning.svelte.ts
 msgid "Account details"
 msgstr "Podrobnosti účtu"
 
@@ -33038,6 +33138,7 @@ msgstr "<0/> Zpět do nastavení"
 
 #: src/lib/components/admin/IdentityProvidersTabContent.svelte
 #: src/lib/components/admin/OidcProvidersTabContent.svelte
+#: src/lib/help/settings-meaning.svelte.ts
 msgid "Identity providers"
 msgstr "Poskytovatelé identity"
 
@@ -33069,6 +33170,7 @@ msgid "Client secret"
 msgstr "Tajný klíč klienta"
 
 #: src/lib/components/admin/OidcProviderDialog.svelte
+#: src/lib/help/settings.svelte.ts
 msgid "Default roles"
 msgstr "Výchozí role"
 
@@ -33162,6 +33264,8 @@ msgid "<0/> Access data"
 msgstr "<0/> Přístup k datům"
 
 #: src/lib/components/auth/RecoveryCodes.svelte
+#: src/lib/help/settings-meaning.svelte.ts
+#: src/lib/help/settings.svelte.ts
 #: src/routes/(unauthenticated)/auth/help/+page.svelte
 #: src/routes/(unauthenticated)/start/+page@.svelte
 msgid "Recovery codes"
@@ -33378,6 +33482,7 @@ msgid "No runtime configuration available"
 msgstr "Není k dispozici žádná konfigurace za běhu"
 
 #: src/lib/components/connectors/ConnectorSetup.svelte
+#: src/lib/help/settings-meaning.svelte.ts
 msgid "Sync capabilities"
 msgstr "Možnosti synchronizace"
 
@@ -33638,6 +33743,7 @@ msgstr "Maximální bazální dávka změněna"
 #: src/lib/components/therapy-timeline/TimelineStage.svelte
 #: src/lib/components/therapy-timeline/VersionRibbon.svelte
 #: src/lib/constants/device-event-types.svelte.ts
+#: src/lib/help/settings.svelte.ts
 msgid "Profile switch"
 msgstr "Přepnutí profilu"
 
@@ -33680,6 +33786,7 @@ msgid "Is announcement"
 msgstr "Je ohlášeno"
 
 #: src/lib/components/food/FoodFields.svelte
+#: src/lib/help/meanings.svelte.ts
 msgid "Glycemic index"
 msgstr "Glykemický index"
 
@@ -33903,21 +34010,17 @@ msgstr "Vytvořit roli"
 msgid "View role"
 msgstr "Zobrazit roli"
 
-#: src/lib/components/profile/ProfileCreateDialog.svelte
-msgid "<0/> Create new profile"
-msgstr "<0/> Vytvořit nový profil"
+#~ msgid "<0/> Create new profile"
+#~ msgstr "<0/> Vytvořit nový profil"
 
-#: src/lib/components/profile/ProfileCreateDialog.svelte
-msgid "Profile name *"
-msgstr "Název profilu *"
+#~ msgid "Profile name *"
+#~ msgstr "Název profilu *"
 
-#: src/lib/components/profile/ProfileCreateDialog.svelte
-msgid "Profile icon"
-msgstr "Ikona profilu"
+#~ msgid "Profile icon"
+#~ msgstr "Ikona profilu"
 
-#: src/lib/components/profile/ProfileCreateDialog.svelte
-msgid "Create profile"
-msgstr "Vytvořit profil"
+#~ msgid "Create profile"
+#~ msgstr "Vytvořit profil"
 
 #. 0: editedStoreName ?? "Unknown"
 #: src/lib/components/profile/ProfileEditDialog.svelte
@@ -34243,6 +34346,7 @@ msgid "<0/> Run deduplication"
 msgstr "<0/> Spustit odstranění duplicit"
 
 #: src/lib/components/settings/DataMaintenanceCard.svelte
+#: src/lib/help/settings-meaning.svelte.ts
 msgid "Deduplicate records"
 msgstr "Odstranit duplicity záznamů"
 
@@ -34517,6 +34621,7 @@ msgid "Notification schedule (adjusted)"
 msgstr "Plán upozornění (upravený)"
 
 #: src/lib/components/trackers/tracker-notification-editor.svelte
+#: src/lib/help/settings.svelte.ts
 msgid "Notification thresholds"
 msgstr "Prahové hodnoty upozornění"
 
@@ -34782,6 +34887,7 @@ msgstr "Sjednocený rozdíl"
 msgid "Authorize a device"
 msgstr "Autorizovat zařízení"
 
+#: src/lib/help/settings.svelte.ts
 #: src/routes/(authenticated)/oauth/device/+page.svelte
 #: src/routes/(authenticated)/oauth/device/+page.svelte
 msgid "Link a device"
@@ -34877,6 +34983,7 @@ msgstr "Průměrná glukóza"
 #~ msgid "Carb-to-insulin ratio"
 #~ msgstr ""
 
+#: src/lib/help/report-meanings.svelte.ts
 #: src/routes/(authenticated)/reports/executive-summary/+page.svelte
 msgid "CGM active time"
 msgstr "Doba aktivního CGM"
@@ -34900,6 +35007,7 @@ msgstr "Rozpoznejte měření, která mohou pocházet ze senzoru, nikoli odráž
 msgid "Data quality categories"
 msgstr "Kategorie kvality dat"
 
+#: src/lib/help/report-meanings.svelte.ts
 #: src/routes/(authenticated)/reports/data-quality/+page.svelte
 msgid "Review now"
 msgstr "Zkontrolovat nyní"
@@ -35015,6 +35123,7 @@ msgstr "{0} úzké rozmezí"
 msgid "Distribution statistics"
 msgstr "Statistiky rozložení"
 
+#: src/lib/help/report-meanings.svelte.ts
 #: src/routes/(authenticated)/reports/glucose-distribution/+page.svelte
 msgid "Hourly distribution"
 msgstr "Hodinové rozložení"
@@ -35246,6 +35355,7 @@ msgstr "Všechna zařízení"
 msgid "Charge patterns"
 msgstr "Vzorce nabíjení"
 
+#: src/lib/help/report-meanings.svelte.ts
 #: src/routes/(authenticated)/reports/battery/+page.svelte
 msgid "Time distribution"
 msgstr "Rozložení v čase"
@@ -35313,11 +35423,13 @@ msgid "Access requests - Settings - Nocturne"
 msgstr "Žádosti o přístup – Nastavení – Nocturne"
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/settings-navigation.svelte.ts
 #: src/routes/(authenticated)/settings/access-requests/+page.svelte
 msgid "Access requests"
 msgstr "Žádosti o přístup"
 
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/routes/(authenticated)/settings/account/+page.svelte
 msgid "Authenticator apps"
 msgstr "Ověřovací aplikace"
@@ -35355,6 +35467,7 @@ msgstr "<0/> Poskytovatelé identity <1/>"
 msgid "Invalid request"
 msgstr "Neplatný požadavek"
 
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/routes/(authenticated)/oauth/consent/+page.svelte
 msgid "Additional permissions"
 msgstr "Další oprávnění"
@@ -35491,6 +35604,7 @@ msgstr "<0/> Vytvořit odkaz s pozvánkou"
 msgid "Failed to revoke invite. Try again."
 msgstr "Pozvánku se nepodařilo zrušit. Zkuste to znovu."
 
+#: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/settings-navigation.svelte.ts
 #: src/routes/(authenticated)/settings/audit/+page.svelte
 #: src/routes/(authenticated)/settings/members/+page.svelte
@@ -35509,6 +35623,7 @@ msgstr "<0/> Plán spánku"
 msgid "<0/> Compression low detection"
 msgstr "<0/> Detekce kompresních poklesů"
 
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/routes/(authenticated)/settings/migration/NightscoutTransitionStatus.svelte
 #: src/routes/(authenticated)/settings/migration/NightscoutTransitionStatus.svelte
 msgid "Safe to disconnect"
@@ -35554,8 +35669,9 @@ msgstr "Přejít do nastavení konektoru <0/>"
 #~ msgid "Data migration - Settings - Nocturne"
 #~ msgstr ""
 
-#~ msgid "Data migration"
-#~ msgstr ""
+#: src/lib/help/settings.svelte.ts
+msgid "Data migration"
+msgstr ""
 
 #~ msgid "Migration configuration detected"
 #~ msgstr "Byla zjištěna konfigurace migrace"
@@ -35660,6 +35776,7 @@ msgstr "Přístup k datům <0/>"
 msgid "Patient record - Settings - Nocturne"
 msgstr "Záznam pacienta – Nastavení – Nocturne"
 
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/routes/(authenticated)/settings/patient/+page.svelte
 msgid "Clinical information"
 msgstr "Klinické informace"
@@ -35719,6 +35836,7 @@ msgstr "Poznámka k soukromí"
 msgid "API endpoint"
 msgstr "Koncový bod API"
 
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/routes/(authenticated)/settings/migration/NightscoutTransitionStatus.svelte
 #: src/routes/(authenticated)/settings/support/+page.svelte
 msgid "API compatibility"
@@ -36412,6 +36530,7 @@ msgstr "Chyba při načítání nočního přehledu"
 msgid "<0/> Sleep & overnight"
 msgstr "<0/> Spánek a noc"
 
+#: src/lib/help/meanings.svelte.ts
 #: src/routes/(authenticated)/reports/sleep/[date]/+page.svelte
 msgid "Overnight time in range"
 msgstr "Noční doba v cílovém rozmezí"
@@ -36681,6 +36800,7 @@ msgstr "<0/> Stavové štítky"
 #: src/lib/components/settings/DashboardRailConfigurator.svelte
 #: src/lib/components/status-pills/LegacyAgePill.test-host.svelte
 #: src/lib/components/status-pills/StatusRail.svelte
+#: src/lib/help/dashboard-guide.svelte.ts
 msgid "Status pills"
 msgstr "Stavové štítky"
 
@@ -37021,9 +37141,11 @@ msgstr "Doba používání: {0}. Začátek od poslední výměny: {1}."
 msgid "<0/> Create trackers"
 msgstr "<0/> Vytvořit sledovače"
 
+#: src/lib/components/help/HelpDashboard.svelte
 #: src/lib/components/trackers/TrackerCoversField.svelte
 #: src/lib/components/trackers/legacy-kind-label.svelte.ts
 #: src/lib/components/trackers/wizard/templates.svelte.ts
+#: src/lib/help/dashboard-examples.svelte.ts
 msgid "Infusion site"
 msgstr "Infuzní místo"
 
@@ -37746,6 +37868,7 @@ msgid "Uploader battery"
 msgstr "Baterie vysílače"
 
 #: src/lib/components/dashboard/widgets/CurrentGlucoseWidget.svelte
+#: src/lib/help/dashboard-guide.svelte.ts
 msgid "Current glucose"
 msgstr "Aktuální glukóza"
 
@@ -38197,6 +38320,7 @@ msgid "Do the guided setup checklist again."
 msgstr "Znovu projít průvodce nastavením."
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/settings-navigation.svelte.ts
 #: src/routes/(authenticated)/settings/site/+page.svelte
 msgid "Site details"
@@ -38819,6 +38943,7 @@ msgid "BasalInjections"
 msgstr ""
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/settings-navigation.svelte.ts
 #: src/routes/(authenticated)/settings/admin/invites/+page.svelte
 msgid "Invite people"
@@ -39256,6 +39381,7 @@ msgstr ""
 msgid "WARNING: Move your apps to the site address before you invite people"
 msgstr ""
 
+#: src/lib/help/reading-guides.svelte.ts
 #: src/routes/(authenticated)/settings/admin/invites/+page.svelte
 msgid "Make a link"
 msgstr ""
@@ -39559,6 +39685,7 @@ msgid "Transmitter / Sensor Insert"
 msgstr ""
 
 #: src/lib/constants/entry-category-labels.svelte.ts
+#: src/lib/help/dashboard-guide.svelte.ts
 #: src/lib/utils/data-type-labels.svelte.ts
 msgid "Device events"
 msgstr ""
@@ -41688,6 +41815,7 @@ msgstr ""
 msgid "Edit alert"
 msgstr ""
 
+#: src/lib/help/reading-guides.svelte.ts
 #: src/routes/(authenticated)/alerts/[id]/+page.svelte
 msgid "Name and severity"
 msgstr ""
@@ -42207,6 +42335,7 @@ msgid "Skip to main content"
 msgstr ""
 
 #: src/lib/components/reports/ReportPageSwitcher.svelte
+#: src/lib/help/reports.svelte.ts
 #: src/lib/navigation/report-navigation.svelte.ts
 msgid "Custom reports"
 msgstr ""
@@ -42309,6 +42438,7 @@ msgid "No custom reports. <0/>"
 msgstr ""
 
 #: src/lib/components/command-palette/command-palette-items.svelte.ts
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/routes/(authenticated)/reports/custom/+page.svelte
 msgid "Actions"
 msgstr ""
@@ -42577,6 +42707,9 @@ msgstr ""
 msgid "Dates to show"
 msgstr ""
 
+#: src/lib/help/reading-guides.svelte.ts
+#: src/lib/help/reading-guides.svelte.ts
+#: src/lib/help/reading-guides.svelte.ts
 #: src/routes/(authenticated)/reports/custom/[id]/+page.svelte
 msgid "Choose dates"
 msgstr ""
@@ -43212,6 +43345,7 @@ msgid "A food that Nocturne could not load"
 msgstr ""
 
 #: src/lib/components/reports/custom/workspace/FoodPicker.svelte
+#: src/lib/help/reading-guides.svelte.ts
 msgid "Find a food"
 msgstr ""
 
@@ -43564,6 +43698,7 @@ msgstr ""
 
 #: src/lib/components/reports/custom/workspace/SignalChips.svelte
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
+#: src/lib/help/report-meanings.svelte.ts
 msgid "Bars"
 msgstr ""
 
@@ -44077,6 +44212,7 @@ msgid "Pump connection"
 msgstr ""
 
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
+#: src/lib/help/meanings.svelte.ts
 msgid "Sleep stages"
 msgstr ""
 
@@ -44447,6 +44583,7 @@ msgstr ""
 #: src/lib/components/people/PeopleRoster.svelte
 #: src/lib/components/people/people-column-text.svelte.ts
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
+#: src/lib/help/reports.svelte.ts
 #: src/routes/(authenticated)/reports/agp/+page.svelte
 msgid "Time in ranges"
 msgstr ""
@@ -44456,6 +44593,8 @@ msgid "On board"
 msgstr ""
 
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
+#: src/lib/help/report-meanings.svelte.ts
+#: src/lib/help/report-meanings.svelte.ts
 msgid "Totals"
 msgstr ""
 
@@ -44643,6 +44782,7 @@ msgid "Spread"
 msgstr ""
 
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
+#: src/lib/help/report-meanings.svelte.ts
 msgid "Stacked bars"
 msgstr ""
 
@@ -44655,6 +44795,7 @@ msgid "Lowest to highest"
 msgstr ""
 
 #: src/lib/components/reports/custom/workspace/vocabulary-words.svelte.ts
+#: src/lib/help/report-meanings.svelte.ts
 msgid "Markers"
 msgstr ""
 
@@ -45289,6 +45430,7 @@ msgstr ""
 #: src/lib/components/teams/TeamGroupDetail.svelte
 #: src/lib/components/teams/TeamPeopleList.svelte
 #: src/lib/components/teams/TeamTabs.svelte
+#: src/lib/help/pages.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 #: src/routes/(authenticated)/people/teams/[teamId]/+layout.svelte
 msgid "People"
@@ -45331,6 +45473,7 @@ msgstr ""
 msgid "Glucose, {0}"
 msgstr ""
 
+#: src/lib/components/help/HelpDashboard.svelte
 #: src/lib/components/people/PeopleRoster.svelte
 #: src/lib/components/people/people-column-text.svelte.ts
 #: src/lib/components/people/people-sort-text.svelte.ts
@@ -48970,6 +49113,7 @@ msgstr ""
 msgid "Leave the dates empty to import all data."
 msgstr ""
 
+#: src/lib/help/settings-meaning.svelte.ts
 #: src/routes/(authenticated)/settings/migration/NightscoutTransitionStatus.svelte
 msgid "Migration status"
 msgstr ""
@@ -51327,6 +51471,7 @@ msgstr ""
 msgid "Calibrations"
 msgstr ""
 
+#: src/lib/help/dashboard-guide.svelte.ts
 #: src/lib/utils/data-type-labels.svelte.ts
 msgid "Basal injections"
 msgstr ""
@@ -53276,6 +53421,7 @@ msgid "Each step starts after more repeats, and uses a higher level, than the st
 msgstr ""
 
 #: src/lib/components/alerts/RepeatSection.svelte
+#: src/lib/help/meanings.svelte.ts
 msgid "Levels"
 msgstr ""
 
@@ -54129,6 +54275,7 @@ msgid "If the browser lets it, the clock keeps the screen on while the clock is 
 msgstr ""
 
 #: src/lib/components/clock/ClockScreenSetupDialog.svelte
+#: src/lib/help/meanings.svelte.ts
 msgid "Who can see it"
 msgstr ""
 
@@ -54236,6 +54383,7 @@ msgstr ""
 #: src/lib/components/people/PersonGoals.svelte
 #: src/lib/components/people/ReviewRow.svelte
 #: src/lib/components/people/people-column-text.svelte.ts
+#: src/lib/help/pages.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 msgid "Goals"
 msgstr ""
@@ -57365,7 +57513,7 @@ msgstr ""
 msgid "Each dot is one day, placed by its readings at midnight and at noon. On the bright ones, the two were the same."
 msgstr ""
 
-#. 0: goal
+#. 0: formatNumber(goal)
 #: src/routes/(authenticated)/reports/agp/+page.svelte
 msgid "Goal: less than {0}%"
 msgstr ""
@@ -57384,7 +57532,7 @@ msgstr ""
 msgid "High and very high"
 msgstr ""
 
-#. 0: targets.targetTIR
+#. 0: formatNumber(targets.targetTIR)
 #: src/routes/(authenticated)/reports/agp/+page.svelte
 msgid "Goal: {0}% or more"
 msgstr ""
@@ -57407,7 +57555,7 @@ msgstr ""
 msgid "Low and very low"
 msgstr ""
 
-#. 0: bg(targets.targetMeanGlucose); 1: bgLabel()
+#. 0: formatNumber(meanGoal); 1: bgLabel()
 #: src/routes/(authenticated)/reports/agp/+page.svelte
 msgid "Goal: less than {0} {1}"
 msgstr ""
@@ -57420,7 +57568,7 @@ msgstr ""
 msgid "Glucose variability (%CV)"
 msgstr ""
 
-#. 0: targets.targetCV
+#. 0: formatNumber(targets.targetCV)
 #: src/routes/(authenticated)/reports/agp/+page.svelte
 msgid "Goal: {0}% or less"
 msgstr ""
@@ -67172,4 +67320,31 @@ msgstr ""
 
 #: src/lib/help/settings.svelte.ts
 msgid "A team membership does not grant access to every person's records. Each person's site controls what the team and its members may see. Some controls are available only to managers."
+msgstr ""
+
+#: src/lib/components/ambulatory-glucose-profile/AmbulatoryGlucoseProfile.svelte
+#: src/lib/components/ambulatory-glucose-profile/AmbulatoryGlucoseProfile.svelte
+msgid "Personal low"
+msgstr ""
+
+#: src/lib/components/ambulatory-glucose-profile/AmbulatoryGlucoseProfile.svelte
+#: src/lib/components/ambulatory-glucose-profile/AmbulatoryGlucoseProfile.svelte
+msgid "Personal high"
+msgstr ""
+
+#: src/lib/components/ambulatory-glucose-profile/AmbulatoryGlucoseProfile.svelte
+msgid "Personal target range"
+msgstr ""
+
+#: src/lib/components/alerts/RepeatSection.svelte
+msgid "This channel does not send, so it does not get the first alert."
+msgstr ""
+
+#: src/lib/components/alerts/RepeatSection.svelte
+msgid "No level 0 channel sends, so the first alert goes to the next level that has a channel that sends."
+msgstr ""
+
+#. 0: rangeLabel; 1: Math.round(personalRange.inRangePercent ?? 0)
+#: src/routes/(authenticated)/reports/+page.svelte
+msgid "Personal range: {0} · {1}% of time"
 msgstr ""

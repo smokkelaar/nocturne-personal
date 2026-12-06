@@ -3,17 +3,14 @@ using Nocturne.Core.Models;
 namespace Nocturne.API.Services.ChartData;
 
 /// <summary>
-/// The upper limit of a basal axis: at least 2.5 times the scheduled rate, or
-/// <see cref="UnscheduledMax"/> where no schedule is in force, never below the highest rate drawn,
-/// and always positive so chart coordinates remain defined.
+/// The upper limit of a basal axis: the highest of the delivered rates and the scheduled rates
+/// drawn with them, and 0 for an empty series. A non-empty zero-rate series
+/// needs a positive scale so the chart can draw suspension intervals.
 /// </summary>
 internal static class BasalAxis
 {
-    public const double UnscheduledMax = 2.5;
-    public const double MinimumAxisMax = 0.1;
+    private const double ZeroRateAxisMax = 0.1;
 
-    public static double MaxRate(double? scheduledRate, IReadOnlyCollection<BasalPoint> series) =>
-        Math.Max(MinimumAxisMax, Math.Max(
-            scheduledRate * 2.5 ?? UnscheduledMax,
-            series.Count > 0 ? series.Max(b => b.Rate) : 0));
+    public static double MaxRate(IReadOnlyCollection<BasalPoint> series) =>
+        series.Count > 0 ? Math.Max(ZeroRateAxisMax, series.Max(b => Math.Max(b.Rate, b.ScheduledRate ?? 0))) : 0;
 }

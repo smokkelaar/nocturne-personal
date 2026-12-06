@@ -232,6 +232,7 @@
           id="insulin-concentration"
           type="number"
           bind:value={concentration}
+          required
           step={100}
           min={100}
           class="flex-1"

@@ -162,6 +162,44 @@ describe("TreatmentEditDialog", () => {
       expect(sent.curve).toBeUndefined();
     });
 
+    it("shows and submits the API's U-100 default for a custom insulin", async () => {
+      createInsulin.mockClear();
+      await openAddInsulin();
+
+      await expect
+        .element(page.getByLabelText("Concentration"))
+        .toHaveValue(100);
+      await page.getByLabelText("Brand / name").fill("Custom insulin");
+      await page.getByRole("button", { name: "Add insulin" }).click();
+
+      await vi.waitFor(() => expect(createInsulin).toHaveBeenCalledOnce());
+      expect(createInsulin.mock.calls[0][0].concentration).toBe(100);
+    });
+
+    it("takes the concentration from the formulation", async () => {
+      createInsulin.mockClear();
+      catalogCurrent = [
+        {
+          id: "f3",
+          name: "Humalog U200",
+          category: "RapidActing",
+          defaultDia: 4,
+          concentration: 200,
+        },
+      ];
+      await openAddInsulin();
+
+      await page.getByText("Select formulation").click();
+      await page.getByText("Humalog U200", { exact: true }).click();
+      await expect
+        .element(page.getByLabelText("Concentration"))
+        .toHaveValue(200);
+      await page.getByRole("button", { name: "Add insulin" }).click();
+
+      await vi.waitFor(() => expect(createInsulin).toHaveBeenCalledOnce());
+      expect(createInsulin.mock.calls[0][0].concentration).toBe(200);
+    });
+
     it("saves what the person types", async () => {
       createInsulin.mockClear();
       await openAddInsulin();

@@ -22,6 +22,12 @@ public interface ICanonicalGlucoseService
     Task<SensorGlucose?> GetLatestAsync(CancellationToken ct = default);
 
     /// <summary>
+    /// The newest canonical reading safe to serve without a quality flag, however old.
+    /// Untrusted readings are excluded in the store before the one-row limit.
+    /// </summary>
+    Task<SensorGlucose?> GetLatestTrustedAsync(CancellationToken ct = default);
+
+    /// <summary>
     /// The most recent canonical reading timestamped at or before <paramref name="notAfter"/>, however
     /// old; null when there is none.
     /// </summary>

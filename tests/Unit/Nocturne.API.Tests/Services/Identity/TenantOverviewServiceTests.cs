@@ -598,7 +598,7 @@ public partial class TenantOverviewServiceTests
             var category = sp.GetRequiredService<ICategoryReadContext>();
             var accessor = sp.GetRequiredService<ITenantAccessor>();
             var canonical = new Mock<ICanonicalGlucoseService>();
-            canonical.Setup(s => s.GetLatestAsync(It.IsAny<CancellationToken>()))
+            canonical.Setup(s => s.GetLatestTrustedAsync(It.IsAny<CancellationToken>()))
                 .Returns(() =>
                 {
                     lock (clampSeen)
@@ -686,6 +686,28 @@ public partial class TenantOverviewServiceTests
         fakes.Canonical.Verify(s => s.GetRecentAsync(
             It.Is<DateTime>(since => since >= before.AddHours(-3) && since <= after.AddHours(-3)),
             It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task GetOverview_UsesOlderTrustedReadingWhenRecentSensorValuesAreInvalid()
+    {
+        var subjectId = Guid.NewGuid();
+        var options = NewOptions();
+        SeedMembership(options, subjectId, "family", [Scope.GlucoseRead]);
+        var older = new SensorGlucose { Mgdl = 110, Timestamp = DateTime.UtcNow.AddHours(-4) };
+        var invalid = new SensorGlucose
+        {
+            Mgdl = 250, Timestamp = DateTime.UtcNow.AddMinutes(-1), Quality = SensorGlucoseQuality.Invalid,
+        };
+        var fakes = new Fakes { Default = new TenantData { Latest = older, Recent = [invalid] } };
+
+        var item = (await NewService(options, fakes: fakes)
+            .GetOverviewAsync(subjectId, FullTokenScopes, AuthType.OAuthAccessToken, OverviewRuleSet.All, PeopleQuery.Empty)).Tenants.Single();
+
+        item.Latest.Should().NotBeNull();
+        item.Latest!.Mgdl.Should().Be(110);
+        item.RecentReadings.Should().BeEmpty();
+        fakes.Canonical.Verify(s => s.GetLatestTrustedAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -1103,10 +1125,10 @@ public partial class TenantOverviewServiceTests
             {
                 var accessor = sp.GetRequiredService<ITenantAccessor>();
                 var canonical = new Mock<ICanonicalGlucoseService>();
-                canonical.Setup(s => s.GetLatestAsync(It.IsAny<CancellationToken>()))
+                canonical.Setup(s => s.GetLatestTrustedAsync(It.IsAny<CancellationToken>()))
                     .Returns((CancellationToken ct) =>
                     {
-                        Canonical.Object.GetLatestAsync(ct);
+                        Canonical.Object.GetLatestTrustedAsync(ct);
                         return accessor.TenantId == failingTenantId
                             ? Task.FromException<SensorGlucose?>(new InvalidOperationException("boom"))
                             : Task.FromResult(For(accessor.TenantId).Latest ?? latest);

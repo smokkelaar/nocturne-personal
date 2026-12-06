@@ -395,7 +395,14 @@ public sealed class JobSchedulerPostgresTests(JobSchedulerPostgresTests.Database
             "the heartbeat to extend the lease",
             async () => (await RowAsync(GatedJob.JobName, tenant)).LeaseUntil == Start + JobScheduler.HeartbeatInterval + JobScheduler.LeaseLength,
             step: TimeSpan.FromMilliseconds(20));
-        _clock.Advance(JobScheduler.LeaseLength - JobScheduler.HeartbeatInterval + TimeSpan.FromSeconds(10));
+        // The row can show the first extension before the renewal loop has moved its
+        // in-memory deadline. Observe the next beat before jumping past the first expiry.
+        _clock.Advance(JobScheduler.HeartbeatInterval);
+        await Eventually.UntilAsync(
+            "the second heartbeat to extend the lease",
+            async () => (await RowAsync(GatedJob.JobName, tenant)).LeaseUntil == Start + 2 * JobScheduler.HeartbeatInterval + JobScheduler.LeaseLength,
+            step: TimeSpan.FromMilliseconds(20));
+        _clock.Advance(JobScheduler.LeaseLength - 2 * JobScheduler.HeartbeatInterval + TimeSpan.FromSeconds(10));
 
         (await RunDueAsync(Scheduler(job))).Should().Be(0, "the heartbeat extended the lease past its first expiry");
         job.Release();

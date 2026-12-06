@@ -32,10 +32,12 @@
     averagedStats,
     thresholds,
     personalTarget,
+    glucoseYMaxOverride,
   }: {
     averagedStats?: AveragedStats[];
     thresholds?: GlycemicThresholds;
     personalTarget?: PersonalTargetStep[];
+    glucoseYMaxOverride?: number;
   } = $props();
 
   // Use props directly - parent should provide pre-fetched stats
@@ -58,7 +60,7 @@
   const tenantThresholds = tenantChartThresholds();
 
   // Dynamic Y-axis domain based on units
-  const glucoseYMax = $derived(tenantThresholds.current.glucoseYMax);
+  const glucoseYMax = $derived(glucoseYMaxOverride ?? tenantThresholds.current.glucoseYMax);
   const yDomain = $derived<[number, number] | null>(
     glucoseYMax === null
       ? null

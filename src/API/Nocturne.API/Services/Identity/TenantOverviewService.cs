@@ -691,9 +691,11 @@ public partial class TenantOverviewService : ITenantOverviewService
         await using var held = await services.GetRequiredService<ScopeConnection>().HoldConnectionAsync(ct);
         var nowUtc = _time.GetUtcNow().UtcDateTime;
         var canonical = services.GetRequiredService<ICanonicalGlucoseService>();
-        var recent = await canonical.GetRecentAsync(nowUtc - TraceWindow, ct);
-        // The recent read is newest first with no upper bound, so its first reading is the latest whenever it has one.
-        var latest = recent.Count > 0 ? recent[0] : await canonical.GetLatestAsync(ct);
+        var recent = (await canonical.GetRecentAsync(nowUtc - TraceWindow, ct))
+            .Where(r => r.IsTrusted()).ToList();
+        // The recent read is newest first. If it has no trusted reading, query the store before
+        // applying the one-row limit so an invalid newest value cannot hide an older valid one.
+        var latest = recent.Count > 0 ? recent[0] : await canonical.GetLatestTrustedAsync(ct);
 
         await using var db = await services
             .GetRequiredService<INocturneDbContextFactory>()

@@ -44,6 +44,18 @@ internal sealed class CanonicalGlucoseService : ICanonicalGlucoseService
     }
 
     /// <inheritdoc />
+    public async Task<SensorGlucose?> GetLatestTrustedAsync(CancellationToken ct = default)
+    {
+        var (source, streams) = _demoData.ShowsDemoData
+            ? (DataSources.DemoService, GlucoseStreams.Canonical)
+            : ((string?)null, GlucoseStreams.CanonicalExcludingEphemeral);
+        var readings = await _sensorGlucoseRepository.GetForEntriesAsync(
+            from: null, to: null, device: null, source: source,
+            limit: 1, offset: 0, descending: true, ct: ct, streams: streams);
+        return readings.FirstOrDefault();
+    }
+
+    /// <inheritdoc />
     public async Task<SensorGlucose?> GetLatestAsync(DateTime notAfter, CancellationToken ct = default)
     {
         var latest = await ReadAsync(from: null, to: notAfter, limit: 1, after: null, ct);

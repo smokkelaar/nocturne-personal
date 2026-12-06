@@ -78,6 +78,37 @@ public class CanonicalGlucoseServiceTests
     }
 
     [Fact]
+    public async Task GetLatestTrustedAsync_FiltersBeforeTheOneRowLimit()
+    {
+        var trusted = Reading(10, mgdl: 110);
+        _sgRepo.Setup(r => r.GetForEntriesAsync(
+                null, null, null, null, 1, 0, true, null, null,
+                It.IsAny<CancellationToken>(), null, GlucoseStreams.CanonicalExcludingEphemeral))
+            .ReturnsAsync([trusted]);
+
+        (await CreateSut().GetLatestTrustedAsync()).Should().BeSameAs(trusted);
+        _sgRepo.Verify(r => r.GetForEntriesAsync(
+            null, null, null, null, 1, 0, true, null, null,
+            It.IsAny<CancellationToken>(), null, GlucoseStreams.CanonicalExcludingEphemeral), Times.Once);
+        _sgRepo.Verify(r => r.GetAsync(
+            It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<string?>(), It.IsAny<string?>(),
+            It.IsAny<int>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<DateTime?>(), It.IsAny<Guid?>(),
+            It.IsAny<CancellationToken>(), It.IsAny<Guid?>(), It.IsAny<GlucoseStreams>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task GetLatestTrustedAsync_InDemoModeKeepsTheDemoSource()
+    {
+        var demo = Reading(5);
+        _sgRepo.Setup(r => r.GetForEntriesAsync(
+                null, null, null, DataSources.DemoService, 1, 0, true, null, null,
+                It.IsAny<CancellationToken>(), null, GlucoseStreams.Canonical))
+            .ReturnsAsync([demo]);
+
+        (await CreateSut(demoMode: true).GetLatestTrustedAsync()).Should().BeSameAs(demo);
+    }
+
+    [Fact]
     public async Task GetRecentAsync_ReadsTheCanonicalRealReadingsFromSince()
     {
         var since = Now.AddMinutes(-25);

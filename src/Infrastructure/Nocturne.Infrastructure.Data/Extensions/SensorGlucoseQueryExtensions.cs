@@ -19,5 +19,6 @@ public static class SensorGlucoseQueryExtensions
 
     /// <summary>Query form of <see cref="SensorGlucoseQualityRules.HasUsableValue"/>.</summary>
     public static IQueryable<SensorGlucoseEntity> WithUsableValue(this IQueryable<SensorGlucoseEntity> query) =>
-        query.Where(e => e.Mgdl > 0).Trusted();
+        // PostgreSQL sorts NaN above infinity, so an upper bound excludes both before LIMIT.
+        query.Where(e => e.Mgdl > 0 && e.Mgdl < double.PositiveInfinity).Trusted();
 }

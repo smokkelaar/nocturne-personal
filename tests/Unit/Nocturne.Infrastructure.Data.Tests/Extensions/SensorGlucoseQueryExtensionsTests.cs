@@ -12,7 +12,7 @@ public class SensorGlucoseQueryExtensionsTests
     private static readonly SensorGlucoseEntity[] Rows =
     [
         .. new string?[] { null, "Valid", "Uncertain", "Invalid", "unknown" }
-            .SelectMany(quality => new[] { -1d, 0d, 39d, 120d }
+            .SelectMany(quality => new[] { -1d, 0d, 39d, 120d, double.NaN, double.PositiveInfinity }
                 .Select(mgdl => new SensorGlucoseEntity { Id = Guid.NewGuid(), Mgdl = mgdl, Quality = quality })),
     ];
 

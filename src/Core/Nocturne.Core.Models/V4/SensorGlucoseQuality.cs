@@ -59,7 +59,8 @@ public static class SensorGlucoseQualityRules
     /// Whether an alert reads the reading's value. A reading without one is the sensor's no-value
     /// state, which signal loss and staleness measure from the last reading that has one.
     /// </summary>
-    public static bool HasUsableValue(this SensorGlucose reading) => reading.Mgdl > 0 && reading.IsTrusted();
+    public static bool HasUsableValue(this SensorGlucose reading) =>
+        reading.Mgdl > 0 && double.IsFinite(reading.Mgdl) && reading.IsTrusted();
 
     /// <summary>The stored form of <see cref="SensorGlucoseQuality.Invalid"/>, for query filters.</summary>
     public const string InvalidStored = nameof(SensorGlucoseQuality.Invalid);

@@ -162,18 +162,18 @@ describe("TreatmentEditDialog", () => {
       expect(sent.curve).toBeUndefined();
     });
 
-    it("starts the concentration empty and sends none for an insulin with no formulation", async () => {
+    it("shows and submits the API's U-100 default for a custom insulin", async () => {
       createInsulin.mockClear();
       await openAddInsulin();
 
       await expect
         .element(page.getByLabelText("Concentration"))
-        .toHaveValue(null);
+        .toHaveValue(100);
       await page.getByLabelText("Brand / name").fill("Custom insulin");
       await page.getByRole("button", { name: "Add insulin" }).click();
 
       await vi.waitFor(() => expect(createInsulin).toHaveBeenCalledOnce());
-      expect(createInsulin.mock.calls[0][0].concentration).toBeUndefined();
+      expect(createInsulin.mock.calls[0][0].concentration).toBe(100);
     });
 
     it("takes the concentration from the formulation", async () => {

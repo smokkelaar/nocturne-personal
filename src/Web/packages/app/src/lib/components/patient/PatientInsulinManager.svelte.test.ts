@@ -165,20 +165,20 @@ describe("PatientInsulinManager", () => {
       concentration: 200,
     };
 
-    it("starts empty, and an insulin with no formulation sends none", async () => {
+    it("shows and submits the API's U-100 default for a custom insulin", async () => {
       render(PatientInsulinManager, { variant: "dialog" });
 
       await page.getByRole("button", { name: "Add insulin" }).click();
       await expect
         .element(page.getByLabelText("Concentration"))
-        .toHaveValue(null);
+        .toHaveValue(100);
       await page.getByLabelText("Brand / name").fill("Own mix");
       await page
         .getByRole("button", { name: "Add Insulin", exact: true })
         .click();
 
       await vi.waitFor(() => expect(createInsulin).toHaveBeenCalledOnce());
-      expect(createInsulin.mock.calls[0][0].concentration).toBeUndefined();
+      expect(createInsulin.mock.calls[0][0].concentration).toBe(100);
     });
 
     it("takes the formulation's own concentration, and sends it", async () => {
@@ -199,7 +199,7 @@ describe("PatientInsulinManager", () => {
       expect(createInsulin.mock.calls[0][0].concentration).toBe(200);
     });
 
-    it("empties again when the person clears the field", async () => {
+    it("does not silently replace a cleared formulation concentration with U-100", async () => {
       catalogCurrent = [humalogU200];
       render(PatientInsulinManager, { variant: "dialog" });
 
@@ -207,12 +207,12 @@ describe("PatientInsulinManager", () => {
       await page.getByLabelText("Formulation").click();
       await page.getByRole("option", { name: /Humalog U200/ }).click();
       await page.getByLabelText("Concentration").fill("");
+      expect((page.getByLabelText("Concentration").element() as HTMLInputElement).checkValidity()).toBe(false);
       await page
         .getByRole("button", { name: "Add Insulin", exact: true })
         .click();
 
-      await vi.waitFor(() => expect(createInsulin).toHaveBeenCalledOnce());
-      expect(createInsulin.mock.calls[0][0].concentration).toBeUndefined();
+      expect(createInsulin).not.toHaveBeenCalled();
     });
   });
 

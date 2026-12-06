@@ -184,7 +184,7 @@
   let addDia = $state<number | null>(null);
   let addPeak = $state<number | null>(null);
   let addCurve = $state("");
-  let addConcentration = $state<number | null>(null);
+  let addConcentration = $state<number | null>(100);
 
   let addFormulations = $derived(
     addCategory ? catalog.filter((f) => f.category === addCategory) : []
@@ -199,7 +199,7 @@
     addDia = null;
     addPeak = null;
     addCurve = "";
-    addConcentration = null;
+    addConcentration = 100;
   }
 
   function onAddFormulationChange() {
@@ -209,7 +209,7 @@
       addDia = formulation.defaultDia ?? null;
       addPeak = formulation.defaultPeak ?? null;
       addCurve = formulation.curve ?? "";
-      addConcentration = formulation.concentration ?? null;
+      addConcentration = formulation.concentration ?? 100;
     }
   }
 
@@ -223,7 +223,7 @@
     addDia = null;
     addPeak = null;
     addCurve = "";
-    addConcentration = null;
+    addConcentration = 100;
   }
 
   const addInsulinForm = patientRemote.createInsulin;

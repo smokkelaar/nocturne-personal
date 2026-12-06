@@ -95,9 +95,10 @@ public class CobCalculator(
         {
             if (!IsOnBoard(carbIntake, time))
                 continue;
-            if (await therapySettingsResolver.GetCarbAbsorptionRateAsync(carbIntake.Mills, null, ct) is not { } profileRate)
+            var profileRate = await therapySettingsResolver.GetCarbAbsorptionRateAsync(carbIntake.Mills, null, ct);
+            if (AvailableRate(carbIntake, profileRate) is not { } rate)
                 return null;
-            if (Begin(acc, carbIntake, time, profileRate) is not { } step)
+            if (Begin(acc, carbIntake, time, rate) is not { } step)
                 continue;
 
             var (cCalc, decaysInHr) = step;
@@ -113,12 +114,12 @@ public class CobCalculator(
                     (actStart + actEnd) / 2.0,
                     await GetSensitivityOrDefaultAsync(carbIntake.Mills, ct),
                     carbRatio,
-                    profileRate,
+                    rate,
                     time
                 );
             }
 
-            Finish(acc, carbIntake, cCalc, decaysInHr, profileRate);
+            Finish(acc, carbIntake, cCalc, decaysInHr, rate);
         }
 
         return ToResult(
@@ -153,9 +154,9 @@ public class CobCalculator(
         {
             if (!IsOnBoard(carbIntake, time))
                 continue;
-            if (snapshot.CarbsPerHour is not { } profileRate)
+            if (AvailableRate(carbIntake, snapshot.CarbsPerHour) is not { } rate)
                 return null;
-            if (Begin(acc, carbIntake, time, profileRate) is not { } step)
+            if (Begin(acc, carbIntake, time, rate) is not { } step)
                 continue;
 
             var (cCalc, decaysInHr) = step;
@@ -171,12 +172,12 @@ public class CobCalculator(
                     (actStart + actEnd) / 2.0,
                     SensitivityAt(carbIntake.Mills),
                     carbRatio,
-                    profileRate,
+                    rate,
                     time
                 );
             }
 
-            Finish(acc, carbIntake, cCalc, decaysInHr, profileRate);
+            Finish(acc, carbIntake, cCalc, decaysInHr, rate);
         }
 
         return ToResult(acc, SensitivityAt(time), snapshot.CarbRatioAt(time), snapshot.CarbsPerHour);
@@ -206,6 +207,12 @@ public class CobCalculator(
 
     private static double HoursUntil(long mills, long time) =>
         (mills - time) / 1000.0 / 60.0 / 60.0;
+
+    // An intake's explicit duration supplies its own rate when the profile has none.
+    private static double? AvailableRate(CarbIntake carbIntake, double? profileRate) =>
+        profileRate ?? (carbIntake.AbsorptionTime is > 0
+            ? carbIntake.Carbs / (carbIntake.AbsorptionTime.Value / 60.0)
+            : null);
 
     private static double CarbsPerHour(CarbIntake carbIntake, double profileRate) =>
         carbIntake.AbsorptionTime.HasValue

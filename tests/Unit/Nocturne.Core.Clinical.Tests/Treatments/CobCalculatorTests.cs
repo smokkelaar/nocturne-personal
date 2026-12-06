@@ -630,6 +630,36 @@ public class CobCalculatorTests
     }
 
     [Fact]
+    public async Task NoProfileRate_ExplicitAbsorptionDuration_CanGiveKnownZero()
+    {
+        var carbs = CarbsAt(Now - 12 * 60 * Minute, 30);
+        carbs[0].AbsorptionTime = 60;
+
+        var result = await CalculatorWith(DefaultDIA, null, null).CalculateTotalAsync(
+            carbs, [], null, PumpSuspensions.None, Now);
+
+        Assert.NotNull(result);
+        Assert.Equal(0, result!.Cob);
+        Assert.Null(result.CarbsHr);
+        Assert.Null(result.RawCarbImpact);
+    }
+
+    [Fact]
+    public void NoProfileRate_ExplicitAbsorptionDuration_SnapshotCanGiveKnownZero()
+    {
+        var carbs = CarbsAt(Now - 12 * 60 * Minute, 30);
+        carbs[0].AbsorptionTime = 60;
+
+        var result = _calculator.FromCarbIntakes(
+            carbs, [], null, SnapshotWith(null, null), (_, _) => DefaultBasalRate, Now);
+
+        Assert.NotNull(result);
+        Assert.Equal(0, result!.Cob);
+        Assert.Null(result.CarbsHr);
+        Assert.Null(result.RawCarbImpact);
+    }
+
+    [Fact]
     public async Task NoCarbRatio_CarbsWhoseDelayNeedsIt_AreUnknown()
     {
         var result = await CalculatorWith(DefaultDIA, null, CarbAbsorptionRate).CalculateTotalAsync(

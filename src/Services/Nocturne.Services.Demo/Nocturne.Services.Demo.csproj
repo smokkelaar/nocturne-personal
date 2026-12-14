@@ -15,7 +15,7 @@
              per-RID publishes without a separate restore. -->
         <RuntimeIdentifiers>linux-x64;linux-arm64</RuntimeIdentifiers>
         <ContainerRepository>demo-service</ContainerRepository>
-        <ContainerBaseImage>mcr.microsoft.com/dotnet/aspnet:11.0</ContainerBaseImage>
+        <ContainerBaseImage>mcr.microsoft.com/dotnet/aspnet:11.0.1</ContainerBaseImage>
         <ContainerWorkingDirectory>/app/</ContainerWorkingDirectory>
     </PropertyGroup>
     <PropertyGroup>

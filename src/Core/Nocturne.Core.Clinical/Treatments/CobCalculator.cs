@@ -155,7 +155,7 @@ public class CobCalculator(
                     );
             }
 
-            Finish(acc, carbIntake, cCalc, decaysInHr, rate);
+            Finish(acc, carbIntake, cCalc, decaysInHr, profileRate);
         }
 
         if (missing.Count > 0)
@@ -267,7 +267,7 @@ public class CobCalculator(
                     );
             }
 
-            Finish(acc, carbIntake, cCalc, decaysInHr, rate);
+            Finish(acc, carbIntake, cCalc, decaysInHr, profileRate);
         }
 
         if (missing.Count > 0)
@@ -368,12 +368,6 @@ public class CobCalculator(
 
     private static double HoursUntil(long mills, long time) =>
         (mills - time) / 1000.0 / 60.0 / 60.0;
-
-    // An intake's explicit duration supplies its own rate when the profile has none.
-    private static double? AvailableRate(CarbIntake carbIntake, double? profileRate) =>
-        profileRate ?? (carbIntake.AbsorptionTime is > 0
-            ? carbIntake.Carbs / (carbIntake.AbsorptionTime.Value / 60.0)
-            : null);
 
     private static double CarbsPerHour(CarbIntake carbIntake, double profileRate) =>
         carbIntake.AbsorptionTime is >= 0 and <= ValueLimits.AbsorptionMinutes and var minutes

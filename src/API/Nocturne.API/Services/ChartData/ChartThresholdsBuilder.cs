@@ -23,18 +23,20 @@ internal static class ChartThresholdsBuilder
     private const double High = GlucoseConstants.TargetTopMgdl;
     private const double VeryHigh = 250;
 
+    public static ChartThresholdsDto ReferenceBands() => new()
+    {
+        VeryLow = VeryLow,
+        Low = Low,
+        High = High,
+        VeryHigh = VeryHigh,
+    };
+
     public static async Task<ChartThresholdsDto> BuildAsync(
         ITargetRangeResolver targetRangeResolver,
         long atMills,
         CancellationToken cancellationToken)
     {
-        var thresholds = new ChartThresholdsDto
-        {
-            VeryLow = VeryLow,
-            Low = Low,
-            High = High,
-            VeryHigh = VeryHigh,
-        };
+        var thresholds = ReferenceBands();
 
         var target = await targetRangeResolver.FindBGTargetRangeAsync(atMills, ct: cancellationToken);
         return thresholds with { TargetLow = target?.Low, TargetHigh = target?.High };

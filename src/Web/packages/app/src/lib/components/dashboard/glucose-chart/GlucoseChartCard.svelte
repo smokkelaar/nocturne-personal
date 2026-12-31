@@ -194,6 +194,9 @@
     get enablePredictions() {
       return showPredictions;
     },
+    get staticData() {
+      return staticData;
+    },
     get initialPredictionsAvailable() {
       return initialPredictionsAvailable;
     },

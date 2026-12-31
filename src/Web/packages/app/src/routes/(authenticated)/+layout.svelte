@@ -348,7 +348,12 @@
       style="--app-banner-height: {bannerStripHeight}px"
     >
       <MobileHeader />
-      <div class="@container z-40 md:sticky md:top-0" bind:offsetHeight={bannerStripHeight}>
+      <div
+        class="@container z-40 md:sticky md:top-0"
+        bind:offsetHeight={bannerStripHeight}
+        inert={help.blocking}
+      >
+        <HelpBar />
         {#if data.isDemo}
           <DemoBanner
             persona={demoSubjectAccess(data).persona ?? "personal"}
@@ -398,36 +403,36 @@
           <joinWelcome.component />
         {/if}
         <HelpPageView>
-        <svelte:boundary>
-          {@render children()}
+          <svelte:boundary>
+            {@render children()}
 
-          {#snippet failed(e, reset)}
-            {@const message =
-              e instanceof Error
-                ? e.message
-                : typeof e === "string"
-                  ? e
-                  : remoteErrorMessage(e, "An unexpected error occurred")}
-            {@const stack = dev && e instanceof Error ? e.stack : undefined}
-            <Card.Root class="mx-auto mt-10 max-w-2xl">
-              <Card.Header>
-                <Card.Title>An error occurred</Card.Title>
-              </Card.Header>
-              <Card.Content class="space-y-4">
-                <p class="text-destructive">{message}</p>
-                {#if stack}
-                  <pre
-                    class="max-h-48 overflow-auto rounded bg-muted p-3 text-xs text-muted-foreground"
-                    >{stack}</pre>
-                {/if}
-                <div class="flex gap-2">
-                  <Button variant="outline" onclick={reset}>Retry</Button>
-                  <Button variant="ghost" href="/">Go home</Button>
-                </div>
-              </Card.Content>
-            </Card.Root>
-          {/snippet}
-        </svelte:boundary>
+            {#snippet failed(e, reset)}
+              {@const message =
+                e instanceof Error
+                  ? e.message
+                  : typeof e === "string"
+                    ? e
+                    : remoteErrorMessage(e, "An unexpected error occurred")}
+              {@const stack = dev && e instanceof Error ? e.stack : undefined}
+              <Card.Root class="mx-auto mt-10 max-w-2xl">
+                <Card.Header>
+                  <Card.Title>An error occurred</Card.Title>
+                </Card.Header>
+                <Card.Content class="space-y-4">
+                  <p class="text-destructive">{message}</p>
+                  {#if stack}
+                    <pre
+                      class="max-h-48 overflow-auto rounded bg-muted p-3 text-xs text-muted-foreground"
+                      >{stack}</pre>
+                  {/if}
+                  <div class="flex gap-2">
+                    <Button variant="outline" onclick={reset}>Retry</Button>
+                    <Button variant="ghost" href="/">Go home</Button>
+                  </div>
+                </Card.Content>
+              </Card.Root>
+            {/snippet}
+          </svelte:boundary>
         </HelpPageView>
       </main>
     </Sidebar.Inset>

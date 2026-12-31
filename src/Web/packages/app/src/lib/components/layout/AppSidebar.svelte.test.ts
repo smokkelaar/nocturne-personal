@@ -1,6 +1,7 @@
-vi.mock("#lib/api/generated/metadatas.generated.remote.js", () => ({
-  getHelpReference: () => ({ current: undefined, error: undefined, loading: true }),
-}));
+vi.mock("#lib/api/generated/metadatas.generated.remote.js", async () => {
+  const { remoteQuery } = await import("#lib/test-stubs/remote-resource.js");
+  return { getHelpReference: () => remoteQuery(() => undefined, { loading: () => true }) };
+});
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
 import { describe, it, expect, beforeEach, vi } from "vitest";
@@ -94,7 +95,10 @@ describe("AppSidebar", () => {
     await vi.waitFor(() => {
       const icon = help.element().getBoundingClientRect();
       const toggle = group("Toggle sidebar").first().element().getBoundingClientRect();
-      const header = help.element().closest('[data-slot="sidebar-header"]')!.getBoundingClientRect();
+      const header = help
+        .element()
+        .closest('[data-slot="sidebar-header"]')!
+        .getBoundingClientRect();
       expect(icon.left).toBeGreaterThanOrEqual(header.left);
       expect(icon.right).toBeLessThanOrEqual(header.right);
       expect(toggle.left).toBeGreaterThanOrEqual(header.left);
@@ -113,14 +117,20 @@ describe("AppSidebar", () => {
     await group("Open page help").click();
     await expect.element(page.getByRole("heading", { name: "Steps", exact: true })).toBeVisible();
     await expect.element(page.getByText("Underlying report")).toBeVisible();
-    expect(document.querySelector('[aria-label="Report filter"]')?.closest("[inert]")).not.toBeNull();
+    expect(
+      document.querySelector('[aria-label="Report filter"]')?.closest("[inert]")
+    ).not.toBeNull();
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
     await link("Heart rate").click();
-    await expect.element(page.getByRole("heading", { name: "Heart Rate", exact: true })).toBeVisible();
+    await expect
+      .element(page.getByRole("heading", { name: "Heart Rate", exact: true }))
+      .toBeVisible();
     expect(pageState.url.pathname + pageState.url.search).toBe("/reports/steps?range=week");
     await group("Close page help").click();
     await expect.element(page.getByText("Underlying report")).toBeVisible();
-    await expect.element(page.getByRole("textbox", { name: "Report filter" })).toHaveValue("my selection");
+    await expect
+      .element(page.getByRole("textbox", { name: "Report filter" }))
+      .toHaveValue("my selection");
   });
 
   it("covers the original navigation with the drawer and leaves the book usable", async () => {
@@ -138,14 +148,20 @@ describe("AppSidebar", () => {
     expect(originalSteps.getBoundingClientRect().top).toBe(originalPosition.top);
     const docs = page.getByRole("navigation", { name: "Documentation navigation" });
     await docs.getByRole("link", { name: "Heart rate", exact: true }).click();
-    await expect.element(page.getByRole("heading", { name: "Heart Rate", exact: true })).toBeVisible();
+    await expect
+      .element(page.getByRole("heading", { name: "Heart Rate", exact: true }))
+      .toBeVisible();
     expect(pageState.url.pathname).toBe("/reports/steps");
     navigation.scrollTop = 180;
     expect(navigation.scrollTop).toBe(180);
     await group("Close page help").click();
-    await expect.element(page.getByRole("textbox", { name: "Report filter" })).toHaveValue("unsaved selection");
+    await expect
+      .element(page.getByRole("textbox", { name: "Report filter" }))
+      .toHaveValue("unsaved selection");
     await expect.element(link("Steps")).toHaveAttribute("data-active", "true");
-    await vi.waitFor(() => expect(originalSteps.getBoundingClientRect().top).toBe(originalPosition.top));
+    await vi.waitFor(() =>
+      expect(originalSteps.getBoundingClientRect().top).toBe(originalPosition.top)
+    );
     expect(navigation.scrollTop).toBe(40);
   });
 
@@ -169,13 +185,17 @@ describe("AppSidebar", () => {
     await group("Open page help").click();
     await page.viewport(390, 844);
     await vi.waitFor(() => {
-      const pane = page.getByRole("region", { name: "Documentation panel" }).element().parentElement!;
+      const pane = page
+        .getByRole("region", { name: "Documentation panel" })
+        .element().parentElement!;
       expect(pane.getBoundingClientRect().left).toBe(0);
       expect(pane.getBoundingClientRect().right).toBe(390);
     });
     await page.viewport(1280, 900);
     await vi.waitFor(() => {
-      const pane = page.getByRole("region", { name: "Documentation panel" }).element().parentElement!;
+      const pane = page
+        .getByRole("region", { name: "Documentation panel" })
+        .element().parentElement!;
       const header = group("Close page help").element().closest('[data-slot="sidebar-header"]')!;
       expect(pane.getBoundingClientRect().left).toBe(header.getBoundingClientRect().right);
     });

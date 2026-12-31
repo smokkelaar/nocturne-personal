@@ -1,4 +1,5 @@
 <script lang="ts">
+  import HelpPreferences from "#lib/components/help/HelpPreferences.svelte";
   import {
     A1cNamePreference,
     A1cUnitsPreference,

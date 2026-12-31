@@ -21,12 +21,10 @@
     averagedStats,
     thresholds,
     personalTarget,
-    glucoseYMaxOverride,
   }: {
     averagedStats?: AveragedStats[];
     thresholds?: GlycemicThresholds;
     personalTarget?: PersonalTargetStep[];
-    glucoseYMaxOverride?: number;
   } = $props();
 
   // Use props directly - parent should provide pre-fetched stats

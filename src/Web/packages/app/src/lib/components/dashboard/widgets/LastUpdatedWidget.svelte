@@ -37,7 +37,9 @@
   // Awaiting a remote query in the template reads the hydration cache during
   // hydration and throws hydratable_missing_but_required; creating the query in
   // onMount defers the fetch past hydration, as TddWidget does.
-  let batteryStatusPromise = $state<ReturnType<typeof getCurrentBatteryStatus> | null>(null);
+  let batteryStatusPromise = $state<PromiseLike<
+    Awaited<ReturnType<typeof getCurrentBatteryStatus>>
+  > | null>(null);
   onMount(() => {
     batteryStatusPromise = examples
       ? Promise.resolve(examples.battery)

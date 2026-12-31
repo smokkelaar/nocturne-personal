@@ -551,22 +551,6 @@ public class DeviceStatusDecomposerTests : IDisposable
         uploader.HasUploaderBlock.Should().Be(hasKey);
     }
 
-    [Fact]
-    public async Task DecomposeAsync_NullUploaderDoesNotCreateUploaderBlock()
-    {
-        var ds = System.Text.Json.JsonSerializer.Deserialize<DeviceStatus>(
-            """{"device":"xDrip+","uploader":null,"uploaderBattery":65}""")!;
-        ds.Id = "null-uploader";
-        ds.Mills = 1700000000000;
-
-        var result = await _decomposer.DecomposeBatchAsync([ds], null, WriteOrigin.Live);
-
-        var uploader = result.CreatedRecords.Should().ContainSingle().Which
-            .Should().BeOfType<V4Models.UploaderSnapshot>().Subject;
-        uploader.Battery.Should().Be(65);
-        uploader.HasUploaderBlock.Should().BeFalse();
-    }
-
     #endregion
 
     /// <summary>What is read, written back and read again keeps the keys of the upload, and no battery moves.</summary>

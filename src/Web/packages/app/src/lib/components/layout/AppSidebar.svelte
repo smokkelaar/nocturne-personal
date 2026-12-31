@@ -1,5 +1,8 @@
 <script lang="ts">
   import { page } from "$app/state";
+  import HelpIcon from "#lib/components/help/HelpIcon.svelte";
+  import { getHelpContext } from "#lib/help/help-context.svelte.js";
+  import { tick, untrack } from "svelte";
 
   import * as Sidebar from "#lib/components/ui/sidebar/index.js";
   import * as Collapsible from "#lib/components/ui/collapsible/index.js";
@@ -134,6 +137,10 @@
     })
   );
 
+  $effect(() => {
+    if (help) help.navigation = navigation;
+  });
+
   // Which collapsible menus are open. A menu nobody has opened has no entry and renders no items:
   // they would come ahead of the current reading in the document and make up most of it.
   let openMenus = $state<Record<string, boolean>>({});
@@ -146,7 +153,9 @@
     const savedScroll = untrack(() => navigationElement?.scrollTop ?? 0);
     return () => {
       openMenus = saved;
-      void tick().then(() => { if (!help?.open && navigationElement) navigationElement.scrollTop = savedScroll; });
+      void tick().then(() => {
+        if (!help?.open && navigationElement) navigationElement.scrollTop = savedScroll;
+      });
     };
   });
 
@@ -174,7 +183,9 @@
     const returning = wasPageHelp && !pageHelp;
     wasPageHelp = !!pageHelp;
     if (returning) return;
-    activeMenus.forEach((item) => { openMenus[item.id] = true; });
+    activeMenus.forEach((item) => {
+      openMenus[item.id] = true;
+    });
   });
 
   /**
@@ -187,8 +198,21 @@
   function toggleMenu(id: string) {
     openMenus[id] = !openMenus[id];
   }
+  const guestReportsTip = (item: NavItem) =>
+    isGuestSession && item.id === "reports" && !sidebar.isMobile
+      ? whileShown(coachmark(coachFor("guest-tour.reports")))
+      : undefined;
   function navigateHelp(event: MouseEvent, href: string | undefined) {
-    if (!help?.open || !href || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (
+      !help?.open ||
+      !href ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
     event.preventDefault();
     help.select(href);
     sidebar.setOpenMobile(false);
@@ -226,156 +250,165 @@
   </Sidebar.Header>
 
   <div class="contents" inert={help?.open && !pageHelp}>
+    <!-- Glucose Widget (fixed, not scrollable). One tenant's latest reading. -->
+    {#if !tenantless}
+      <Sidebar.Group inert={help?.blocking}>
+        <Sidebar.GroupContent>
+          <SidebarGlucoseWidget />
+        </Sidebar.GroupContent>
+      </Sidebar.Group>
 
-  <!-- Glucose Widget (fixed, not scrollable). One tenant's latest reading. -->
-  {#if !tenantless}
-    <Sidebar.Group inert={help?.blocking}>
-      <Sidebar.GroupContent>
-        <SidebarGlucoseWidget />
-      </Sidebar.GroupContent>
-    </Sidebar.Group>
+      <Sidebar.Separator />
+    {/if}
 
-    <Sidebar.Separator />
-  {/if}
-
-  <!-- Platform-admin access indicator: viewing a tenant you're NOT a member of,
+    <!-- Platform-admin access indicator: viewing a tenant you're NOT a member of,
        via a short-lived platform-access grant (distinct from the member switcher). -->
-  {#if isPlatformAccessView}
-    <div
-      class="border-b border-warning/40 bg-warning/10 px-3 py-2 group-data-[collapsible=icon]:hidden"
-    >
-      <p class="mb-1 flex items-center gap-1.5 text-xs font-semibold text-warning">
-        <Shield class="h-3 w-3 shrink-0" />
-        Platform admin access
-      </p>
-      <p class="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <Eye class="h-3 w-3 shrink-0" />
-        <span>
-          Viewing <span class="font-medium text-foreground">{currentSlug}</span>: you are not a
-          member
-        </span>
-      </p>
-      {#if grantExpiresInMin !== null && grantExpiresInMin > 0}
-        <p class="mt-0.5 text-xs text-muted-foreground">
-          Access expires in ~{grantExpiresInMin} min
-        </p>
-      {/if}
-    </div>
-  {/if}
-
-  <!-- The switcher needs a host to navigate to, so unlike the Tenants nav item it stays gated
-       on baseDomain. -->
-  {#if baseDomain && tenantTargets.length > 1 && !isGuestSession}
-    <div class="border-b px-3 py-2 group-data-[collapsible=icon]:hidden">
-      <p class="mb-1.5 text-xs font-medium text-muted-foreground flex items-center gap-1.5">
-        <Eye class="h-3 w-3" />
-        Viewing data for
-      </p>
-      <Select.Root
-        type="single"
-        value={currentSlug ?? TENANTLESS}
-        onValueChange={handleTenantChange}
+    {#if isPlatformAccessView}
+      <div
+        class="border-b border-warning/40 bg-warning/10 px-3 py-2 group-data-[collapsible=icon]:hidden"
       >
-        <Select.Trigger size="sm" class="w-full">
-          {viewedTenantLabel}
-        </Select.Trigger>
-        <Select.Content>
-          {#if !currentSlug}
-            <Select.Item value={TENANTLESS}>My data</Select.Item>
-          {/if}
-          {#each tenantTargets as target (target.slug)}
-            <Select.Item value={target.slug}>
-              {formatTenantLabel(target)}
-            </Select.Item>
-          {/each}
-        </Select.Content>
-      </Select.Root>
-    </div>
-  {/if}
+        <p class="mb-1 flex items-center gap-1.5 text-xs font-semibold text-warning">
+          <Shield class="h-3 w-3 shrink-0" />
+          Platform admin access
+        </p>
+        <p class="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Eye class="h-3 w-3 shrink-0" />
+          <span>
+            Viewing <span class="font-medium text-foreground">{currentSlug}</span>: you are not a
+            member
+          </span>
+        </p>
+        {#if grantExpiresInMin !== null && grantExpiresInMin > 0}
+          <p class="mt-0.5 text-xs text-muted-foreground">
+            Access expires in ~{grantExpiresInMin} min
+          </p>
+        {/if}
+      </div>
+    {/if}
 
-  <Sidebar.Content bind:ref={navigationElement} inert={help?.open && !pageHelp} role={help?.open && help.layout === "drawer" ? "navigation" : undefined} aria-label={help?.open && help.layout === "drawer" ? "Documentation navigation" : undefined} data-help-navigation={help?.open && help.layout === "drawer" ? "" : undefined}>
-    <!-- Navigation -->
-    <Sidebar.Group>
-      <Sidebar.GroupLabel>Navigation</Sidebar.GroupLabel>
-      <Sidebar.GroupContent>
-        <Sidebar.Menu>
-          {#each navigation as item (item.id)}
-            {#if item.children}
-              <!-- Collapsible submenu -->
-              <Collapsible.Root open={openMenus[item.id]} onOpenChange={() => toggleMenu(item.id)}>
-                <!-- On a phone the navigation is a sheet, and a tip raised as it opens covers it. -->
-                <Sidebar.MenuItem
-                  {@attach 
-                    isGuestSession && item.id === "reports" && !sidebar.isMobile
-                      ? whileShown(coachmark(coachFor("guest-tour.reports")))
-                      : undefined
-                  }
+    <!-- The switcher needs a host to navigate to, so unlike the Tenants nav item it stays gated
+       on baseDomain. -->
+    {#if baseDomain && tenantTargets.length > 1 && !isGuestSession}
+      <div class="border-b px-3 py-2 group-data-[collapsible=icon]:hidden">
+        <p class="mb-1.5 text-xs font-medium text-muted-foreground flex items-center gap-1.5">
+          <Eye class="h-3 w-3" />
+          Viewing data for
+        </p>
+        <Select.Root
+          type="single"
+          value={currentSlug ?? TENANTLESS}
+          onValueChange={handleTenantChange}
+        >
+          <Select.Trigger size="sm" class="w-full">
+            {viewedTenantLabel}
+          </Select.Trigger>
+          <Select.Content>
+            {#if !currentSlug}
+              <Select.Item value={TENANTLESS}>My data</Select.Item>
+            {/if}
+            {#each tenantTargets as target (target.slug)}
+              <Select.Item value={target.slug}>
+                {formatTenantLabel(target)}
+              </Select.Item>
+            {/each}
+          </Select.Content>
+        </Select.Root>
+      </div>
+    {/if}
+
+    <Sidebar.Content
+      bind:ref={navigationElement}
+      inert={help?.open && !pageHelp}
+      role={help?.open && help.layout === "drawer" ? "navigation" : undefined}
+      aria-label={help?.open && help.layout === "drawer" ? "Documentation navigation" : undefined}
+      data-help-navigation={help?.open && help.layout === "drawer" ? "" : undefined}
+    >
+      <!-- Navigation -->
+      <Sidebar.Group>
+        <Sidebar.GroupLabel>Navigation</Sidebar.GroupLabel>
+        <Sidebar.GroupContent>
+          <Sidebar.Menu>
+            {#each navigation as item (item.id)}
+              {#if item.children}
+                <!-- Collapsible submenu -->
+                <Collapsible.Root
+                  open={openMenus[item.id]}
+                  onOpenChange={() => toggleMenu(item.id)}
                 >
-                  <Sidebar.MenuButton isActive={isActive(item)} onclick={() => toggleMenu(item.id)}>
-                    {@render edge(showParentEdge(item))}
-                    <item.icon class="h-4 w-4" />
-                    <span class="group-data-[collapsible=icon]:hidden">
-                      {item.title}
-                    </span>
-                    <ChevronDown
-                      class="ml-auto h-4 w-4 transition-transform duration-200 group-data-[collapsible=icon]:hidden {openMenus[
-                        item.id
-                      ]
-                        ? 'rotate-180'
-                        : ''}"
-                    />
-                  </Sidebar.MenuButton>
-                </Sidebar.MenuItem>
-                <Collapsible.Content>
-                  {#if openMenus[item.id] !== undefined}
-                    <Sidebar.MenuSub>
-                      {#each item.children as child (child.href)}
-                        <Sidebar.MenuSubItem>
-                          {#if child.href === "/alerts/dnd"}
-                            <SidebarDndToggle visible={openMenus[item.id] === true} />
-                          {:else}
-                            <Sidebar.MenuSubButton href={child.href} isActive={isActive(child)}>
-                              {@render edge(isActive(child))}
-                              <child.icon class="h-4 w-4" />
-                              <span>{child.title}</span>
-                              {#if child.href === "/setup"}
-                                <SetupOpenCount />
-                              {/if}
-                            </Sidebar.MenuSubButton>
-                          {/if}
-                        </Sidebar.MenuSubItem>
-                      {/each}
-                    </Sidebar.MenuSub>
-                  {/if}
-                </Collapsible.Content>
-              </Collapsible.Root>
-            {:else}
-              <!-- Simple menu item with link -->
-              <Sidebar.MenuItem>
-                <Sidebar.MenuButton isActive={isActive(item)}>
-                  {#snippet child({ props })}
-                    <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- item.href is a runtime string | undefined from NavItem; resolve() requires a literal route id and throws on undefined -->
-                    <a href={item.href} {...props} onclick={(event) => navigateHelp(event, item.href)}>
-                      {@render edge(isActive(item))}
+                  <!-- On a phone the navigation is a sheet, and a tip raised as it opens covers it. -->
+                  <Sidebar.MenuItem {@attach guestReportsTip(item)}>
+                    <Sidebar.MenuButton
+                      isActive={isActive(item)}
+                      onclick={() => toggleMenu(item.id)}
+                    >
+                      {@render edge(showParentEdge(item))}
                       <item.icon class="h-4 w-4" />
                       <span class="group-data-[collapsible=icon]:hidden">
                         {item.title}
                       </span>
-                      {#if item.badge === "new"}
-                        <Badge size="sm" class="ml-auto group-data-[collapsible=icon]:hidden">
-                          New
-                        </Badge>
-                      {/if}
-                    </a>
-                  {/snippet}
-                </Sidebar.MenuButton>
-              </Sidebar.MenuItem>
-            {/if}
-          {/each}
-        </Sidebar.Menu>
-      </Sidebar.GroupContent>
-    </Sidebar.Group>
-  </Sidebar.Content>
+                      <ChevronDown
+                        class="ml-auto h-4 w-4 transition-transform duration-200 group-data-[collapsible=icon]:hidden {openMenus[
+                          item.id
+                        ]
+                          ? 'rotate-180'
+                          : ''}"
+                      />
+                    </Sidebar.MenuButton>
+                  </Sidebar.MenuItem>
+                  <Collapsible.Content>
+                    {#if openMenus[item.id] !== undefined}
+                      <Sidebar.MenuSub>
+                        {#each item.children as child (child.href)}
+                          <Sidebar.MenuSubItem>
+                            {#if child.href === "/alerts/dnd"}
+                              <SidebarDndToggle visible={openMenus[item.id] === true} />
+                            {:else}
+                              <Sidebar.MenuSubButton href={child.href} isActive={isActive(child)}>
+                                {@render edge(isActive(child))}
+                                <child.icon class="h-4 w-4" />
+                                <span>{child.title}</span>
+                                {#if child.href === "/setup"}
+                                  <SetupOpenCount />
+                                {/if}
+                              </Sidebar.MenuSubButton>
+                            {/if}
+                          </Sidebar.MenuSubItem>
+                        {/each}
+                      </Sidebar.MenuSub>
+                    {/if}
+                  </Collapsible.Content>
+                </Collapsible.Root>
+              {:else}
+                <!-- Simple menu item with link -->
+                <Sidebar.MenuItem>
+                  <Sidebar.MenuButton isActive={isActive(item)}>
+                    {#snippet child({ props })}
+                      <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- item.href is a runtime string | undefined from NavItem; resolve() requires a literal route id and throws on undefined -->
+                      <a
+                        href={item.href}
+                        {...props}
+                        onclick={(event) => navigateHelp(event, item.href)}
+                      >
+                        {@render edge(isActive(item))}
+                        <item.icon class="h-4 w-4" />
+                        <span class="group-data-[collapsible=icon]:hidden">
+                          {item.title}
+                        </span>
+                        {#if item.badge === "new"}
+                          <Badge size="sm" class="ml-auto group-data-[collapsible=icon]:hidden">
+                            New
+                          </Badge>
+                        {/if}
+                      </a>
+                    {/snippet}
+                  </Sidebar.MenuButton>
+                </Sidebar.MenuItem>
+              {/if}
+            {/each}
+          </Sidebar.Menu>
+        </Sidebar.GroupContent>
+      </Sidebar.Group>
+    </Sidebar.Content>
   </div>
 
   <Sidebar.Footer inert={help?.open}>

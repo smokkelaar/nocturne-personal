@@ -9,8 +9,6 @@ namespace Nocturne.API.Services.ChartData;
 /// </summary>
 internal static class BasalAxis
 {
-    private const double ZeroRateAxisMax = 0.1;
-
     public static double MaxRate(IReadOnlyCollection<BasalPoint> series) =>
         Math.Max(Highest(series.Select(b => (b.Drawn?.Rate ?? b.Rate, b.IsMomentary))) ?? 0, series.Max(b => b.ScheduledRate) ?? 0);
 

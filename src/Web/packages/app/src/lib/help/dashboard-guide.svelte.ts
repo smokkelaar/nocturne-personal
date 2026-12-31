@@ -1,8 +1,5 @@
 import { WidgetId } from "@nocturne/api-client";
-import {
-  TOP_WIDGET_IDS,
-  type TopWidgetId,
-} from "#lib/components/dashboard/top-widget-ids.js";
+import { TOP_WIDGET_IDS, type TopWidgetId } from "#lib/components/dashboard/top-widget-ids.js";
 
 export interface DashboardTopic {
   id: string;
@@ -16,6 +13,7 @@ export interface DashboardTopic {
     | "/settings/trackers"
     | "/settings/data-quality"
     | "/settings/patient"
+    | "/goals"
     | "/alerts"
   )[];
   availability: string;
@@ -40,8 +38,7 @@ export function dashboardTopics(): DashboardTopic[] {
       title: "Last Updated",
       meaning:
         "The age is time since the newest sensor reading's timestamp. The clock time identifies that reading. A battery badge can also show the lowest reported device battery and whether it is charging.",
-      source:
-        "Sensor reading timestamps and device battery reports from the last 30 minutes.",
+      source: "Sensor reading timestamps and device battery reports from the last 30 minutes.",
       settings: ["/settings/appearance", "/settings/connectors"],
       availability:
         "Select Last Updated in Appearance. Battery details appear only when a device reports them. Their absence does not mean the battery is empty.",
@@ -52,8 +49,7 @@ export function dashboardTopics(): DashboardTopic[] {
       title: "Connection",
       meaning:
         "Connected means browser live updates are active. Connecting is a pending connection. Disconnected means live updates are unavailable and cached data may still be shown. Not available means this view has no permission for live updates. Messages counts received connection messages.",
-      source:
-        "The browser's real-time connection, not a direct connection to your sensor or pump.",
+      source: "The browser's real-time connection, not a direct connection to your sensor or pump.",
       settings: ["/settings/appearance", "/settings/connectors"],
       availability:
         "Select Connection in Appearance. Live updates also require access to this workspace.",
@@ -75,8 +71,7 @@ export function dashboardTopics(): DashboardTopic[] {
       title: "Trackers",
       meaning:
         "Shows up to four active trackers. The age is measured from their start time. Colors reflect the configured tracker schedule and reached urgency, not glucose ranges.",
-      source:
-        "Tracker definitions, active runs and their server-provided schedules.",
+      source: "Tracker definitions, active runs and their server-provided schedules.",
       settings: ["/settings/appearance", "/settings/trackers"],
       availability:
         "Select Trackers in Appearance, create a tracker and start a run. Its dashboard visibility must allow it to appear.",
@@ -89,11 +84,7 @@ export function dashboardTopics(): DashboardTopic[] {
         "The colored bar divides recorded glucose into report bands. The large percentage is in range. Below and Above combine their two respective bands. The comparison is a percentage-point difference from the 90-day result. Use the period button to switch between the last 24 hours and 90 days.",
       source:
         "Server glucose statistics and the shared report bands. The reading count shows how much recorded data supports the result.",
-      settings: [
-        "/settings/appearance",
-        "/settings/data-quality",
-        "/settings/connectors",
-      ],
+      settings: ["/settings/appearance", "/settings/data-quality", "/settings/connectors"],
       availability:
         "Select Time in Range in Appearance. Statistics need enough glucose readings. Gaps affect how representative the result is.",
       check:
@@ -105,11 +96,7 @@ export function dashboardTopics(): DashboardTopic[] {
         "Summarizes loaded readings since local midnight: average, minimum, maximum, time in range and variability. CV expresses variation relative to the average. This widget currently labels CV below 33% Stable, above 50% Variable, and the values between them Moderate. These are summary labels, not trend arrows.",
       source:
         "Readings currently loaded in the browser. Its day starts at browser-local midnight. Incomplete loaded history can make this differ from a full server report.",
-      settings: [
-        "/settings/appearance",
-        "/settings/patient",
-        "/settings/connectors",
-      ],
+      settings: ["/settings/appearance", "/settings/patient", "/settings/connectors"],
       availability:
         "Select Today's Summary in Appearance. At least one valid reading from today must be loaded.",
       check:
@@ -121,8 +108,7 @@ export function dashboardTopics(): DashboardTopic[] {
         "The current local time, seconds and date. It is separate from the age of the newest reading.",
       source: "The browser clock and display locale.",
       settings: ["/settings/appearance", "/settings/patient"],
-      availability:
-        "Select Clock in Appearance. It does not require sensor or treatment data.",
+      availability: "Select Clock in Appearance. It does not require sensor or treatment data.",
       check:
         "Check your device clock and timezone if the time is unexpected. Patient timezone history is relevant to recorded events, not the browser clock itself.",
     },
@@ -132,15 +118,23 @@ export function dashboardTopics(): DashboardTopic[] {
         "Bolus totals manual bolus records. Auto totals algorithm bolus records, such as imported automatic or microboluses. It is not every automatic basal adjustment. Basal includes pump basal delivery and basal injections, excluding the Auto amount shown separately. Carbs is recorded carb intake. The ring uses the same insulin categories as the numbers.",
       source:
         "Server insulin-delivery statistics: manual boluses, algorithm boluses, basal delivery records and basal injections. The source's imported record classification determines the category.",
-      settings: [
-        "/settings/appearance",
-        "/settings/connectors",
-        "/settings/profile",
-      ],
+      settings: ["/settings/appearance", "/settings/connectors", "/settings/profile"],
       availability:
         "Select Total Daily Dose in Appearance. Your source must send insulin records. Auto is shown only when algorithm bolus insulin is greater than zero. Both pump delivery and injected basal can contribute.",
       check:
         "The Today button currently means the preceding 24 hours ending at the statistics update time, not midnight to now. The 90-Day Avg view uses the preceding 90 days and displays daily averages. Check imported insulin categories and missing delivery history if a category is absent. These statistics also require sufficient glucose data.",
+    },
+    [WidgetId.Goals]: {
+      title: "Goals",
+      meaning:
+        "Shows one active goal at a time with its measured progress. The arrows, dots, arrow keys and swipe gesture move between goals; the card does not advance by itself.",
+      source:
+        "Goals and progress come from the server for the signed-in person. Guest and share sessions cannot read this private data.",
+      settings: ["/settings/appearance", "/goals"],
+      availability:
+        "Select Goals as a top widget in Appearance and create an active goal on the Goals page. A signed-in reader needs permission to view reports.",
+      check:
+        "Open the goal on the Goals page to inspect its measure and time range. Check whether the source records have arrived if progress seems stale.",
     },
   };
   return [
@@ -151,12 +145,7 @@ export function dashboardTopics(): DashboardTopic[] {
         "The large value is the newest sensor measurement in your selected units. Its color comes from the server's status for that reading. The trend comes from the direction supplied with the reading. A change number alone does not create an arrow.",
       source:
         "The newest sensor reading, its supplied direction and the server's matching status. The difference uses a supplied delta or the previous sensor reading.",
-      settings: [
-        "/settings/appearance",
-        "/settings/profile",
-        "/settings/connectors",
-        "/alerts",
-      ],
+      settings: ["/settings/appearance", "/settings/profile", "/settings/connectors", "/alerts"],
       availability:
         "A sensor source supplies measurements and, when supported, trend directions. Unknown directions cannot be displayed as a known trend. A stale reading loses its active trend presentation.",
       check:
@@ -170,11 +159,7 @@ export function dashboardTopics(): DashboardTopic[] {
         "IOB is estimated insulin still active. COB is estimated carbs still being absorbed. Basal is a rate, not a delivered daily total. Loop describes the latest algorithm status. Reservoir is the pump's reported remaining insulin. Tracker pills describe active tracker runs.",
       source:
         "Device or algorithm snapshots, pump reservoir reports and tracker records. These values cannot be reconstructed from glucose alone.",
-      settings: [
-        "/settings/trackers",
-        "/settings/connectors",
-        "/settings/profile",
-      ],
+      settings: ["/settings/trackers", "/settings/connectors", "/settings/profile"],
       availability:
         "A compatible uploader must provide the corresponding device or loop fields. Some pumps do not report a numeric reservoir. Tracker pill visibility is configured per tracker.",
       check:
@@ -187,8 +172,7 @@ export function dashboardTopics(): DashboardTopic[] {
         "Each row shows a recorded reading, its timestamp, difference and available trend. Rows let you inspect the individual measurements behind the latest value.",
       source: "The latest readings loaded from your sensor source.",
       settings: ["/settings/appearance", "/settings/connectors"],
-      availability:
-        "Enable the recent-readings dashboard section and import sensor readings.",
+      availability: "Enable the recent-readings dashboard section and import sensor readings.",
       check:
         "Check timestamp, source and units. If the source has newer readings, check sync status. A missing delta is shown as unavailable rather than a measured zero.",
     },
@@ -197,8 +181,7 @@ export function dashboardTopics(): DashboardTopic[] {
       title: "Recent treatments",
       meaning:
         "The list shows recent recorded events such as boluses, carbs, meter checks and device changes. These provide context for the glucose curve. They do not prove what caused a change.",
-      source:
-        "Imported or manually recorded treatment and device-event records.",
+      source: "Imported or manually recorded treatment and device-event records.",
       settings: ["/settings/appearance", "/settings/connectors"],
       availability:
         "Enable the treatments dashboard section. The source must share the corresponding records, or you can record them yourself.",
@@ -210,11 +193,7 @@ export function dashboardTopics(): DashboardTopic[] {
 
 export function chartTopics(): DashboardTopic[] {
   const common: Pick<DashboardTopic, "settings" | "check"> = {
-    settings: [
-      "/settings/appearance",
-      "/settings/connectors",
-      "/settings/profile",
-    ],
+    settings: ["/settings/appearance", "/settings/connectors", "/settings/profile"],
     check:
       "Check the source record and its timestamp, then the chart legend and dashboard settings. If the source has no corresponding data, enabling the display alone cannot create it.",
   };

@@ -50,6 +50,7 @@ export interface ChartDataEngineOptions {
   initialDataPending?: boolean;
   externalPredictionData?: PredictionData | null;
   enablePredictions?: boolean;
+  staticData?: boolean;
   /**
    * Whether the prediction service can forecast, as the server found when it rendered the page. The
    * chart starts from it instead of "unknown", so its window does not widen for the forecast after
@@ -436,7 +437,8 @@ export function createChartDataEngine(options: ChartDataEngineOptions): ChartDat
   });
 
   $effect(() => {
-    if (!isBrowser || options.staticData || dataFingerprint === null || !realtimeStore.isReady) return;
+    if (!isBrowser || options.staticData || dataFingerprint === null || !realtimeStore.isReady)
+      return;
     // The store's own initial load rewrites these arrays; SSR data predates it by seconds.
     if (seenFingerprint === null) {
       seenFingerprint = heldFingerprint = dataFingerprint;

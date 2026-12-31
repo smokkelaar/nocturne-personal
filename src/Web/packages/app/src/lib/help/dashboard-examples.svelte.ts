@@ -17,7 +17,11 @@ import {
   type MultiPeriodStatistics,
 } from "#lib/api/index.js";
 import { RealtimeStore } from "#lib/stores/realtime-store.svelte.js";
-import { resolveChartThresholds, transformChartData, type PredictionData } from "@nocturne/charts/core";
+import {
+  resolveChartThresholds,
+  transformChartData,
+  type PredictionData,
+} from "@nocturne/charts/core";
 
 export const EXAMPLE_NOW = Date.UTC(2026, 9, 13, 12);
 const hour = 60 * 60 * 1000;
@@ -96,22 +100,15 @@ export function exampleRealtimeStore() {
   });
   store.now = EXAMPLE_NOW;
   store.currentReadingLoaded = true;
-  const {
-    targetLow: _low,
-    targetHigh: _high,
-    ...thresholds
-  } = resolveChartThresholds();
+  const { targetLow: _low, targetHigh: _high, ...thresholds } = resolveChartThresholds();
   // This fictional data has no API response to supply the server's axis ceiling.
-  store.chartThresholds = { ...thresholds, glucoseYMax: 400, targetLow: 90, targetHigh: 140 };
+  store.chartThresholds = { ...thresholds, targetLow: 90, targetHigh: 140 };
   store.entries = Array.from({ length: 73 }, (_, i) => ({
     _id: `help-glucose-${i}`,
     type: "sgv",
     mills: ago(i / 12 + 1 / 60),
     sgv:
-      i < 2
-        ? 106 - i * 4
-        : ([106, 120, 145, 190, 210, 150, 90, 65, 80][Math.floor(i / 9)] ??
-          106),
+      i < 2 ? 106 - i * 4 : ([106, 120, 145, 190, 210, 150, 90, 65, 80][Math.floor(i / 9)] ?? 106),
     direction: GlucoseTrend.Flat,
     delta: 4,
     data_source: "documentation-example",
@@ -223,16 +220,10 @@ export function exampleChart(store: RealtimeStore) {
     carbMarkers: [{ time: ago(1), carbs: 45, treatmentId: "help-meal-1" }],
     bgCheckMarkers: [{ time: ago(2), glucose: 110, glucoseType: "Finger" }],
     basalInjectionMarkers: [{ id: "help-injection", time: ago(5), units: 16 }],
-    pumpModeSpans: [
-      span("help-mode", PumpModeState.Automatic, ChartColor.PumpModeAutomatic),
-    ],
+    pumpModeSpans: [span("help-mode", PumpModeState.Automatic, ChartColor.PumpModeAutomatic)],
     profileSpans: [span("help-profile", "Example profile", ChartColor.Profile)],
-    overrideSpans: [
-      span("help-override", "Exercise target", ChartColor.Override),
-    ],
-    activitySpans: [
-      span("help-activity", "Exercise", ChartColor.ActivityExercise),
-    ],
+    overrideSpans: [span("help-override", "Exercise target", ChartColor.Override)],
+    activitySpans: [span("help-activity", "Exercise", ChartColor.ActivityExercise)],
     systemEventMarkers: [
       {
         id: "help-alarm",
@@ -259,11 +250,15 @@ export function exampleChart(store: RealtimeStore) {
       },
     ],
   };
-  return transformChartData(data);
+  return { ...transformChartData(data), readAt: EXAMPLE_NOW };
 }
 
 export function examplePredictions(): PredictionData {
-  const curve = (end: number) => Array.from({ length: 13 }, (_, i) => ({ timestamp: EXAMPLE_NOW + i * 5 * 60000, value: 106 + (end - 106) * i / 12 }));
+  const curve = (end: number) =>
+    Array.from({ length: 13 }, (_, i) => ({
+      timestamp: EXAMPLE_NOW + i * 5 * 60000,
+      value: 106 + ((end - 106) * i) / 12,
+    }));
   return {
     timestamp: new SvelteDate(EXAMPLE_NOW),
     currentBg: 106,

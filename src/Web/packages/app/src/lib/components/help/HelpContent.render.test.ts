@@ -2,8 +2,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { render } from "svelte/server";
 import Harness from "./HelpContentHarness.test.svelte";
 import { loadLocales, runWithLocale } from "wuchale/load-utils/server";
-import * as main from "../../../../../../locales/main.loader.server.svelte.js";
-import { locales } from "../../../../../../locales/data.js";
+import * as main from "@nocturne/translations/main.loader.server.svelte.js";
+import { locales } from "@nocturne/translations/data.js";
 import { chartLessons } from "#lib/help/chart-lessons.svelte.js";
 
 beforeAll(async () => {

@@ -3,9 +3,7 @@ using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using Moq;
-using Nocturne.API.Configuration;
 using Nocturne.API.Controllers.V4;
 using Nocturne.API.Controllers.V4.Analytics;
 using Nocturne.API.Controllers.V4.Base;
@@ -14,9 +12,8 @@ using Nocturne.API.Controllers.V4.Health;
 using Nocturne.API.Controllers.V4.Monitoring;
 using Nocturne.API.Controllers.V4.Platform;
 using Nocturne.API.Controllers.V4.Profiles;
-using Nocturne.API.Controllers.V4.TenantAdmin;
-using Nocturne.API.Services.Compatibility;
 using Nocturne.API.Services.Monitoring;
+using Nocturne.API.Services.Profiles;
 using Nocturne.API.Services.Realtime;
 using Nocturne.Core.Contracts.Alerts;
 using Nocturne.Core.Contracts.Devices;
@@ -27,8 +24,8 @@ using Nocturne.Core.Contracts.Repositories;
 using Nocturne.Core.Contracts.Sleep;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
-using Nocturne.Core.Models.V4;
 using Nocturne.Infrastructure.Data.Abstractions;
+using Nocturne.Core.Models.V4;
 using Nocturne.Infrastructure.Data.Services;
 using Nocturne.Tests.Shared.Infrastructure;
 using Xunit;
@@ -63,7 +60,7 @@ public class V4ReadLimitClampTests
     public async Task StateSpans_LimitAtCeiling_ReachesServiceUnchanged()
     {
         var service = new Mock<IStateSpanService>();
-        var controller = FullAccess(new StateSpansController(service.Object, Mock.Of<ISignalRBroadcastService>()));
+        var controller = FullAccess(new StateSpansController(service.Object));
 
         await controller.GetStateSpans(limit: Ceiling, offset: 0);
 
@@ -76,7 +73,7 @@ public class V4ReadLimitClampTests
     public async Task StateSpans_LimitAboveCeiling_IsClamped()
     {
         var service = new Mock<IStateSpanService>();
-        var controller = FullAccess(new StateSpansController(service.Object, Mock.Of<ISignalRBroadcastService>()));
+        var controller = FullAccess(new StateSpansController(service.Object));
 
         await controller.GetStateSpans(limit: AboveCeiling, offset: -1);
 
@@ -89,7 +86,7 @@ public class V4ReadLimitClampTests
     public async Task StateSpansCategorySubRoutes_LimitAtCeiling_ReachesServiceUnchanged()
     {
         var service = new Mock<IStateSpanService>();
-        var controller = new StateSpansController(service.Object, Mock.Of<ISignalRBroadcastService>());
+        var controller = new StateSpansController(service.Object);
 
         await InvokeCategorySubRoutes(controller, Ceiling, 0);
 
@@ -100,7 +97,7 @@ public class V4ReadLimitClampTests
     public async Task StateSpansCategorySubRoutes_LimitAboveCeiling_IsClamped()
     {
         var service = new Mock<IStateSpanService>();
-        var controller = new StateSpansController(service.Object, Mock.Of<ISignalRBroadcastService>());
+        var controller = new StateSpansController(service.Object);
 
         await InvokeCategorySubRoutes(controller, AboveCeiling, -1);
 
@@ -111,7 +108,7 @@ public class V4ReadLimitClampTests
     public async Task StateSpanActivities_LimitAboveWindow_IsClampedInTheReportedPage()
     {
         var service = new Mock<IStateSpanService>();
-        var controller = new StateSpansController(service.Object, Mock.Of<ISignalRBroadcastService>());
+        var controller = new StateSpansController(service.Object);
 
         var result = await controller.GetActivities(limit: MergedWindow + 1, offset: -1);
 
@@ -125,7 +122,7 @@ public class V4ReadLimitClampTests
     public async Task StateSpanActivities_LimitAboveWindow_FetchesEachCategoryOnlyToTheWindow()
     {
         var service = new Mock<IStateSpanService>();
-        var controller = new StateSpansController(service.Object, Mock.Of<ISignalRBroadcastService>());
+        var controller = new StateSpansController(service.Object);
 
         await controller.GetActivities(limit: MergedWindow + 1, offset: 0);
 
@@ -136,7 +133,7 @@ public class V4ReadLimitClampTests
     public async Task StateSpanActivities_OffsetInsideWindow_FetchesOnlyAsDeepAsThePageReaches()
     {
         var service = new Mock<IStateSpanService>();
-        var controller = new StateSpansController(service.Object, Mock.Of<ISignalRBroadcastService>());
+        var controller = new StateSpansController(service.Object);
 
         await controller.GetActivities(limit: 100, offset: 50);
 
@@ -147,7 +144,7 @@ public class V4ReadLimitClampTests
     public async Task StateSpanActivities_OffsetPastWindow_FetchesNothingRatherThanReopeningIt()
     {
         var service = new Mock<IStateSpanService>();
-        var controller = new StateSpansController(service.Object, Mock.Of<ISignalRBroadcastService>());
+        var controller = new StateSpansController(service.Object);
 
         var result = await controller.GetActivities(limit: 100, offset: MergedWindow * 10);
 
@@ -161,7 +158,7 @@ public class V4ReadLimitClampTests
     public async Task StateSpanActivities_ReadsExactlyTheDrawnActivityCategories()
     {
         var service = new Mock<IStateSpanService>();
-        var controller = new StateSpansController(service.Object, Mock.Of<ISignalRBroadcastService>());
+        var controller = new StateSpansController(service.Object);
 
         await controller.GetActivities(limit: 100, offset: 0);
 
@@ -255,7 +252,11 @@ public class V4ReadLimitClampTests
             Mock.Of<IProfileDeletionService>(),
             TempBasalTestDeps.NoReresolution(),
             Mock.Of<Nocturne.API.Services.V4.ILoopClosedLoopStamper>(),
-            Mock.Of<IRawMmolProfileDetector>());
+            Mock.Of<IRawMmolProfileDetector>(),
+            Mock.Of<IProfileMoveStamper>(), HandEnteredProfileTestDeps.NoOrigins(), Mock.Of<Nocturne.API.Services.Profiles.IHandEnteredProfiles>(), HandEnteredProfileTestDeps.App())
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() },
+        };
 
     private static void VerifyTherapySettingsFetched(Mock<ITherapySettingsRepository> repo, int limit, int offset) =>
         repo.Verify(r => r.GetAsync(null, null, null, null, limit, offset, true, It.IsAny<CancellationToken>()), Times.Once);
@@ -473,68 +474,6 @@ public class V4ReadLimitClampTests
         service.Verify(s => s.GetStepCountsByDateRangeAsync(
             RangeFrom, RangeTo, count, skip, It.IsAny<CancellationToken>()), Times.Once);
 
-    // ── Compatibility analyses ──────────────────────────────────────
-
-    [Fact]
-    public async Task CompatibilityAnalyses_CountAtCeiling_ReachesRepositoryUnchanged()
-    {
-        var repo = new Mock<IDiscrepancyAnalysisRepository>();
-
-        var result = await CreateCompatibilityController(repo).GetAnalyses(count: Ceiling, skip: 0);
-
-        result.Result.Should().BeOfType<OkObjectResult>();
-        VerifyAnalysesFetched(repo, Ceiling, 0);
-    }
-
-    [Fact]
-    public async Task CompatibilityAnalyses_CountAboveCeiling_IsClamped()
-    {
-        var repo = new Mock<IDiscrepancyAnalysisRepository>();
-
-        var result = await CreateCompatibilityController(repo).GetAnalyses(count: AboveCeiling, skip: -1);
-
-        result.Result.Should().BeOfType<OkObjectResult>();
-        VerifyAnalysesFetched(repo, Ceiling, 0);
-    }
-
-    private static CompatibilityController CreateCompatibilityController(Mock<IDiscrepancyAnalysisRepository> repo) =>
-        new(
-            Mock.Of<IDiscrepancyPersistenceService>(),
-            repo.Object,
-            Mock.Of<IHttpClientFactory>(),
-            new CredentialPathRedactor(),
-            Options.Create(new CompatibilityProxyConfiguration()),
-            Mock.Of<ILogger<CompatibilityController>>());
-
-    // ── Discrepancy analyses ────────────────────────────────────────
-
-    [Fact]
-    public async Task DiscrepancyAnalyses_CountAtCeiling_ReachesRepositoryUnchanged()
-    {
-        var repo = new Mock<IDiscrepancyAnalysisRepository>();
-        var controller = new DiscrepancyController(repo.Object, Mock.Of<ILogger<DiscrepancyController>>());
-
-        var result = await controller.GetDiscrepancyAnalyses(count: Ceiling, skip: 0);
-
-        result.Result.Should().BeOfType<OkObjectResult>();
-        VerifyAnalysesFetched(repo, Ceiling, 0);
-    }
-
-    [Fact]
-    public async Task DiscrepancyAnalyses_CountAboveCeiling_IsClamped()
-    {
-        var repo = new Mock<IDiscrepancyAnalysisRepository>();
-        var controller = new DiscrepancyController(repo.Object, Mock.Of<ILogger<DiscrepancyController>>());
-
-        var result = await controller.GetDiscrepancyAnalyses(count: AboveCeiling, skip: 0);
-
-        result.Result.Should().BeOfType<OkObjectResult>();
-        VerifyAnalysesFetched(repo, Ceiling, 0);
-    }
-
-    private static void VerifyAnalysesFetched(Mock<IDiscrepancyAnalysisRepository> repo, int count, int skip) =>
-        repo.Verify(r => r.GetAnalysesAsync(null, null, null, null, count, skip, It.IsAny<CancellationToken>()), Times.Once);
-
     // ── System events ───────────────────────────────────────────────
 
     [Fact]
@@ -590,6 +529,7 @@ public class V4ReadLimitClampTests
         return new(
             new TrackerService(
                 repo.Object,
+                Mock.Of<ITrackerConsumableLock>(),
                 Mock.Of<ISignalRBroadcastService>(),
                 Mock.Of<ITrackerAlertRuleSyncService>(),
                 Mock.Of<IAlertRepository>(),
@@ -600,7 +540,7 @@ public class V4ReadLimitClampTests
                     Mock.Of<IPatientDeviceStamper>(),
                     Mock.Of<ILogger<TrackerDeviceEventWriter>>()),
                 TimeProvider.System,
-                Mock.Of<ILogger<TrackerService>>()))
+                Mock.Of<ILogger<TrackerService>>()), timeProvider: TimeProvider.System)
         {
             ControllerContext = new ControllerContext
             {

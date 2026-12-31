@@ -7,6 +7,7 @@ using Moq;
 using Nocturne.API.Controllers.V4.Connectors;
 using Nocturne.API.Tests.TestDoubles;
 using Nocturne.Core.Contracts.Connectors;
+using Nocturne.API.Tests.Services.Connectors;
 using Xunit;
 using Nocturne.Core.Models.Authorization;
 
@@ -32,8 +33,8 @@ public class GoogleHealthGenericWriteTests
         var problem = result.Result.Should().BeOfType<ObjectResult>().Subject;
         problem.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         problem.Value.Should().BeOfType<ProblemDetails>().Which.Detail.Should().Contain(detail);
-        service.Verify(s => s.SaveConfigurationAsync(
-            It.IsAny<string>(), It.IsAny<JsonDocument>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+        service.Verify(s => s.SaveConfigurationUnchangedAsync(
+            It.IsAny<string>(), It.IsAny<JsonDocument>(), It.IsAny<StoredConnectorConfiguration?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<UnreadableAddress>?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -43,15 +44,12 @@ public class GoogleHealthGenericWriteTests
         service
             .Setup(s => s.GetBoundKeysAsync("Dexcom", It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Dictionary<string, Type> { ["enabled"] = typeof(bool) });
-        service
-            .Setup(s => s.GetUnreadableAddressesAsync("Dexcom", It.IsAny<CancellationToken>()))
-            .ReturnsAsync([]);
 
         var result = await SaveAsync(service, "Dexcom", """{"enabled":false}""");
 
         result.Result.Should().BeOfType<OkObjectResult>();
-        service.Verify(s => s.SaveConfigurationAsync(
-            "Dexcom", It.IsAny<JsonDocument>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
+        service.Verify(s => s.SaveConfigurationUnchangedAsync(
+            "Dexcom", It.IsAny<JsonDocument>(), It.IsAny<StoredConnectorConfiguration?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<UnreadableAddress>?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]
@@ -89,7 +87,7 @@ public class GoogleHealthGenericWriteTests
     {
         var service = new Mock<IConnectorConfigurationService>();
 
-        var result = await NewController(service).DeleteConfiguration(connectorName, CancellationToken.None);
+        var result = await NewController(service).DeleteConfiguration(connectorName, NoUnreadRecords.Instance, CancellationToken.None);
 
         AssertGrantRefusal(result);
         service.Verify(s => s.DeleteConfigurationAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
@@ -101,7 +99,7 @@ public class GoogleHealthGenericWriteTests
         var service = new Mock<IConnectorConfigurationService>();
         service.Setup(s => s.DeleteConfigurationAsync("Dexcom", It.IsAny<CancellationToken>())).ReturnsAsync(true);
 
-        var result = await NewController(service).DeleteConfiguration("Dexcom", CancellationToken.None);
+        var result = await NewController(service).DeleteConfiguration("Dexcom", NoUnreadRecords.Instance, CancellationToken.None);
 
         result.Should().BeOfType<NoContentResult>();
     }
@@ -149,17 +147,17 @@ public class GoogleHealthGenericWriteTests
             .Setup(s => s.GetSchemaAsync(connectorName, It.IsAny<CancellationToken>()))
             .ReturnsAsync(JsonDocument.Parse("{}"));
         service
-            .Setup(s => s.SaveConfigurationAsync(
-                connectorName, It.IsAny<JsonDocument>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ConnectorConfigurationResponse { ConnectorName = connectorName });
+            .Setup(s => s.SaveConfigurationUnchangedAsync(
+                connectorName, It.IsAny<JsonDocument>(), It.IsAny<StoredConnectorConfiguration?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<UnreadableAddress>?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StoredConnectorConfiguration(new ConnectorConfigurationResponse { ConnectorName = connectorName }, [], false));
         var controller = NewController(service);
 
         return await controller.SaveConfiguration(
-            connectorName, JsonDocument.Parse(body), CancellationToken.None);
+            connectorName, JsonDocument.Parse(body), approvedOrigins: null, CancellationToken.None);
     }
 
     private static ConfigurationController NewController(Mock<IConnectorConfigurationService> service) =>
-        new(service.Object, NullLogger<ConfigurationController>.Instance)
+        new(service.Object, Mock.Of<IConnectorConfigurationGuard>(), NullLogger<ConfigurationController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() },
             ProblemDetailsFactory = new EchoingProblemDetailsFactory(),

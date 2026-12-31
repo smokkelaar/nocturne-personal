@@ -21,14 +21,14 @@ public static class KnownOAuthClients
             SoftwareId = "org.nightscout.trio",
             DisplayName = "Trio",
             Homepage = "https://triodocs.org",
-            LogoUri = "/logos/trio.svg",
+            LogoUri = "/logos/trio.jpg",
             RedirectUris = ["org.nightscout.trio://oauth/callback"],
             TypicalScopes =
             [
                 Scope.GlucoseReadWrite,
                 Scope.TreatmentsReadWrite,
                 Scope.DevicesReadWrite,
-                Scope.TherapyRead,
+                Scope.TherapyReadWrite,
             ],
         },
         new()
@@ -37,7 +37,7 @@ public static class KnownOAuthClients
             SoftwareId = "com.eveningoutpost.dexdrip",
             DisplayName = "xDrip+",
             Homepage = "https://github.com/NightscoutFoundation/xDrip",
-            LogoUri = "/logos/xdrip.svg",
+            LogoUri = "/logos/xdrip.jpg",
             RedirectUris = ["com.eveningoutpost.dexdrip://oauth/callback"],
             TypicalScopes =
             [
@@ -53,13 +53,14 @@ public static class KnownOAuthClients
             SoftwareId = "org.loopkit.loop",
             DisplayName = "Loop",
             Homepage = "https://loopkit.github.io/loopdocs/",
-            LogoUri = "/logos/loop.svg",
+            LogoUri = "/logos/loop.png",
             RedirectUris = ["org.loopkit.loop://oauth/callback"],
             TypicalScopes =
             [
                 Scope.GlucoseReadWrite,
                 Scope.TreatmentsReadWrite,
                 Scope.DevicesReadWrite,
+                Scope.TherapyReadWrite,
             ],
         },
         new()
@@ -69,14 +70,15 @@ public static class KnownOAuthClients
             SoftwareId = "info.nightscout.androidaps",
             DisplayName = "AAPS",
             Homepage = "https://wiki.aaps.app",
-            LogoUri = "/logos/aaps.svg",
+            LogoUri = "/logos/aaps.png",
             RedirectUris = ["info.nightscout.androidaps://oauth/callback"],
             TypicalScopes =
             [
                 Scope.GlucoseReadWrite,
                 Scope.TreatmentsReadWrite,
-                Scope.TherapyRead,
+                Scope.TherapyReadWrite,
                 Scope.DevicesReadWrite,
+                Scope.FoodReadWrite,
             ],
         },
         new()
@@ -101,7 +103,7 @@ public static class KnownOAuthClients
             SoftwareId = "org.nightscout.cgm-remote-monitor",
             DisplayName = "Nightscout (server)",
             Homepage = "https://nightscout.github.io/",
-            LogoUri = "/logos/nightscout.svg",
+            LogoUri = "/logos/nightscout.png",
             RedirectUris = [],
             TypicalScopes =
             [
@@ -117,7 +119,7 @@ public static class KnownOAuthClients
             SoftwareId = "com.tandemdiabetes.sugarmate",
             DisplayName = "Sugarmate",
             Homepage = "https://sugarmate.io/",
-            LogoUri = "/logos/sugarmate.svg",
+            LogoUri = "/logos/sugarmate.png",
             RedirectUris = [],
             TypicalScopes = [Scope.GlucoseRead],
         },
@@ -127,7 +129,6 @@ public static class KnownOAuthClients
             SoftwareId = "se.cornixit.nightwatch",
             DisplayName = "Nightwatch",
             Homepage = "https://play.google.com/store/apps/details?id=se.cornixit.nightwatch",
-            LogoUri = "/logos/nightwatch.svg",
             RedirectUris = [],
             TypicalScopes = [Scope.GlucoseRead, Scope.TreatmentsRead],
         },
@@ -135,7 +136,7 @@ public static class KnownOAuthClients
         {
             SoftwareId = "com.nocturne.follower",
             DisplayName = "Nocturne Follower",
-            LogoUri = "/logos/nocturne.svg",
+            LogoUri = "/logos/nocturne.png",
             RedirectUris = [],
             TypicalScopes =
             [
@@ -147,7 +148,7 @@ public static class KnownOAuthClients
         },
         new()
         {
-            SoftwareId = "dev.nocturne.prelude",
+            SoftwareId = PreludeSoftwareId,
             DisplayName = "Prelude",
             Homepage = "https://github.com/nightscout/prelude",
             LogoUri = "/logos/prelude.svg",
@@ -161,10 +162,21 @@ public static class KnownOAuthClients
         },
         new()
         {
+            // The Pebble watchface's phone-side PebbleKit JS (src/Pebble). It signs in with the
+            // device flow, so it has no redirect URI.
+            SoftwareId = "dev.nocturne.pebble",
+            DisplayName = "Nocturne for Pebble",
+            Homepage = "https://github.com/nightscout/nocturne",
+            LogoUri = "/logos/nocturne.png",
+            RedirectUris = [],
+            TypicalScopes = [Scope.GlucoseRead, Scope.TreatmentsRead],
+        },
+        new()
+        {
             SoftwareId = "com.nocturne.widget.windows",
             DisplayName = "Nocturne Windows Widget",
             Homepage = "https://github.com/nightscout/nocturne",
-            LogoUri = "/logos/nocturne.svg",
+            LogoUri = "/logos/nocturne.png",
             RedirectUris = ["com.nocturne.widget.windows://oauth/callback"],
             TypicalScopes =
             [
@@ -172,6 +184,7 @@ public static class KnownOAuthClients
                 Scope.TreatmentsRead,
                 Scope.DevicesRead,
                 Scope.TherapyRead,
+                Scope.AlertsRead,
             ],
         },
         new()
@@ -179,7 +192,7 @@ public static class KnownOAuthClients
             SoftwareId = "com.nocturne.tray",
             DisplayName = "Nocturne Tray",
             Homepage = "https://github.com/nightscout/nocturne",
-            LogoUri = "/logos/nocturne.svg",
+            LogoUri = "/logos/nocturne.png",
             // Auth-code + PKCE via a loopback listener (RFC 8252). The port varies per
             // login; loopback redirect matching is port-agnostic at authorize time.
             RedirectUris = ["http://127.0.0.1/callback"],
@@ -193,10 +206,44 @@ public static class KnownOAuthClients
         },
         new()
         {
+            // The browser extension (src/Web/packages/browser-extension) signs in with the device
+            // flow, so it registers with no redirect URIs.
+            SoftwareId = "com.nocturne.extension.chrome",
+            DisplayName = "Nocturne for Chrome",
+            Homepage = "https://getnocturne.dev/docs/browser-extension",
+            LogoUri = "/logos/nocturne.png",
+            RedirectUris = [],
+            TypicalScopes =
+            [
+                Scope.GlucoseRead,
+                Scope.TreatmentsRead,
+                Scope.AlertsRead,
+                Scope.DeviceNotify,
+            ],
+        },
+        new()
+        {
+            // The browser extension (src/Web/packages/browser-extension) signs in with the device
+            // flow, so it registers with no redirect URIs.
+            SoftwareId = "com.nocturne.extension.firefox",
+            DisplayName = "Nocturne for Firefox",
+            Homepage = "https://getnocturne.dev/docs/browser-extension",
+            LogoUri = "/logos/nocturne.png",
+            RedirectUris = [],
+            TypicalScopes =
+            [
+                Scope.GlucoseRead,
+                Scope.TreatmentsRead,
+                Scope.AlertsRead,
+                Scope.DeviceNotify,
+            ],
+        },
+        new()
+        {
             SoftwareId = "io.home-assistant.nocturne",
             DisplayName = "Home Assistant",
             Homepage = "https://www.home-assistant.io/",
-            LogoUri = "/logos/home-assistant.svg",
+            LogoUri = "/logos/home-assistant.png",
             RedirectUris = [],
             TypicalScopes =
             [
@@ -206,9 +253,16 @@ public static class KnownOAuthClients
                 Scope.TherapyRead,
                 Scope.HeartRateReadWrite,
                 Scope.StepCountReadWrite,
+                // The alerts of its hub (/hubs/home-assistant), and the acknowledgement of one. The
+                // member behind the grant decides whether that is for everyone or a mute of their own.
+                Scope.AlertsRead,
+                Scope.DeviceNotify,
             ],
         },
     };
+
+    /// <summary>The Prelude Android app, which evaluates alert rules itself.</summary>
+    public const string PreludeSoftwareId = "dev.nocturne.prelude";
 
     /// <summary>
     /// The well-known software_id used for follower (user-to-user sharing) grants.
@@ -227,7 +281,47 @@ public static class KnownOAuthClients
     /// <returns>The matching <see cref="KnownClientEntry"/>, or <c>null</c> if not found.</returns>
     public static KnownClientEntry? MatchBySoftwareId(string softwareId) =>
         Entries.FirstOrDefault(e => string.Equals(e.SoftwareId, softwareId, StringComparison.Ordinal));
+
+    /// <summary>
+    /// How far a client <paramref name="isKnown"/> to the directory is the app its <paramref name="softwareId"/> names.
+    /// </summary>
+    public static OAuthClientIdentity IdentityOf(bool isKnown, string? softwareId, bool approvedByDeviceCode) =>
+        !isKnown ? OAuthClientIdentity.SelfRegistered
+        : approvedByDeviceCode ? OAuthClientIdentity.Unverified
+        : softwareId is { } id && MatchBySoftwareId(id) is { IsWebApp: true } ? OAuthClientIdentity.Verified
+        : OAuthClientIdentity.Claimed;
+
+    /// <summary>
+    /// The identity a client is shown with. A verified client takes its name, homepage and logo from
+    /// its entry, so a stored copy from before the directory changed never reaches a reader; any other
+    /// client keeps what it stored. The repositories call it for every client they read from a stored row.
+    /// </summary>
+    public static PresentedClientIdentity Present(
+        bool isKnown,
+        string? softwareId,
+        string? displayName,
+        string? clientName,
+        string? clientUri,
+        string? logoUri) =>
+        isKnown && softwareId is { } id && MatchBySoftwareId(id) is { } entry
+            ? new PresentedClientIdentity(entry.DisplayName, entry.DisplayName, entry.Homepage, entry.LogoUri)
+            : isKnown
+                ? new PresentedClientIdentity(displayName, clientName, clientUri, logoUri)
+                : new PresentedClientIdentity(displayName, clientName, WebAddress(clientUri), WebAddress(logoUri));
+
+    /// <summary><paramref name="address"/> when it is an absolute http or https address without user info, else null.</summary>
+    public static string? WebAddress(string? address) =>
+        Uri.TryCreate(address, UriKind.Absolute, out var uri)
+        && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+        && uri.UserInfo.Length == 0
+            ? address
+            : null;
 }
+
+/// <summary>The name, homepage and logo a client is shown with.</summary>
+/// <seealso cref="KnownOAuthClients.Present"/>
+public readonly record struct PresentedClientIdentity(
+    string? DisplayName, string? ClientName, string? ClientUri, string? LogoUri);
 
 /// <summary>
 /// Entry in the known OAuth client directory.
@@ -265,7 +359,17 @@ public class KnownClientEntry
     public List<string> RedirectUris { get; set; } = [];
 
     /// <summary>
-    /// Typical scopes this app requests (informational).
+    /// Whether every redirect URI is an https address, which only the holder of its domain answers. Any app on a
+    /// device can register the scheme of another one or listen on its loopback port.
+    /// </summary>
+    public bool IsWebApp =>
+        RedirectUris.Count > 0
+        && RedirectUris.TrueForAll(uri => uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The scopes the app needs for what it reads and writes. The key guide and the tests read them;
+    /// a grant never does: it holds what the app asks for and the person approves, so a change here
+    /// reaches no grant.
     /// </summary>
     public List<string> TypicalScopes { get; set; } = [];
 }

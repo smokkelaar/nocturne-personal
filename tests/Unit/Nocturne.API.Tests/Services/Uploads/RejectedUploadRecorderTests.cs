@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using Nocturne.API.Configuration;
 using Nocturne.API.Services.Uploads;
 using Nocturne.Core.Contracts.Identity;
 using Nocturne.Core.Contracts.Notifications;
@@ -57,6 +58,89 @@ public class RejectedUploadRecorderTests
         upload.Origin.Should().Be("nightscout");
         JsonDocument.Parse(upload.Payload).RootElement.GetProperty("notes").GetString().Should().Be("hi");
         VerifyNotified(Times.Once());
+    }
+
+    [Theory]
+    [InlineData("""{"eventType":"Correction Bolus","insulin":"2,5U"}""", "insulin", "\"2,5U\"")]
+    [InlineData("""{"eventType":"Correction Bolus","Insulin":"2,5U"}""", "Insulin", "\"2,5U\"")]
+    [InlineData("""{"eventType":"Correction Bolus","amount":{"units":2.5}}""", "amount", """{"units":2.5}""")]
+    [InlineData("""{"eventType":"Meal Bolus","insulin":2,"carbs":[20]}""", "carbs", "[20]")]
+    [InlineData("""{"eventType":"Temp Basal","rate":"0,8","duration":30}""", "rate", "\"0,8\"")]
+    [InlineData("""{"eventType":"Temp Basal","absolute":"0,8","duration":30}""", "absolute", "\"0,8\"")]
+    [InlineData("""{"eventType":"Temp Basal","percent":"-50 %","duration":30}""", "percent", "\"-50 %\"")]
+    [InlineData("""{"eventType":"Temp Basal","absolute":0.8,"duration":"30 min"}""", "duration", "\"30 min\"")]
+    [InlineData("""{"eventType":"Temp Basal","absolute":0.8,"durationInMilliseconds":"30 min"}""", "durationInMilliseconds", "\"30 min\"")]
+    public async Task Shows_a_dose_that_is_no_number_as_it_was_sent_and_nowhere_else(string sent, string field, string value)
+    {
+        var treatment = NightscoutUploadBody.ReadObject<Treatment>(JsonDocument.Parse(sent).RootElement)!;
+
+        await _recorder.RecordTreatmentsAsync([Refused(treatment)]);
+
+        var payload = JsonDocument.Parse(_kept.Single().Payload).RootElement;
+        payload.EnumerateObject().Where(p => p.Name.Equals(field, StringComparison.OrdinalIgnoreCase))
+            .Should().ContainSingle().Which.Should().Match<JsonProperty>(p => p.Name == field && p.Value.GetRawText() == value);
+        payload.GetProperty("eventType").GetString().Should().Be(treatment.EventType);
+        NightscoutJsonBody.ToServed(treatment).ToJsonString().Should().NotContain(value);
+        NightscoutJsonBody.ToBody(treatment).ToJsonString().Should().NotContain(value);
+        JsonSerializer.Serialize(treatment).Should().NotContain(value);
+    }
+
+    [Fact]
+    public async Task A_dose_as_sent_is_bounded_and_made_storable_as_any_text()
+    {
+        var treatment = new Treatment { Id = "t-1", EventType = "Correction Bolus" };
+        UnreadDoseFields.KeepSent(treatment, JsonDocument.Parse(
+            $$"""{"insulin":"2\u0000{{new string('5', 5000)}}"}""").RootElement);
+
+        await _recorder.RecordTreatmentsAsync([Refused(treatment)]);
+
+        JsonDocument.Parse(_kept.Single().Payload).RootElement.GetProperty("insulin").GetString()
+            .Should().StartWith("2\uFFFD5").And.HaveLength(RejectedUploadRecorder.MaxStringLength + 1);
+    }
+
+    [Fact]
+    public async Task Half_a_surrogate_pair_in_a_name_or_a_dose_does_not_refuse_the_document()
+    {
+        var treatment = new Treatment { Id = "t-1", EventType = "Temp Basal" };
+        UnreadDoseFields.KeepSent(treatment, JsonDocument.Parse("""{"x\ud800":1,"rate":"0,8\ud800"}""").RootElement);
+
+        await _recorder.RecordTreatmentsAsync([Refused(treatment)]);
+
+        JsonDocument.Parse(_kept.Single().Payload).RootElement.GetProperty("rate").GetString().Should().Be("0,8\uFFFD");
+    }
+
+    [Fact]
+    public async Task An_excerpt_shows_the_dose_as_sent()
+    {
+        var treatment = new Treatment
+        {
+            Id = "t-1",
+            EventType = "Correction Bolus",
+            AdditionalProperties = Enumerable.Range(0, 4000).ToDictionary(i => $"key{i}", i => (object)"value"),
+        };
+        UnreadDoseFields.KeepSent(treatment, JsonDocument.Parse("""{"insulin":"2,5U"}""").RootElement);
+
+        await _recorder.RecordTreatmentsAsync([Refused(treatment)]);
+
+        JsonDocument.Parse(_kept.Single().Payload).RootElement.GetProperty("excerpt").GetString().Should().Contain("2,5U");
+    }
+
+    [Theory]
+    [InlineData("""{"insulin":{"a":1,"a":2}}""", "insulin", """{"a":2}""")]
+    [InlineData("""{"insulin":{"a\u0000":1,"a\ufffd":2}}""", "insulin", """{"a\uFFFD":2}""")]
+    [InlineData("""{"other":{"a":1,"a":2}}""", "other", """{"a":2}""")]
+    [InlineData("""{"insulin":1e200000}""", "insulin", "\"1e200000\"")]
+    [InlineData("""{"insulin":[1e131000,1e-200000,2.5]}""", "insulin", """["1e131000","1e-200000",2.5]""")]
+    [InlineData("""{"other":[1e131000]}""", "other", """["1e131000"]""")]
+    [InlineData("""{"insuli\u006e":"2,5U"}""", "insulin", "\"2,5U\"")]
+    [InlineData("""{"insulin":"2,5U","insulin":3}""", "insulin", "3")]
+    public async Task Odd_json_is_kept_in_a_form_the_store_takes(string sent, string field, string kept)
+    {
+        var treatment = NightscoutUploadBody.ReadObject<Treatment>(JsonDocument.Parse(sent).RootElement)!;
+
+        await _recorder.RecordTreatmentsAsync([Refused(treatment)]);
+
+        JsonDocument.Parse(_kept.Single().Payload).RootElement.GetProperty(field).GetRawText().Should().Be(kept);
     }
 
     [Fact]
@@ -126,6 +210,43 @@ public class RejectedUploadRecorderTests
             .Should().HaveLength(RejectedUploadRecorder.MaxStringLength + 1).And.EndWith("…");
     }
 
+    [Fact]
+    public async Task A_string_is_cut_before_the_first_half_of_a_surrogate_pair_rather_than_through_it()
+    {
+        var notes = new string('n', RejectedUploadRecorder.MaxStringLength - 1) + "\U0001F600tail";
+
+        await _recorder.RecordTreatmentsAsync([Refused(new Treatment { Id = "t-1", EventType = "Note", Notes = notes })]);
+
+        JsonDocument.Parse(_kept.Single().Payload).RootElement.GetProperty("notes").GetString()
+            .Should().Be(new string('n', RejectedUploadRecorder.MaxStringLength - 1) + "…");
+    }
+
+    [Fact]
+    public async Task A_string_of_exactly_the_length_is_kept_as_it_came()
+    {
+        var notes = new string('n', RejectedUploadRecorder.MaxStringLength - 2) + "\U0001F600";
+
+        await _recorder.RecordTreatmentsAsync([Refused(new Treatment { Id = "t-1", EventType = "Note", Notes = notes })]);
+
+        JsonDocument.Parse(_kept.Single().Payload).RootElement.GetProperty("notes").GetString().Should().Be(notes);
+    }
+
+    [Fact]
+    public async Task A_record_still_too_long_after_its_strings_are_cut_is_kept_as_an_excerpt()
+    {
+        var treatment = new Treatment
+        {
+            Id = "t-1",
+            EventType = "Note",
+            AdditionalProperties = Enumerable.Range(0, 4000).ToDictionary(i => $"key{i}", i => (object)"value"),
+        };
+
+        await _recorder.RecordTreatmentsAsync([Refused(treatment)]);
+
+        var excerpt = JsonDocument.Parse(_kept.Single().Payload).RootElement.GetProperty("excerpt").GetString();
+        excerpt.Should().HaveLength(RejectedUploadRecorder.MaxPayloadLength);
+    }
+
     public static TheoryData<Exception> StoreFailures => new()
     {
         new DbUpdateException("store refused"),
@@ -165,7 +286,7 @@ public class RejectedUploadRecorderTests
     {
         var defect = new InvalidOperationException("a second operation was started on this context");
         _notifications.Setup(n => n.ArchiveBySourceAsync(
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<NotificationArchiveReason>(),
+                It.IsAny<string>(), It.IsAny<InAppNotificationType>(), It.IsAny<string>(), It.IsAny<NotificationArchiveReason>(),
                 It.IsAny<CancellationToken>()))
             .ThrowsAsync(defect);
 
@@ -179,7 +300,7 @@ public class RejectedUploadRecorderTests
     public async Task A_notification_that_cannot_be_written_does_not_fail_the_record(Exception failure)
     {
         _notifications.Setup(n => n.CreateNotificationAsync(
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<NotificationCategory?>(),
+                It.IsAny<string>(), It.IsAny<InAppNotificationType>(), It.IsAny<string>(), It.IsAny<NotificationCategory?>(),
                 It.IsAny<NotificationUrgency?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(),
                 It.IsAny<List<NotificationActionDto>?>(), It.IsAny<ResolutionConditions?>(), It.IsAny<Dictionary<string, object>?>(),
                 It.IsAny<CancellationToken>()))
@@ -202,7 +323,7 @@ public class RejectedUploadRecorderTests
         (await _recorder.ClearAsync(ids)).Should().Be(1);
 
         _notifications.Verify(n => n.ArchiveBySourceAsync(
-            "owner", InAppNotificationType.DataRejectedUploads.ToWireString(), It.IsAny<string>(), NotificationArchiveReason.Completed, It.IsAny<CancellationToken>()),
+            "owner", InAppNotificationType.DataRejectedUploads, It.IsAny<string>(), NotificationArchiveReason.Completed, It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
@@ -210,7 +331,7 @@ public class RejectedUploadRecorderTests
 
     private void VerifyNotified(Times times) =>
         _notifications.Verify(n => n.CreateNotificationAsync(
-            "owner", InAppNotificationType.DataRejectedUploads.ToWireString(), "rejected_uploads", It.IsAny<NotificationCategory?>(),
+            "owner", InAppNotificationType.DataRejectedUploads, "rejected_uploads", It.IsAny<NotificationCategory?>(),
             It.IsAny<NotificationUrgency?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(),
             It.IsAny<List<NotificationActionDto>?>(), It.IsAny<ResolutionConditions?>(), It.IsAny<Dictionary<string, object>?>(),
             It.IsAny<CancellationToken>()),

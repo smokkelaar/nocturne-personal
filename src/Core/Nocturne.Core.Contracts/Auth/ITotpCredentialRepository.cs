@@ -10,7 +10,7 @@ namespace Nocturne.Core.Contracts.Auth;
 /// </summary>
 public interface ITotpCredentialRepository
 {
-    /// <summary>Stores a credential and returns its id.</summary>
+    /// <summary>Stores a credential and returns its id; one already stored under the id is left as it is.</summary>
     Task<Guid> CreateAsync(NewTotpCredential credential, CancellationToken ct);
 
     /// <summary>The subject's credentials as listed to them, newest first; the secret is not read.</summary>
@@ -33,8 +33,12 @@ public interface ITotpCredentialRepository
     /// </summary>
     Task<bool> TryConsumeStepAsync(Guid credentialId, long step, DateTime now, CancellationToken ct);
 
-    /// <summary>Removes credential <paramref name="credentialId"/> if <paramref name="subjectId"/> holds it, without reading its secret.</summary>
-    Task<bool> RemoveAsync(Guid credentialId, Guid subjectId, CancellationToken ct);
+    /// <summary>
+    /// Removes credential <paramref name="credentialId"/> if <paramref name="subjectId"/> holds it, without
+    /// reading its secret, and every trusted device of the subject, in one commit. Returns how many devices
+    /// that was, or null when the subject holds no such credential.
+    /// </summary>
+    Task<int?> RemoveAsync(Guid credentialId, Guid subjectId, CancellationToken ct);
 
     /// <summary>How many credentials the subject holds.</summary>
     Task<int> CountAsync(Guid subjectId, CancellationToken ct);

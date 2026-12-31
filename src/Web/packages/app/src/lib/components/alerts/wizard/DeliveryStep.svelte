@@ -37,7 +37,10 @@
       {#each LEVELS as level (level)}
         <RadioGroup.Card value={level} data-testid="alert-severity-{level}">
           <span class="flex items-center gap-2 text-sm font-medium">
-            <span class="size-2 shrink-0 rounded-full {severityClass(level, 'dot')}" aria-hidden="true"></span>
+            <span
+              class="size-2 shrink-0 rounded-full {severityClass(level, 'dot')}"
+              aria-hidden="true"
+            ></span>
             {severityLabel(level)}
           </span>
           <span class="text-sm text-muted-foreground">{severityDescription(level)}</span>
@@ -46,7 +49,7 @@
     </RadioGroup.Root>
 
     {#if editor.severity !== AlertRuleSeverity.Critical}
-      <div class="flex min-h-11 items-center gap-3 @md:min-h-0" data-testid="alert-allow-dnd">
+      <div class="flex pointer-coarse:min-h-11 items-center gap-3" data-testid="alert-allow-dnd">
         <Checkbox
           id="alert-allow-dnd"
           checked={editor.allowThroughDnd}
@@ -64,7 +67,12 @@
         The alert goes to each place in this list at the same time.
       </p>
     </div>
-    <ChannelsSection bind:channels={editor.channels} severity={editor.severity} />
-    <OpenOnlyWarning channels={editor.channels} />
+    <ChannelsSection
+      bind:channels={editor.channels}
+      severity={editor.severity}
+      condition={editor.condition}
+      renotify={editor.renotify}
+    />
+    <OpenOnlyWarning channels={editor.channels} canEdit />
   </section>
 </div>

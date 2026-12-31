@@ -73,4 +73,56 @@ public class PostgreSqlConfigurationResolveTests
         config.EnableSensitiveDataLogging.Should().BeFalse();
         config.EnableDetailedErrors.Should().BeFalse();
     }
+
+    /// <summary>Only development refuses a lock out of order, and no setting makes a deployment refuse one.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALockOutOfOrder_IsRefusedInDevelopmentAndOnlyLoggedElsewhere_WhateverIsConfigured(bool isDevelopment)
+    {
+        var config = PostgreSqlConfiguration.ResolveForEnvironment(
+            PostgreSqlSection.AppConnectionString,
+            PostgreSqlSection.With(("LogLocksOutOfOrder", isDevelopment ? "true" : "false")),
+            isDevelopment);
+
+        config.LogLocksOutOfOrder.Should().Be(!isDevelopment);
+    }
+
+    /// <summary>
+    /// Migrating at startup stays the default, so an instance that sets nothing behaves as before.
+    /// </summary>
+    [Fact]
+    public void StartupMigrations_DefaultsToApply()
+    {
+        var config = PostgreSqlConfiguration.ResolveForEnvironment(
+            PostgreSqlSection.AppConnectionString, PostgreSqlSection.With(), isDevelopment: false);
+
+        config.StartupMigrations.Should().Be(StartupMigrations.Apply);
+    }
+
+    [Theory]
+    [InlineData("Verify", StartupMigrations.Verify)]
+    [InlineData("verify", StartupMigrations.Verify)]
+    [InlineData("Apply", StartupMigrations.Apply)]
+    public void StartupMigrations_BindsFromTheSection(string configured, StartupMigrations expected)
+    {
+        var config = PostgreSqlConfiguration.ResolveForEnvironment(
+            PostgreSqlSection.AppConnectionString,
+            PostgreSqlSection.With(("StartupMigrations", configured)),
+            isDevelopment: false);
+
+        config.StartupMigrations.Should().Be(expected);
+    }
+
+    /// <summary>A misspelt mode stops the start rather than falling back to applying migrations.</summary>
+    [Fact]
+    public void StartupMigrations_RefusesAValueItDoesNotName()
+    {
+        var resolve = () => PostgreSqlConfiguration.ResolveForEnvironment(
+            PostgreSqlSection.AppConnectionString,
+            PostgreSqlSection.With(("StartupMigrations", "Skip")),
+            isDevelopment: false);
+
+        resolve.Should().Throw<InvalidOperationException>();
+    }
 }

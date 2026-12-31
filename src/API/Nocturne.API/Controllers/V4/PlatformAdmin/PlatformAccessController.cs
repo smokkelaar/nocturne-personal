@@ -4,9 +4,11 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using Nocturne.API.Controllers.V4.Base;
 using Nocturne.API.Extensions;
+using Nocturne.API.Helpers;
 using Nocturne.API.Multitenancy;
 using Nocturne.Core.Contracts.Auth;
 using Nocturne.Core.Contracts.Multitenancy;
+using Nocturne.Core.Models.Authorization;
 using Nocturne.Core.Models.Configuration;
 using Nocturne.Infrastructure.Data;
 
@@ -60,7 +62,7 @@ public class PlatformAccessController(
     /// <summary>
     /// Mint a platform-access grant for the given tenant slug and redirect the operator into the
     /// tenant. Bounces through OIDC login if there is no session yet or its session has ended; 403s
-    /// if the session is not a platform admin.
+    /// if the session is not a platform admin. The grant ends with the session it is minted for.
     /// </summary>
     /// <param name="tenant">Target tenant slug.</param>
     /// <param name="ct">Cancellation token.</param>
@@ -75,6 +77,14 @@ public class PlatformAccessController(
         if (auth is not { IsAuthenticated: true, SubjectId: not null })
             return SignInFirst(tenant);
 
+        // A grant asks for no other grant: the operator gives the visit up and is asked again by their own
+        // session, on the apex where the grant does not answer for them.
+        if (auth.AuthType == AuthType.PlatformAccess)
+        {
+            Response.DeletePlatformAccessCookie(oidcOptions.Value);
+            return Redirect(baseDomainOptions.Value.PublicOrigin + AccessPath(tenant));
+        }
+
         if (!auth.IsPlatformAdmin)
         {
             await authAudit.LogAsync(AuthAuditEventType.PlatformAdminTenantAccess, auth.SubjectId, success: false,
@@ -86,17 +96,17 @@ public class PlatformAccessController(
             return Problem(detail: "Platform access requires a platform administrator session.", statusCode: StatusCodes.Status403Forbidden, title: "Forbidden");
         }
 
-        if (await HttpContext.IsCallerSubjectInactiveAsync(ct))
+        if (!SessionCredentials.IsSession(auth.AuthType) || await HttpContext.IsCallerSubjectInactiveAsync(ct))
             return SignInFirst(tenant);
 
         // The tenants table is not RLS-scoped, so this resolves any tenant by slug.
         var target = await tenants.FindBySlugAsync(tenant, ct);
 
         if (target is null)
-            return Problem(detail: $"No tenant is registered under the slug '{tenant}'.", statusCode: StatusCodes.Status404NotFound, title: "Not Found");
+            return Problem(detail: $"No tenant is registered under the slug '{LogText.Quote(tenant)}'.", statusCode: StatusCodes.Status404NotFound, title: "Not Found");
 
         if (!target.IsActive)
-            return Problem(detail: $"Tenant '{tenant}' is deactivated.", statusCode: StatusCodes.Status403Forbidden, title: "Forbidden");
+            return Problem(detail: $"Tenant '{LogText.Quote(tenant)}' is deactivated.", statusCode: StatusCodes.Status403Forbidden, title: "Forbidden");
 
         // Mint a tenant-pinned, platform-access-marked grant for the operator's real subject.
         var subject = new SubjectInfo
@@ -114,7 +124,8 @@ public class PlatformAccessController(
             limitTo24Hours: false,
             tenantId: target.Id,
             lifetime: GrantLifetime,
-            platformAccess: true);
+            platformAccess: true,
+            sessionId: auth.SessionId);
 
         var cookie = oidcOptions.Value.Cookie;
         Response.Cookies.Append(cookie.PlatformAccessName, grant, new CookieOptions
@@ -137,8 +148,7 @@ public class PlatformAccessController(
             "Platform-admin {SubjectId} was granted access to tenant {TenantId} ({Slug})",
             auth.SubjectId, target.Id, target.Slug);
 
-        return Redirect(
-            $"{Request.PublicScheme()}://{target.Slug}.{baseDomainOptions.Value.BaseDomain}/");
+        return Redirect($"{baseDomainOptions.Value.TenantOrigin(target.Slug)}/");
     }
 
     private string? GetUserAgent() => Request.Headers.UserAgent.FirstOrDefault();
@@ -147,9 +157,8 @@ public class PlatformAccessController(
     /// Sends the operator through nocturne OIDC login, returning here. The answer to a caller with no
     /// session, and to one whose session has ended.
     /// </summary>
-    private RedirectResult SignInFirst(string tenant)
-    {
-        var returnUrl = $"/api/auth/platform-access?tenant={Uri.EscapeDataString(tenant)}";
-        return Redirect($"/api/auth/oidc/login?returnUrl={Uri.EscapeDataString(returnUrl)}");
-    }
+    private RedirectResult SignInFirst(string tenant) =>
+        Redirect($"/api/auth/oidc/login?returnUrl={Uri.EscapeDataString(AccessPath(tenant))}");
+
+    private static string AccessPath(string tenant) => $"/api/auth/platform-access?tenant={Uri.EscapeDataString(tenant)}";
 }

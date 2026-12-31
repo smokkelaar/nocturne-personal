@@ -5,7 +5,10 @@
 -->
 <script lang="ts" generics="P extends object">
   import type { Component } from "svelte";
-  import { setPreferencesContext, type SupportedLocale } from "#lib/stores/appearance-store.svelte.js";
+  import {
+    setPreferencesContext,
+    type SupportedLocale,
+  } from "#lib/stores/appearance-store.svelte.js";
 
   interface Props {
     language: SupportedLocale;
@@ -16,7 +19,7 @@
 
   let { language, component: View, viewProps, read }: Props = $props();
 
-  setPreferencesContext(() => ({ layers: [], language }));
+  setPreferencesContext(() => ({ layers: [], language, regionEnergyUnits: null }));
 </script>
 
 {#if read}{read()}{:else if View && viewProps}<View {...viewProps} />{/if}

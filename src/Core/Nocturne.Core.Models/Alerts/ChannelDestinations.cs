@@ -115,6 +115,10 @@ public static partial class ChannelDestinations
         ModeOf(channelType) == ChannelDestinationMode.UserSupplied
         || (ReachesUnlinked.Contains(channelType) && recipientSubjectId is null);
 
+    /// <summary>A channel as a rule save identifies it: its type and its destination, compared exactly.</summary>
+    public static (ChannelType, string) Key(ChannelType channelType, string destination) =>
+        (channelType, destination);
+
     /// <summary>
     /// The destination as the chat identity directory stores the platform user: a WhatsApp number
     /// without its <c>+</c>, as Meta sends it.
@@ -125,6 +129,18 @@ public static partial class ChannelDestinations
     /// <summary>The chat platform this channel type is addressed through, or null when it is not bot-delivered.</summary>
     public static string? PlatformOf(ChannelType channelType) =>
         Platforms.TryGetValue(channelType, out var platform) ? platform : null;
+
+    /// <summary>
+    /// Whether a delivery this channel type accepted counts as having reached somebody, for a rule that
+    /// waits for another alert to be <c>delivered</c> (docs/alerts/engine-semantics.md §4). An
+    /// <c>in_app</c> notice waits for someone to open the app, and a <c>device_action</c> is recorded
+    /// delivered with no device connected.
+    /// </summary>
+    public static bool ReachesOutsideApp(ChannelType channelType) =>
+        Platforms.ContainsKey(channelType) || channelType is ChannelType.Webhook or ChannelType.HomeAssistant;
+
+    /// <summary>The channel types <see cref="ReachesOutsideApp"/> holds for.</summary>
+    public static IReadOnlyList<ChannelType> OutsideApp { get; } = [.. Enum.GetValues<ChannelType>().Where(ReachesOutsideApp)];
 
     /// <summary>
     /// The channel types that replace an undeliverable one, or null when this type has a

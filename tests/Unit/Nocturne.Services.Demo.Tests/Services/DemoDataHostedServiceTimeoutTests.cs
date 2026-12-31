@@ -44,14 +44,16 @@ public class DemoDataHostedServiceTimeoutTests
     [Fact]
     public async Task A_reset_that_times_out_is_retried_a_reset_interval_later_and_the_realtime_stream_goes_on()
     {
-        var api = new TimeoutApi(Now) { LastResetAt = Now.AddMinutes(-59), TimeOutOn = (call, nth) => call == Reset && nth == 1 };
+        var due = Now.AddMinutes(1);
+        var api = new TimeoutApi(Now) { LastResetAt = due.AddMinutes(-60), TimeOutOn = (call, nth) => call == Reset && nth == 1 };
 
         await using var run = await RunAsync(api, new DemoModeConfiguration { ResetIntervalMinutes = 60 });
         await run.AdvanceUntilAsync("the reset after the timed out one", () => api.CountOf(Reset) >= 2);
         await run.AdvanceUntilAsync("a tick after the reset", () => api.CountOf(Entry) >= 2);
 
         run.Service.State.Should().Be(DemoServiceState.Running);
-        api.CalledAt(Reset)[1].Should().BeOnOrAfter(api.CalledAt(Reset)[0].AddMinutes(60));
+        // From when the reset was due: the clock can move between the service's reading of it and the call.
+        api.CalledAt(Reset)[1].Should().BeOnOrAfter(due.AddMinutes(60));
     }
 
     [Fact]
@@ -161,6 +163,27 @@ public class DemoDataHostedServiceTimeoutTests
             () => run.Logger.Warnings.Any(w => w.StartsWith("Failed to reset the demo tenant", StringComparison.Ordinal)));
 
         api.CountOf(Seed).Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_requested_regeneration_or_reconfigure_seeds_every_person_again(bool reconfigure)
+    {
+        var api = new TimeoutApi(Now);
+        var people = DemoClinic.People.Count;
+
+        await using var run = await RunAsync(api, new DemoModeConfiguration());
+        await run.AdvanceUntilAsync("the people seeded for the start", () => api.CountOf(PersonSeed) >= people);
+
+        if (reconfigure)
+            run.Service.Reconfigure();
+        else
+            run.Service.RequestRegeneration();
+        await Eventually.UntilAsync(
+            "every person seeded again after the request",
+            () => api.CountOf(PersonSeed) >= 2 * people && api.CountOf(Reset) >= 1,
+            patience: TimeSpan.FromSeconds(5));
     }
 
     [Fact]

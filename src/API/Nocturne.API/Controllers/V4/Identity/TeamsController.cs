@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Nocturne.API.Attributes;
 using Nocturne.API.Authorization;
 using Nocturne.API.Extensions;
+using Nocturne.API.Multitenancy;
 using Nocturne.API.RateLimiting;
 using Nocturne.API.Services.Identity;
 using Nocturne.Connectors.Core.Utilities;
@@ -291,6 +292,9 @@ public class TeamsController(
     public async Task<IActionResult> CreateStaffInvite(
         Guid teamId, [FromBody] CreateTeamStaffInviteRequest request, CancellationToken ct)
     {
+        if (await HttpContext.IsCallerSubjectInactiveAsync(ct))
+            return Challenge();
+
         if (HttpContext.GetSubjectId() is not { } subjectId)
             return Unauthorized();
 
@@ -366,6 +370,7 @@ public class TeamsController(
     [ProducesResponseType(typeof(TeamInviteAccepted), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> AcceptStaffInvite(
         [CredentialRouteValue] string token, [FromServices] TeamAccessService access, CancellationToken ct)
     {
@@ -384,10 +389,14 @@ public class TeamsController(
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> UpdateStaff(
         Guid teamId, Guid subjectId, [FromBody] UpdateTeamStaffRequest request, [FromServices] TeamAccessService access,
         CancellationToken ct)
     {
+        if (await HttpContext.IsCallerSubjectInactiveAsync(ct))
+            return Challenge();
+
         if (HttpContext.GetSubjectId() is not { } callerId)
             return Unauthorized();
 
@@ -410,6 +419,7 @@ public class TeamsController(
     [RemoteCommand(Invalidates = ["GetMyTeams", "GetTeam"])]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> RemoveStaff(
         Guid teamId, Guid subjectId, [FromServices] TeamAccessService access, CancellationToken ct)
     {
@@ -469,6 +479,7 @@ public class TeamsController(
     [RemoteCommand(Invalidates = ["GetTeam"])]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> DeleteGroup(
         Guid teamId, Guid groupId, [FromServices] TeamAccessService access, CancellationToken ct)
     {
@@ -488,10 +499,14 @@ public class TeamsController(
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> AddGroupMembers(
         Guid teamId, Guid groupId, [FromBody] TeamGroupMembersRequest request, [FromServices] TeamAccessService access,
         CancellationToken ct)
     {
+        if (await HttpContext.IsCallerSubjectInactiveAsync(ct))
+            return Challenge();
+
         if (HttpContext.GetSubjectId() is not { } callerId)
             return Unauthorized();
 
@@ -504,6 +519,7 @@ public class TeamsController(
     [RemoteCommand(Invalidates = ["GetTeam"])]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> RemoveGroupPerson(
         Guid teamId, Guid groupId, Guid tenantId, [FromServices] TeamAccessService access, CancellationToken ct)
     {
@@ -518,6 +534,7 @@ public class TeamsController(
     [RemoteCommand(Invalidates = ["GetTeam"])]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> RemoveGroupStaff(
         Guid teamId, Guid groupId, Guid subjectId, [FromServices] TeamAccessService access, CancellationToken ct)
     {
@@ -537,9 +554,13 @@ public class TeamsController(
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> SetStaffReach(
         Guid teamId, [FromBody] SetTeamStaffReachRequest request, [FromServices] TeamAccessService access, CancellationToken ct)
     {
+        if (await HttpContext.IsCallerSubjectInactiveAsync(ct))
+            return Challenge();
+
         if (HttpContext.GetSubjectId() is not { } subjectId)
             return Unauthorized();
 
@@ -639,6 +660,7 @@ public class TeamsController(
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> ApproveAccessLink(
         [CredentialRouteValue] string token,
         [FromBody] ApproveTeamAccessRequest request,
@@ -675,6 +697,7 @@ public class TeamsController(
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> DeleteTeam(Guid teamId, [FromServices] TeamAccessService access, CancellationToken ct)
     {
         if (HttpContext.GetSubjectId() is not { } subjectId)
@@ -696,7 +719,7 @@ public class TeamsController(
     private DateTime Now => time.GetUtcNow().UtcDateTime;
 
     private string LinkUrl(string path, string token) =>
-        $"{Request.PublicScheme()}://{Request.Host}{path}?{TokenQueryParameter}={Uri.EscapeDataString(token)}";
+        $"{HttpContext.PublicSiteOrigin()}{path}?{TokenQueryParameter}={Uri.EscapeDataString(token)}";
 
     private TeamAccessApproverCredential? ApproverCredential() =>
         HttpContext.GetSubjectId() is { } subjectId && HttpContext.GetAuthContext() is { } auth
@@ -797,6 +820,7 @@ public class TeamsController(
         TeamInviteRefusal.UsedUp => TeamProblemCodes.UsedUp,
         TeamInviteRefusal.NoLongerValid => TeamProblemCodes.NoLongerValid,
         TeamInviteRefusal.StaffEndPassed => TeamProblemCodes.StaffInviteEndPassed,
+        TeamInviteRefusal.RemovedSince => TeamProblemCodes.RemovedSince,
         _ => null,
     };
 
@@ -807,6 +831,7 @@ public class TeamsController(
         TeamInviteRefusal.UsedUp => "This invite has reached its maximum uses.",
         TeamInviteRefusal.NoLongerValid => "This invite is no longer valid.",
         TeamInviteRefusal.StaffEndPassed => "The end this invite gives has passed.",
+        TeamInviteRefusal.RemovedSince => "You were removed from this team after this invite was made.",
         _ => null,
     };
 }
@@ -821,6 +846,8 @@ public sealed record TeamGroupMembersRequest(
 
 public sealed record TeamNameRequest([property: MinLength(1), MaxLength(TeamEntity.NameMaxLength)] string Name);
 
+/// <param name="Label">A note that tells the link from the team's others; null for none.</param>
+/// <param name="ExpiresInDays">How many days from now the link works, 1 to 90.</param>
 /// <param name="MaxUses">How many people the link may add; null for no cap.</param>
 public sealed record CreateTeamInviteRequest(
     [property: MaxLength(TeamsController.MaxLabelLength)] string? Label, int ExpiresInDays = 7, int? MaxUses = 1);
@@ -882,6 +909,9 @@ public sealed record ApproveTeamAccessRequest(
 /// <summary>The access an approval made.</summary>
 public sealed record TeamAccessGiven(Guid AccessId, Guid TenantId);
 
+/// <param name="TeamId">The team the invite is for.</param>
+/// <param name="TeamName">The team's name.</param>
+/// <param name="CreatedByName">The manager who made the invite.</param>
 /// <param name="AlreadyMember">Whether the caller is already a member, so accepting changes nothing.</param>
 /// <param name="Kind">What accepting makes the caller, a <see cref="TeamMemberKind"/> value.</param>
 public sealed record TeamInviteDetails(
@@ -920,7 +950,7 @@ public static class TeamAccessProblems
         TeamAccessRefusal.AlreadyGiven => controller.ProblemWithCode(
             TeamProblemCodes.AccessAlreadyGiven, "This team already has access to this site.", StatusCodes.Status400BadRequest),
         TeamAccessRefusal.NotOwner => controller.ProblemWithCode(
-            TeamProblemCodes.AccessNotOwner, "Only an owner of the site can give a team access to it or change that access.", StatusCodes.Status403Forbidden),
+            TeamProblemCodes.AccessNotOwner, "Only an owner of the site can give a team access to it, change that access or stop it.", StatusCodes.Status403Forbidden),
         TeamAccessRefusal.NoRoles => controller.ProblemWithCode(
             TeamProblemCodes.AccessRolesRequired, "Choose at least one role.", StatusCodes.Status400BadRequest),
         TeamAccessRefusal.RoleNotInTenant => controller.ProblemWithCode(
@@ -965,6 +995,7 @@ public static class TeamProblemCodes
     public const string UsedUp = "team_invite_used_up";
     public const string NoLongerValid = "team_invite_no_longer_valid";
     public const string AlreadyMember = "team_invite_already_member";
+    public const string RemovedSince = "team_invite_removed_since";
     public const string AccessRoleInvalid = "team_access_role_invalid";
     public const string AccessEndInvalid = "team_access_end_invalid";
     public const string AccessAlreadyGiven = "team_access_already_given";
@@ -987,6 +1018,11 @@ public static class TeamProblemCodes
     public const string GroupNameInvalid = "team_group_name_invalid";
     public const string GroupNameTaken = "team_group_name_taken";
     public const string StaffReachInvalid = "team_staff_reach_invalid";
+
+    /// <summary>The team's staff kept changing while the write ran, so it wrote nothing (<see cref="TeamWriteContendedException"/>).</summary>
+    public const string ChangedMeanwhile = "team_changed_meanwhile";
+
+    internal const string ChangedMeanwhileDetail = "The team changed at the same time. Try again.";
 }
 
 public sealed record TeamInviteAccepted(Guid TeamId);

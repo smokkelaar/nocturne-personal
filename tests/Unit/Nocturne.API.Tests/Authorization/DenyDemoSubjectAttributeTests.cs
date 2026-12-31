@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Nocturne.API.Authorization;
+using Nocturne.API.Controllers.V4.Connectors;
 using Nocturne.Core.Models.Authorization;
 using Nocturne.Infrastructure.Data;
 using Nocturne.Infrastructure.Data.Entities;
@@ -82,6 +83,28 @@ public class DenyDemoSubjectAttributeTests : IDisposable
         context.Result.Should().BeOfType<ForbidResult>();
     }
 
+    /// <summary>
+    /// MVC runs authorization filters before the action, so the refusal comes before
+    /// <c>Complete</c> spends the visitor's single-use code at Medtronic.
+    /// </summary>
+    [Theory]
+    [InlineData(nameof(CareLinkConnectController.Start))]
+    [InlineData(nameof(CareLinkConnectController.Complete))]
+    [InlineData(nameof(CareLinkConnectController.Confirm))]
+    [InlineData(nameof(CareLinkConnectController.DesktopToken))]
+    public async Task CareLinkSignIn_ForbidsADemoSubjectBeforeTheActionRuns(string action)
+    {
+        var context = BuildContext(SeedSubject(isDemoSubject: true));
+        var filters = typeof(CareLinkConnectController).GetCustomAttributes(inherit: true)
+            .Concat(typeof(CareLinkConnectController).GetMethod(action)!.GetCustomAttributes(inherit: true))
+            .OfType<IAsyncAuthorizationFilter>();
+
+        foreach (var filter in filters)
+            await filter.OnAuthorizationAsync(context);
+
+        context.Result.Should().BeOfType<ForbidResult>();
+    }
+
     private Guid SeedSubject(bool isDemoSubject)
     {
         using var db = _db.CreateContext();
@@ -105,7 +128,7 @@ public class DenyDemoSubjectAttributeTests : IDisposable
 
         var services = new ServiceCollection();
         services.AddSingleton(dbFactory.Object.AsNocturneFactory());
-        services.AddSingleton<ISubjectRepository>(new SubjectRepository(dbFactory.Object.AsNocturneFactory(), AccountLinkRoutes.Off));
+        services.AddSingleton<ISubjectRepository>(new SubjectRepository(dbFactory.Object.AsNocturneFactory(), AccountLinkRoutes.Off, time: TimeProvider.System));
 
         var httpContext = new DefaultHttpContext
         {

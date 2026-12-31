@@ -1,10 +1,13 @@
+using System.Collections;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.OpenApi;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.OpenApi;
 using Nocturne.API.Configuration;
 using Nocturne.API.OpenApi;
@@ -48,6 +51,44 @@ public sealed class RuntimeOpenApiDocumentTests : IClassFixture<AuthenticationTe
 
         mixed.Where(path => !QuotedNumberSchemas.Any(path.StartsWith)).Should().BeEmpty();
     }
+
+    [Theory]
+    [InlineData("nocturne")]
+    [InlineData("nightscout")]
+    public void A_document_carries_every_shared_transformer_and_no_other(string name)
+    {
+        var shared = TransformersOf(new OpenApiOptions().AddSharedTransformers());
+
+        shared.Should().HaveCount(9).And.OnlyHaveUniqueItems("each is named by the type it was added as");
+        TransformersOf(_factory.Services.GetRequiredService<IOptionsMonitor<OpenApiOptions>>().Get(name))
+            .Should().Equal(shared);
+    }
+
+    /// <summary>
+    /// The transformers <paramref name="options"/> holds, in order, each named by the type it was added as, less the
+    /// XML comment ones the framework's source generator adds to every document of a build that runs it. The lists are
+    /// internal to Microsoft.AspNetCore.OpenApi, so this reads them by name and fails loudly if they move.
+    /// </summary>
+    private static List<string> TransformersOf(OpenApiOptions options) =>
+    [
+        .. new[] { "DocumentTransformers", "OperationTransformers", "SchemaTransformers" }
+            .SelectMany(list => ((IEnumerable)Internal(options, list)).Cast<object>()
+                .Select(AddedAs)
+                .Where(type => !type.StartsWith("Microsoft.AspNetCore.OpenApi.Generated.", StringComparison.Ordinal))
+                .Select(type => $"{list}: {type}")),
+    ];
+
+    private static object Internal(OpenApiOptions options, string name) =>
+        typeof(OpenApiOptions).GetProperty(name, BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(options)
+        ?? typeof(OpenApiOptions).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(options)
+        ?? throw new InvalidOperationException($"OpenApiOptions has no {name}.");
+
+    private static string AddedAs(object transformer) =>
+        transformer.GetType().GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
+            .Where(field => field.FieldType == typeof(Type))
+            .Select(field => ((Type)field.GetValue(transformer)!).FullName)
+            .SingleOrDefault()
+        ?? transformer.GetType().FullName!;
 
     [Fact]
     public async Task A_model_that_accepts_quoted_numbers_keeps_the_string_form()
@@ -117,7 +158,7 @@ public sealed class RuntimeOpenApiDocumentTests : IClassFixture<AuthenticationTe
             .Should().BeEmpty("a controller needs a class <summary>, and a page needs a body");
 
         tags.Select(tag => tag.GetProperty("name").GetString())
-            .Where(tag => !grouped.Contains(tag))
+            .Where(tag => tag is null || !grouped.Contains(tag))
             .Should().BeEmpty();
     }
 
@@ -288,6 +329,21 @@ public sealed class RuntimeOpenApiDocumentTests : IClassFixture<AuthenticationTe
             parameters[name].GetProperty("type").GetString().Should().Be("integer");
             parameters[name].TryGetProperty("pattern", out _).Should().BeFalse();
         }
+    }
+
+    [Theory]
+    [InlineData("/api/oauth/device-info", "get")]
+    [InlineData("/api/oauth/client-info", "get")]
+    [InlineData("/api/oauth/grants/{grantId}", "delete")]
+    [InlineData("/api/oauth/grants/{grantId}", "patch")]
+    public async Task An_OAuth_endpoint_that_finds_nothing_answers_404_with_an_OAuth_error(string path, string method)
+    {
+        var responses = (await DocumentAsync("nocturne"))
+            .GetProperty("paths").GetProperty(path).GetProperty(method).GetProperty("responses");
+
+        responses.EnumerateObject().Select(response => response.Name).Should().Contain("404");
+        responses.GetProperty("404").GetProperty("content").GetProperty("application/json")
+            .GetProperty("schema").GetProperty("$ref").GetString().Should().Be("#/components/schemas/OAuthError");
     }
 
     private static void Walk(JsonElement element, string path, List<string> mixed)

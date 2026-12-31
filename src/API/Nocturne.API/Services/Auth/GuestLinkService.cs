@@ -1,5 +1,8 @@
 using System.Security.Cryptography;
+using Nocturne.API.Extensions;
 using Nocturne.Core.Contracts.Auth;
+using Nocturne.Core.Contracts.Multitenancy;
+using Nocturne.Core.Models;
 using Nocturne.Core.Models.Authorization;
 using Nocturne.Infrastructure.Data;
 using Nocturne.Infrastructure.Data.Repositories;
@@ -47,13 +50,15 @@ public class GuestLinkService : IGuestLinkService
 
     private readonly INocturneDbContextFactory _contexts;
     private readonly IOAuthGrantRepository _grants;
+    private readonly ITenantMembershipRepository _members;
     private readonly GuestSessionCacheService _sessionCache;
     private readonly GrantRevocationService _grantRevocation;
     private readonly TimeProvider _time;
     private readonly ILogger<GuestLinkService> _logger;
 
-    /// <param name="contexts">Opens the unit of work a revoke runs on.</param>
+    /// <param name="contexts">Opens the unit of work a create or a revoke runs on.</param>
     /// <param name="grants">The stored grants.</param>
+    /// <param name="members">What the maker of a link may give now.</param>
     /// <param name="sessionCache">Evicts a dismissed link's cached guest session.</param>
     /// <param name="grantRevocation">Stages a revoke and evicts the revoked grant's sessions.</param>
     /// <param name="time">The clock every expiry and activation is judged against.</param>
@@ -61,6 +66,7 @@ public class GuestLinkService : IGuestLinkService
     public GuestLinkService(
         INocturneDbContextFactory contexts,
         IOAuthGrantRepository grants,
+        ITenantMembershipRepository members,
         GuestSessionCacheService sessionCache,
         GrantRevocationService grantRevocation,
         TimeProvider time,
@@ -68,6 +74,7 @@ public class GuestLinkService : IGuestLinkService
     {
         _contexts = contexts ?? throw new ArgumentNullException(nameof(contexts));
         _grants = grants ?? throw new ArgumentNullException(nameof(grants));
+        _members = members ?? throw new ArgumentNullException(nameof(members));
         _sessionCache = sessionCache;
         _grantRevocation = grantRevocation;
         _time = time;
@@ -77,11 +84,11 @@ public class GuestLinkService : IGuestLinkService
     /// <inheritdoc />
     public async Task<GuestLinkCreationResult> CreateGuestLinkAsync(
         Guid dataOwnerSubjectId,
-        Guid createdBySubjectId,
+        CredentialMaker creator,
         string label,
         string baseUrl,
         IReadOnlySet<string> creatorScopes,
-        DateTime? expiresNoLaterThan,
+        CallerStanding? caller,
         IEnumerable<string>? scopes = null,
         bool limitTo24Hours = false,
         CancellationToken ct = default)
@@ -90,31 +97,40 @@ public class GuestLinkService : IGuestLinkService
 
         var scopeList = Scope.ValidateGrantScopes(requestedScopes, OAuthGrantTypes.Guest);
 
-        var activeCount = await GetActiveCountAsync(dataOwnerSubjectId, ct);
-        if (activeCount >= MaxActiveLinks)
-        {
-            throw new InvalidOperationException(
-                $"Maximum of {MaxActiveLinks} active guest links reached for this data owner.");
-        }
+        await using var unit = await DbUnitOfWork.OpenAsync(_contexts, ct);
+        var grants = new OAuthGrantRepository(unit);
+        var (grantId, code) = await unit.CommitAsync(
+            async token =>
+            {
+                // The insert takes the same locks. They come first here, so the caller and the count are read under them.
+                await MemberCreations.LockMakerAsync(unit, creator, token);
+                await TenantMembershipRepository.RequireCallerAsync(unit, unit.Context.TenantId, caller, token);
 
-        var code = GenerateCode();
-        var hash = CredentialHash.GuestCode(code);
-        var now = Now();
-        var expiresAt = expiresNoLaterThan is { } cap && cap < now + LinkLifetime ? cap : now + LinkLifetime;
+                if (await grants.CountLiveGuestLinksAsync(dataOwnerSubjectId, Now(), token) >= MaxActiveLinks)
+                {
+                    throw new InputRefusedException(
+                        $"Maximum of {MaxActiveLinks} active guest links reached for this data owner.");
+                }
 
-        var grantId = await _grants.CreateAsync(
-            new NewOAuthGrant(
-                ClientEntityId: null,
-                dataOwnerSubjectId,
-                OAuthGrantTypes.Guest,
-                scopeList,
-                label,
-                TokenHash: hash,
-                LegacySecretHash: null,
-                ExpiresAt: expiresAt,
-                limitTo24Hours,
-                CreatedBySubjectId: createdBySubjectId),
-            ct);
+                var minted = GenerateCode();
+                var id = await grants.CreateMadeAsync(
+                    new NewOAuthGrant(
+                        ClientEntityId: null,
+                        dataOwnerSubjectId,
+                        OAuthGrantTypes.Guest,
+                        scopeList,
+                        label,
+                        TokenHash: CredentialHash.GuestCode(minted),
+                        LegacySecretHash: null,
+                        ExpiresAt: Now() + LinkLifetime,
+                        limitTo24Hours),
+                    creator,
+                    token);
+                await unit.Context.SaveChangesAsync(token);
+                return (Id: id, Code: minted);
+            },
+            verifySucceeded: (made, token) => grants.LandedAsync(made.Id, token),
+            ct: ct);
         var grant = await _grants.GetAsync(grantId, ct)
             ?? throw new InvalidOperationException($"Guest link {grantId} is not readable after its save.");
 
@@ -124,7 +140,7 @@ public class GuestLinkService : IGuestLinkService
 
         _logger.LogInformation(
             "Guest link created for data owner {DataOwnerSubjectId} by {CreatedBySubjectId}, expires {ExpiresAt}",
-            dataOwnerSubjectId, createdBySubjectId, grant.ExpiresAt);
+            dataOwnerSubjectId, creator.SubjectId, grant.ExpiresAt);
 
         return new GuestLinkCreationResult(formatted, fullUrl, info);
     }
@@ -171,16 +187,17 @@ public class GuestLinkService : IGuestLinkService
         var hash = CredentialHash.GuestCode(normalized);
         var now = Now();
 
-        var grant = await _grants.ActivateGuestAsync(hash, now, new GrantPresentation(ipAddress, userAgent), ct);
-
-        if (grant is null)
+        // The maker is asked before the code is used, so it still works when they have the rights again.
+        if (await _grants.FindRedeemableGuestAsync(hash, now, ct) is not { } grant
+            || await SessionOfAsync(grant, now, ct) is not { } session
+            || await _grants.ActivateGuestAsync(hash, now, new GrantPresentation(ipAddress, userAgent), ct) is null)
         {
             return new GuestLinkActivationResult(false, null, "Invalid or expired code");
         }
 
         _logger.LogInformation("Guest link {GrantId} activated", grant.Id);
 
-        return new GuestLinkActivationResult(true, ToSession(grant), null);
+        return new GuestLinkActivationResult(true, session, null);
     }
 
     /// <inheritdoc />
@@ -194,7 +211,7 @@ public class GuestLinkService : IGuestLinkService
             || OAuthGrantState.IsExpiredAt(grant.ExpiresAt, now) || grant.ActivatedAt is null)
             return null;
 
-        return ToSession(grant);
+        return await SessionOfAsync(grant, now, ct);
     }
 
     /// <inheritdoc />
@@ -224,9 +241,13 @@ public class GuestLinkService : IGuestLinkService
             return false;
         }
 
-        await _grantRevocation.StageAsync(unit, grant, Now(), ct);
-        await unit.CommitAsync(token => unit.Context.SaveChangesAsync(token), ct);
-        _grantRevocation.EvictSessions([grant]);
+        await unit.CommitAsync(
+            async token =>
+            {
+                await _grantRevocation.StageAsync(unit, grant, Now(), token);
+                await unit.Context.SaveChangesAsync(token);
+            },
+            ct);
 
         _logger.LogInformation(
             "Guest link {GrantId} revoked by {RequestingSubjectId}", grantId, requestingSubjectId);
@@ -259,17 +280,18 @@ public class GuestLinkService : IGuestLinkService
             return false;
         }
 
-        await _grants.DismissAsync(grant.Id, now, ct);
-
-        _sessionCache.Evict(grant.TenantId, grant.Id);
+        try
+        {
+            await _grants.DismissAsync(grant.Id, now, ct);
+        }
+        finally
+        {
+            _sessionCache.Evict(grant.TenantId, grant.Id);
+        }
 
         _logger.LogInformation("Guest link {GrantId} dismissed by {RequestingSubjectId}", grantId, requestingSubjectId);
         return true;
     }
-
-    /// <inheritdoc />
-    public Task<int> GetActiveCountAsync(Guid dataOwnerSubjectId, CancellationToken ct = default) =>
-        _grants.CountLiveGuestLinksAsync(dataOwnerSubjectId, Now(), ct);
 
     /// <inheritdoc />
     public Task<bool> HasRedeemableCodeAsync(CancellationToken ct = default) =>
@@ -289,6 +311,34 @@ public class GuestLinkService : IGuestLinkService
     private static string FormatCode(string code)
     {
         return $"{code[..3]}-{code[3..]}";
+    }
+
+    /// <summary>
+    /// What <paramref name="grant"/> shows now: what it was made with, no wider than what its maker may still give
+    /// (<see cref="GrantCeiling.OfMembership"/>), and null when they may give nothing of it. A link of a platform admin
+    /// is as it was made, and so is one that names no maker.
+    /// </summary>
+    private async Task<GuestSessionInfo?> SessionOfAsync(OAuthGrantRecord grant, DateTime now, CancellationToken ct)
+    {
+        var session = ToSession(grant);
+        if (grant.CreatedBySubjectId is not { } maker)
+            return session;
+
+        var read = await _members.ReadSubjectMembershipAsync(maker, grant.TenantId, now, ct);
+        if (read is { IsPlatformAdmin: true })
+            return session;
+        if (read is not { IsActive: true, Membership: { } held } || GrantCeiling.OfMembership(held) is not { } ceiling)
+            return null;
+
+        var scopes = Scope.Common(Scope.NormalizeGuest(grant.Scopes), ceiling.Scopes);
+        return scopes.Count == 0
+            ? null
+            : session with
+            {
+                Scopes = [.. scopes.Order(StringComparer.Ordinal)],
+                ExpiresAt = TimeBounds.Earlier(session.ExpiresAt, ceiling.AccessEndsAt),
+                LimitTo24Hours = session.LimitTo24Hours || ceiling.HistoryClamped,
+            };
     }
 
     private static GuestSessionInfo ToSession(OAuthGrantRecord grant) =>

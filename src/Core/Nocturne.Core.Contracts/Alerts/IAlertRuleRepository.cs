@@ -11,7 +11,8 @@ namespace Nocturne.Core.Contracts.Alerts;
 /// <remarks>
 /// Every method runs as the scope's reader on its tenant, except <see cref="SetScopeClassAsync"/>,
 /// which pins the tenant it is given. A write that returns <c>false</c> or null found no such rule
-/// of the tenant and changed nothing.
+/// of the tenant and changed nothing, including a rule deleted since a caller's unit of work read it
+/// (the implementation's unit constructor says what the unit does with it).
 /// </remarks>
 public interface IAlertRuleRepository
 {
@@ -25,12 +26,26 @@ public interface IAlertRuleRepository
     Task<bool> UpdateAsync(Guid ruleId, AlertRuleWrite rule, CancellationToken ct);
 
     /// <summary>
+    /// Sets the fields of <paramref name="fields"/> that are not null on the stored rule and stamps it
+    /// updated, and writes no other column, so a change another writer made to the rest since the
+    /// caller read the rule is kept. False when the rule is not of the tenant.
+    /// </summary>
+    Task<bool> SetManagedFieldsAsync(Guid ruleId, AlertRuleManagedFields fields, CancellationToken ct);
+
+    /// <summary>The id of every rule of the tenant, enabled or not.</summary>
+    Task<IReadOnlySet<Guid>> GetRuleIdsAsync(CancellationToken ct);
+
+    /// <summary>
     /// Replaces the rule's channels with <paramref name="channels"/>, stored in the order given,
-    /// after which the stored channels <paramref name="kept"/> selects follow in their stored order.
+    /// after which the stored channels <paramref name="kept"/> selects (none when it is null) follow in
+    /// their stored order.
+    /// A channel is written over the stored row of its type and destination, which keeps its id, and
+    /// a channel that changes nothing writes nothing; the other stored rows are deleted. Several
+    /// channels of one type and destination cannot be told apart, so each takes the stamps its writer
+    /// gives it, and a secret two of them differ in is kept by none.
     /// A channel that <see cref="AlertRuleChannelWrite.KeepsStoredSecret"/> takes the secret of the
     /// stored channel with its type and destination, replaced or kept.
     /// </summary>
-    /// <param name="kept">The stored channels to keep; null keeps none.</param>
     Task<bool> ReplaceChannelsAsync(
         Guid ruleId,
         IReadOnlyList<AlertRuleChannelWrite> channels,
@@ -51,15 +66,25 @@ public interface IAlertRuleRepository
     Task<bool> RestampChannelAsync(Guid ruleId, Guid channelId, Guid addedBySubjectId, DateTime? stopsAt, CancellationToken ct);
 
     /// <summary>
-    /// Flips the rule's enablement and stamps it updated. Returns the enablement before the flip.
+    /// Turns the rule on or off and stamps it updated. A rule already in that state is not written.
+    /// Returns the enablement before the call, null when the rule is not of the tenant.
     /// </summary>
-    Task<bool?> ToggleEnabledAsync(Guid ruleId, CancellationToken ct);
+    Task<bool?> SetEnabledAsync(Guid ruleId, bool enabled, CancellationToken ct);
 
     /// <summary>Deletes the rule; its channels go with it.</summary>
     Task<bool> DeleteAsync(Guid ruleId, CancellationToken ct);
 
     /// <summary>The rules whose <c>ManagedBy</c> tag is <paramref name="managedBy"/>, by id.</summary>
     Task<IReadOnlyDictionary<Guid, AlertRuleRecord>> GetManagedRulesAsync(string managedBy, CancellationToken ct);
+
+    /// <summary>
+    /// Clears the rule's <c>ManagedBy</c> tag, so a person can delete it as a rule of their own. False when the rule is
+    /// not of the tenant.
+    /// </summary>
+    Task<bool> ReleaseAsync(Guid ruleId, CancellationToken ct);
+
+    /// <summary>Each <c>ManagedBy</c> tag the tenant's rules carry, once.</summary>
+    Task<IReadOnlyList<string>> GetManagersAsync(CancellationToken ct);
 
     /// <summary>
     /// The setup hub's starter rules by kind. A kind stored more than once is its earliest-created
@@ -86,6 +111,12 @@ public interface IAlertRuleRepository
     Task<IReadOnlySet<string>> GetInAppDestinationsAsync(CancellationToken ct);
 
     /// <summary>
+    /// The scope of the rule an alert instance was raised for, null when the instance, its
+    /// excursion or its rule is gone.
+    /// </summary>
+    Task<RuleScope?> GetScopeOfInstanceAsync(Guid alertInstanceId, CancellationToken ct);
+
+    /// <summary>
     /// Sets <paramref name="scopeClass"/> on each of <paramref name="rules"/> of <paramref name="tenantId"/>
     /// that still holds the condition type and params it was classified from, and returns how many rows it
     /// wrote. A rule edited since is left to the class its editor's save stored. Stamps nothing else: a
@@ -98,8 +129,21 @@ public interface IAlertRuleRepository
         Guid tenantId, RuleScopeClass scopeClass, IReadOnlyCollection<ClassifiedRule> rules, CancellationToken ct);
 
     /// <summary>
-    /// Stores each of <paramref name="rules"/> whose name the tenant has no rule with yet, and
-    /// returns every one's id by name.
+    /// Sets <paramref name="renotify"/> on the rule if it has none, holding the row from the check to the
+    /// commit so that a repeat stored by another writer is never replaced, and stamps it updated. False when
+    /// the rule has a repeat or is not of the tenant.
     /// </summary>
-    Task<SeededAlertRules> CreateMissingByNameAsync(IReadOnlyList<NewAlertRule> rules, CancellationToken ct);
+    /// <exception cref="InvalidOperationException">The repository is built over a unit of work.</exception>
+    Task<bool> SetRenotifyIfNoneAsync(Guid ruleId, AlertRenotify renotify, CancellationToken ct);
+
+    /// <summary>
+    /// Makes sure the tenant has one rule per seed's <see cref="NewAlertRule.StarterKind"/>, and
+    /// returns every one's id by kind. A rule already carrying the kind is left as it is. Else the
+    /// tenant's rule of a kind-less <see cref="StarterRuleSeed.LegacyNames"/> name is adopted: given
+    /// the kind and rewritten to the seed's rule, channels as they are. Else the rule is created.
+    /// Each is linked with the rules of the presets it supersedes or is superseded by. Every other
+    /// unmanaged kind-less rule of a legacy name, beside the rule the kind settled on, is left in
+    /// place and named in <see cref="SeededStarterRules.StrandedRuleIds"/>.
+    /// </summary>
+    Task<SeededStarterRules> SeedStarterRulesAsync(IReadOnlyList<StarterRuleSeed> seeds, CancellationToken ct);
 }

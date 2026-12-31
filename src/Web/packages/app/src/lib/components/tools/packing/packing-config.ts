@@ -1,10 +1,33 @@
+import { LegacyConsumableKind } from "#lib/api/index.js";
+
+export const SUPPLY_CATEGORY_IDS = ["insulin", "cgm", "pump", "testing", "emergency"] as const;
+
+export type SupplyCategoryId = (typeof SUPPLY_CATEGORY_IDS)[number];
+
+export const SUPPLY_ITEM_IDS = [
+  "rapid-pens",
+  "long-pens",
+  "pump-reservoirs",
+  "sensors",
+  "transmitters",
+  "infusion-sets",
+  "cannulas",
+  "pump-batteries",
+  "test-strips",
+  "lancets",
+  "alcohol-swabs",
+  "control-solution",
+  "glucagon",
+  "glucose-tabs",
+  "ketone-strips",
+] as const;
+
+export type SupplyItemId = (typeof SUPPLY_ITEM_IDS)[number];
+
 export type SupplyItemMode = "interval" | "insulin" | "flat";
 
 export interface SupplyItemConfig {
-  /** Unique key for this item */
-  id: string;
-  /** Display name */
-  label: string;
+  id: SupplyItemId;
   /** How quantity is calculated */
   mode: SupplyItemMode;
   /** Default change interval in days (for interval mode) */
@@ -13,15 +36,14 @@ export interface SupplyItemConfig {
   defaultBuffer: number;
   /** Default container size in units (insulin mode only) */
   defaultContainerSize?: number;
-  /** Which device event types provide a hint for this item's interval */
-  hintEventTypes?: string[];
+  /** The kind of change whose average interval is this item's hint */
+  hintRenewal?: LegacyConsumableKind;
   /** Whether this item is enabled by default */
   defaultEnabled: boolean;
 }
 
 export interface SupplyCategoryConfig {
-  id: string;
-  label: string;
+  id: SupplyCategoryId;
   icon: string;
   items: SupplyItemConfig[];
 }
@@ -29,12 +51,10 @@ export interface SupplyCategoryConfig {
 export const categories: SupplyCategoryConfig[] = [
   {
     id: "insulin",
-    label: "Insulin",
     icon: "Syringe",
     items: [
       {
         id: "rapid-pens",
-        label: "Rapid-acting pens/vials",
         mode: "insulin",
         defaultBuffer: 0.5,
         defaultContainerSize: 300,
@@ -42,7 +62,6 @@ export const categories: SupplyCategoryConfig[] = [
       },
       {
         id: "long-pens",
-        label: "Long-acting pens/vials",
         mode: "insulin",
         defaultBuffer: 0.5,
         defaultContainerSize: 300,
@@ -50,32 +69,28 @@ export const categories: SupplyCategoryConfig[] = [
       },
       {
         id: "pump-reservoirs",
-        label: "Pump cartridges/reservoirs",
         mode: "interval",
         defaultInterval: 3,
         defaultBuffer: 1,
-        hintEventTypes: ["InsulinChange", "ReservoirChange"],
+        hintRenewal: LegacyConsumableKind.Reservoir,
         defaultEnabled: false,
       },
     ],
   },
   {
     id: "cgm",
-    label: "CGM",
     icon: "Activity",
     items: [
       {
         id: "sensors",
-        label: "Sensors",
         mode: "interval",
         defaultInterval: 10,
         defaultBuffer: 1,
-        hintEventTypes: ["SensorStart", "SensorChange"],
+        hintRenewal: LegacyConsumableKind.Sensor,
         defaultEnabled: true,
       },
       {
         id: "transmitters",
-        label: "Transmitters",
         mode: "flat",
         defaultBuffer: 1,
         defaultEnabled: false,
@@ -84,30 +99,26 @@ export const categories: SupplyCategoryConfig[] = [
   },
   {
     id: "pump",
-    label: "Pump",
     icon: "Cpu",
     items: [
       {
         id: "infusion-sets",
-        label: "Infusion sets",
         mode: "interval",
         defaultInterval: 3,
         defaultBuffer: 1,
-        hintEventTypes: ["SiteChange"],
+        hintRenewal: LegacyConsumableKind.Site,
         defaultEnabled: true,
       },
       {
         id: "cannulas",
-        label: "Cannulas",
         mode: "interval",
         defaultInterval: 3,
         defaultBuffer: 1,
-        hintEventTypes: ["CannulaChange"],
+        hintRenewal: LegacyConsumableKind.Site,
         defaultEnabled: true,
       },
       {
         id: "pump-batteries",
-        label: "Batteries",
         mode: "flat",
         defaultBuffer: 1,
         defaultEnabled: false,
@@ -116,33 +127,28 @@ export const categories: SupplyCategoryConfig[] = [
   },
   {
     id: "testing",
-    label: "Testing",
     icon: "TestTube",
     items: [
       {
         id: "test-strips",
-        label: "Test strips",
         mode: "flat",
         defaultBuffer: 0,
         defaultEnabled: false,
       },
       {
         id: "lancets",
-        label: "Lancets",
         mode: "flat",
         defaultBuffer: 0,
         defaultEnabled: false,
       },
       {
         id: "alcohol-swabs",
-        label: "Alcohol swabs",
         mode: "flat",
         defaultBuffer: 0,
         defaultEnabled: false,
       },
       {
         id: "control-solution",
-        label: "Control solution",
         mode: "flat",
         defaultBuffer: 0,
         defaultEnabled: false,
@@ -151,26 +157,22 @@ export const categories: SupplyCategoryConfig[] = [
   },
   {
     id: "emergency",
-    label: "Emergency",
     icon: "ShieldAlert",
     items: [
       {
         id: "glucagon",
-        label: "Glucagon",
         mode: "flat",
         defaultBuffer: 0,
         defaultEnabled: true,
       },
       {
         id: "glucose-tabs",
-        label: "Glucose tabs / juice",
         mode: "flat",
         defaultBuffer: 0,
         defaultEnabled: true,
       },
       {
         id: "ketone-strips",
-        label: "Ketone strips",
         mode: "flat",
         defaultBuffer: 0,
         defaultEnabled: false,

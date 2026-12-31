@@ -1,7 +1,6 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { ProfileAttribute } from "#lib/api/index.js";
 import {
-  attributeLabel,
   attributeUnit,
   attributeValue,
   fractionOf,
@@ -10,6 +9,7 @@ import {
   spanLength,
   versionLabel,
 } from "./timeline-format";
+import { attributeLabel } from "./timeline-labels.svelte";
 
 vi.mock("mode-watcher", () => ({
   setMode: vi.fn(),
@@ -17,8 +17,7 @@ vi.mock("mode-watcher", () => ({
   userPrefersMode: { current: "system" },
 }));
 
-const { applyPreferences } =
-  await import("#lib/stores/appearance-store.svelte.js");
+const { applyPreferences } = await import("#lib/stores/appearance-store.svelte.js");
 
 const hour = 3_600_000;
 
@@ -56,13 +55,9 @@ describe("timeline format", () => {
     afterEach(() => applyPreferences({ glucoseUnits: "mg/dl" }));
 
     it("keeps the unit's fixed digit on both edges", () => {
-      expect(attributeValue(ProfileAttribute.TargetRange, 90, 120)).toBe(
-        "90–120"
-      );
+      expect(attributeValue(ProfileAttribute.TargetRange, 90, 120)).toBe("90–120");
       applyPreferences({ glucoseUnits: "mmol" });
-      expect(attributeValue(ProfileAttribute.TargetRange, 70, 180)).toBe(
-        "3.9–10.0"
-      );
+      expect(attributeValue(ProfileAttribute.TargetRange, 70, 180)).toBe("3.9–10.0");
     });
   });
 

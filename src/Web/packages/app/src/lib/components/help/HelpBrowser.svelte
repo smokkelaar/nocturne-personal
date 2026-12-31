@@ -36,8 +36,7 @@
   );
   const settings = $derived(
     (article.settings ?? []).filter(
-      (path) =>
-        path !== article.href && links.some((link) => link.href === path)
+      (path) => path !== article.href && links.some((link) => link.href === path)
     )
   );
   function select(path: string) {
@@ -67,15 +66,9 @@
   <div class="space-y-6">
     {#if query.trim()}
       <h1 class="text-2xl font-bold">Search results</h1>
-      <p class="text-sm text-muted-foreground" role="status">
-        {results.length} results
-      </p>
+      <p class="text-sm text-muted-foreground" role="status">{results.length} results</p>
       {#each results as result (result.href)}
-        <Item.Root
-          variant="outline"
-          size="lg"
-          onclick={() => select(result.href)}
-        >
+        <Item.Root variant="outline" size="lg" onclick={() => select(result.href)}>
           <Item.Content>
             <Item.Title>{result.title}</Item.Title><Item.Description>
               {result.introduction}
@@ -89,9 +82,7 @@
       {/each}
     {:else}
       <div class="space-y-3">
-        <p class="text-xs font-semibold uppercase tracking-widest text-primary">
-          Page guide
-        </p>
+        <p class="text-xs font-semibold uppercase tracking-widest text-primary">Page guide</p>
         <h1 class="text-3xl font-bold tracking-tight">
           {article.title}
         </h1>
@@ -118,27 +109,25 @@
         </section>
       {/if}
       {#if article.href === "/"}
-        {#if dashboardDemo.component}<dashboardDemo.component
-            allowedSettings={links.map((link) => link.href)}
-          />{:else}<p>Loading dashboard examples...</p>{/if}
+        {#if dashboardDemo.component}
+          <dashboardDemo.component allowedSettings={links.map((link) => link.href)} />
+        {:else}
+          <p>Loading dashboard examples...</p>
+        {/if}
       {:else}
         <HelpReadingAid {article} />
         {#if settings.length}
           <section class="space-y-3" aria-label="Settings for this page">
             <h2 class="font-semibold">Change settings</h2>
             <p class="text-sm text-muted-foreground">
-              Open the relevant controls in a new tab. Your original page stays
-              in place.
+              Open the relevant controls in a new tab. Your original page stays in place.
             </p>
             <div class="flex flex-wrap gap-2">
-              {#each settings as path (path)}<Button
-                  variant="outline"
-                  href={path}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
+              {#each settings as path (path)}
+                <Button variant="outline" href={path} target="_blank" rel="noopener noreferrer">
                   {articleFor(path, links).title}<ArrowRight class="size-4" />
-                </Button>{/each}
+                </Button>
+              {/each}
             </div>
           </section>
         {/if}
@@ -183,8 +172,8 @@
           <section class="space-y-2 rounded-xl border p-5">
             <h2 class="font-semibold">Official instructions and sources</h2>
             <p class="text-sm text-muted-foreground">
-              Provider screens and access rules can change. Check the original
-              instructions alongside this Nocturne guide.
+              Provider screens and access rules can change. Check the original instructions
+              alongside this Nocturne guide.
             </p>
             <!-- eslint-disable svelte/no-navigation-without-resolve -- Official provider links are external URLs. -->
             {#each article.sources as source (source.href)}
@@ -251,20 +240,21 @@
         <section class="space-y-3">
           <h2 class="font-semibold">Continue exploring</h2>
           {#each related as path (path)}
-            <Button
-              class="w-full justify-between"
-              variant="outline"
-              onclick={() => select(path)}
-            >
+            <Button class="w-full justify-between" variant="outline" onclick={() => select(path)}>
               {articleFor(path, links).title}<ArrowRight class="size-4" />
             </Button>
           {/each}
         </section>
       {/if}
-      {#if article.href.startsWith("/settings/") && links.some((link) => link.href === article.href)}
+      {#if
+        article.href.startsWith("/settings/") && links.some((link) => link.href === article.href)
+      }
         <Button href={article.href} target="_blank" rel="noopener">
-          {#if article.href.startsWith("/settings/connectors/")}Open connector
-            settings{:else}Open settings in a new tab{/if}
+          {#if article.href.startsWith("/settings/connectors/")}
+            Open connector settings
+          {:else}
+            Open settings in a new tab
+          {/if}
           <ArrowRight class="size-4" />
         </Button>
       {/if}

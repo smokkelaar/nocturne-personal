@@ -18,6 +18,25 @@ public class TidepoolV4TreatmentMapperDecompositionBatchTests
         _mapper = new TidepoolV4TreatmentMapper(logger, "tidepool-connector");
     }
 
+    [Theory]
+    [InlineData("automated", BolusKind.Algorithm)]
+    [InlineData("normal", BolusKind.Manual)]
+    [InlineData(null, BolusKind.Manual)]
+    public void MapTreatments_BolusSubType_SetsWhetherTheAlgorithmGaveIt(string? subType, BolusKind expected)
+    {
+        var boluses = new[]
+        {
+            new TidepoolBolus { Id = "b1", SubType = subType, Normal = 0.4, Time = DateTime.UtcNow }
+        };
+
+        var (mappedBoluses, _, _) = _mapper.MapTreatments(boluses, null);
+
+        var bolus = mappedBoluses.Should().ContainSingle().Subject;
+        bolus.Kind.Should().Be(expected);
+        bolus.Automatic.Should().Be(expected == BolusKind.Algorithm);
+        bolus.BolusType.Should().Be(BolusType.Normal);
+    }
+
     [Fact]
     public void MapTreatments_BolusAndFoodAtSameTimestamp_CreatesDecompositionBatch()
     {
@@ -72,6 +91,8 @@ public class TidepoolV4TreatmentMapperDecompositionBatchTests
         var batchId = batches[0].Id;
         mappedBoluses[0].CorrelationId.Should().Be(batchId);
         mappedCarbs[0].CorrelationId.Should().Be(batchId);
+        mappedCarbs[0].Timestamp.Should().Be(timestamp);
+        _mapper.MapTreatments(boluses, foods).Batches[0].Id.Should().Be(batchId, "every sync names the same group");
     }
 
     [Fact]
@@ -95,6 +116,22 @@ public class TidepoolV4TreatmentMapperDecompositionBatchTests
         batches.Should().BeEmpty();
         mappedCarbs.Should().HaveCount(1);
         mappedCarbs[0].CorrelationId.Should().BeNull();
+    }
+
+    [Fact]
+    public void MapTreatments_LessThanAGram_IsStillAFood()
+    {
+        var foods = new[]
+        {
+            new TidepoolFood
+            {
+                Id = "f1",
+                Time = new DateTime(2026, 3, 1, 8, 0, 0, DateTimeKind.Utc),
+                Nutrition = new TidepoolNutrition { Carbohydrate = new TidepoolCarbohydrate { Net = 0.5 } }
+            }
+        };
+
+        _mapper.MapTreatments(null, foods).CarbIntakes.Should().ContainSingle().Which.Carbs.Should().Be(0.5);
     }
 
     [Fact]

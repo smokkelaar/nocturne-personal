@@ -3,15 +3,30 @@ import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import type { DailySummaryDay } from "@nocturne/api-client";
 import { yearOverviewMocks } from "#lib/test-stubs/year-overview-remote.js";
-import { glucoseUnits, yearOverviewColors, applyPreferences, collectPreferences, registerPreferencesWriteThrough, parsePrefsCookie, PREFERENCES_WRITE_THROUGH_DELAY_MS } from "#lib/stores/appearance-store.svelte.js";
+import {
+  glucoseUnits,
+  yearOverviewColors,
+  applyPreferences,
+  collectPreferences,
+  registerPreferencesWriteThrough,
+  parsePrefsCookie,
+  PREFERENCES_WRITE_THROUGH_DELAY_MS,
+} from "#lib/stores/appearance-store.svelte.js";
 import { getGlucoseHeatmapFill } from "@nocturne/charts/core";
-import { rampColor, rampPosition, GLUCOSE_LIMITS, GLUCOSE_RAMP } from "#lib/utils/metric-color-focus.js";
+import {
+  rampColor,
+  rampPosition,
+  GLUCOSE_LIMITS,
+  GLUCOSE_RAMP,
+} from "#lib/utils/metric-color-focus.js";
 
-vi.mock("#lib/api/generated/dataOverviews.generated.remote.js", async () =>
-  import("#lib/test-stubs/year-overview-remote.js")
+vi.mock(
+  "#lib/api/generated/dataOverviews.generated.remote.js",
+  async () => import("#lib/test-stubs/year-overview-remote.js")
 );
-vi.mock("#lib/hooks/date-params.svelte.js", async () =>
-  import("#lib/test-stubs/year-overview-runtime.svelte.js")
+vi.mock(
+  "#lib/hooks/date-params.svelte.js",
+  async () => import("#lib/test-stubs/year-overview-runtime.svelte.js")
 );
 vi.mock(
   "#lib/components/reports/year-overview/YearHeatmap.svelte",
@@ -26,7 +41,7 @@ vi.mock(
   async () => import("#lib/test-stubs/EmptyYearPanel.test-stub.svelte")
 );
 
-import YearOverviewPage from "./+page.svelte";
+import YearOverviewPage from "./YearOverview.test-harness.svelte";
 
 const storageKey = () => "nocturne-year-overview-colors";
 const stored = () => JSON.parse(window.localStorage.getItem(storageKey())!);
@@ -37,8 +52,7 @@ const maximum = (metric = "TDD") =>
 const boundary = (n: number, metric = "Avg glucose") =>
   page.getByRole("spinbutton", { name: `${metric} color boundary ${n}`, exact: true });
 const addBoundary = () => page.getByRole("button", { name: "Color boundary", exact: true });
-const reset = (metric = "TDD") =>
-  page.getByRole("button", { name: `Reset ${metric} color scale` });
+const reset = (metric = "TDD") => page.getByRole("button", { name: `Reset ${metric} color scale` });
 const cell = (day: string) => page.getByTestId(`cell-${day}`);
 const observedYears = new Map<number, () => void>();
 /** The insulin ramp `100 - loShare` percent of the way across the window. */
@@ -74,6 +88,7 @@ async function setWindow(min: number, max: number, metric = "TDD") {
 describe("year overview page color focus integration", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 5, 1) });
     window.localStorage.clear();
     applyPreferences({ yearOverviewColors: {} });
     glucoseUnits.current = "mg/dl";
@@ -96,8 +111,7 @@ describe("year overview page color focus integration", () => {
         }
         disconnect() {
           for (const [year, callback] of this.observed) {
-            if (observedYears.get(year) === callback)
-              observedYears.delete(year);
+            if (observedYears.get(year) === callback) observedYears.delete(year);
           }
           this.observed.clear();
         }
@@ -119,15 +133,16 @@ describe("year overview page color focus integration", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
   it("colors each metric in its own theme color, with no palette or advanced mode", async () => {
-    render(YearOverviewPage);
-    await expect.element(cell("2026-01-01")).toHaveTextContent(getGlucoseHeatmapFill(120));
+    await render(YearOverviewPage);
+    await expect.element(cell("2026-01-01")).toMatchTextContent(getGlucoseHeatmapFill(120));
     await selectMetric("TDD");
-    await expect.element(cell("2026-01-04")).toHaveTextContent(/^var\(--insulin\)$/);
+    await expect.element(cell("2026-01-04")).toMatchTextContent(/^var\(--insulin\)$/);
     await selectMetric("Carbs");
     await expect.element(page.getByRole("button", { name: /palette/i })).not.toBeInTheDocument();
     await expect.element(page.getByRole("checkbox", { name: "Advanced" })).not.toBeInTheDocument();
@@ -135,11 +150,11 @@ describe("year overview page color focus integration", () => {
   });
 
   it("remembers independent metric windows across switches and a page remount", async () => {
-    const screen = render(YearOverviewPage);
+    const screen = await render(YearOverviewPage);
     await expect.element(cell("2026-01-04")).toBeInTheDocument();
     await selectMetric("TDD");
     await setWindow(10, 70);
-    await expect.element(cell("2026-01-02")).toHaveTextContent(insulinAt("50.00"));
+    await expect.element(cell("2026-01-02")).toMatchTextContent(insulinAt("50.00"));
 
     await selectMetric("Bolus");
     await setWindow(2, 25, "Bolus");
@@ -149,7 +164,7 @@ describe("year overview page color focus integration", () => {
     expect(stored()).toEqual({ tddBand: [10, 70], bolusBand: [2, 25] });
 
     await screen.unmount();
-    render(YearOverviewPage);
+    await render(YearOverviewPage);
     await selectMetric("Bolus");
     await expect.element(minimum("Bolus")).toHaveValue(2);
     await expect.element(maximum("Bolus")).toHaveValue(25);
@@ -166,7 +181,7 @@ describe("year overview page color focus integration", () => {
         tddBand: [5, 60],
       } as never,
     });
-    render(YearOverviewPage);
+    await render(YearOverviewPage);
     await selectMetric("TDD");
     await expect.element(minimum()).toHaveValue(5);
     await maximum().fill("70");
@@ -181,7 +196,7 @@ describe("year overview page color focus integration", () => {
         outOfBandTransparency: 40,
       } as never,
     });
-    render(YearOverviewPage);
+    await render(YearOverviewPage);
     await selectMetric("TDD");
     await expect.element(minimum()).toHaveValue(0);
     await expect.element(maximum()).toHaveValue(500);
@@ -204,20 +219,18 @@ describe("year overview page color focus integration", () => {
           })
         : olderYear.promise
     );
-    render(YearOverviewPage);
+    await render(YearOverviewPage);
     await expect.element(cell("2026-01-01")).toBeInTheDocument();
     await selectMetric("TDD");
-    await expect.element(cell("2026-01-01")).toHaveTextContent(insulinAt("50.00"));
+    await expect.element(cell("2026-01-01")).toMatchTextContent(insulinAt("50.00"));
     await vi.waitFor(() => expect(observedYears.has(2025)).toBe(true));
     observedYears.get(2025)!();
-    await vi.waitFor(() =>
-      expect(yearOverviewMocks.days).toHaveBeenCalledWith({ year: 2025 })
-    );
+    await vi.waitFor(() => expect(yearOverviewMocks.days).toHaveBeenCalledWith({ year: 2025 }));
     olderYear.resolve({ days: [day("2025-01-01", 1000)] });
     await expect
       .element(cell("2025-01-01"))
-      .toHaveTextContent("color-mix(in srgb, var(--insulin) 10%, transparent)");
-    await expect.element(cell("2026-01-01")).toHaveTextContent(insulinAt("50.00"));
+      .toMatchTextContent("color-mix(in srgb, var(--insulin) 10%, transparent)");
+    await expect.element(cell("2026-01-01")).toMatchTextContent(insulinAt("50.00"));
     await expect.element(minimum()).toHaveValue(10);
     await expect.element(maximum()).toHaveValue(70);
     await expect
@@ -226,7 +239,7 @@ describe("year overview page color focus integration", () => {
 
     await reset().click();
     await expect.element(maximum()).toHaveValue(1000);
-    await expect.element(cell("2026-01-01")).toHaveTextContent(insulinAt("96.00"));
+    await expect.element(cell("2026-01-01")).toMatchTextContent(insulinAt("96.00"));
   });
 
   it("dims values outside the window without treating missing readings as zero", async () => {
@@ -239,27 +252,27 @@ describe("year overview page color focus integration", () => {
         day("2026-01-05", 500),
       ],
     });
-    render(YearOverviewPage);
+    await render(YearOverviewPage);
     await selectMetric("TDD");
     await setWindow(10, 70);
-    await expect.element(cell("2026-01-01")).toHaveTextContent("var(--muted)");
+    await expect.element(cell("2026-01-01")).toMatchTextContent("var(--muted)");
     await expect
       .element(cell("2026-01-02"))
-      .toHaveTextContent(
+      .toMatchTextContent(
         "color-mix(in srgb, color-mix(in srgb, var(--insulin) 15%, transparent) 10%, transparent)"
       );
     await expect
       .element(cell("2026-01-03"))
-      .toHaveTextContent(/^color-mix\(in srgb, var\(--insulin\) 15%, transparent\)$/);
-    await expect.element(cell("2026-01-04")).toHaveTextContent(/^var\(--insulin\)$/);
+      .toMatchTextContent(/^color-mix\(in srgb, var\(--insulin\) 15%, transparent\)$/);
+    await expect.element(cell("2026-01-04")).toMatchTextContent(/^var\(--insulin\)$/);
     await expect
       .element(cell("2026-01-05"))
-      .toHaveTextContent("color-mix(in srgb, var(--insulin) 10%, transparent)");
+      .toMatchTextContent("color-mix(in srgb, var(--insulin) 10%, transparent)");
 
     await page.getByRole("spinbutton", { name: "Dim outside" }).fill("50");
     await expect
       .element(cell("2026-01-05"))
-      .toHaveTextContent("color-mix(in srgb, var(--insulin) 50%, transparent)");
+      .toMatchTextContent("color-mix(in srgb, var(--insulin) 50%, transparent)");
   });
 
   it("syncs to the backend and cookie even when browser storage cannot save", async () => {
@@ -268,43 +281,49 @@ describe("year overview page color focus integration", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("Blocked", "SecurityError");
     });
-    render(YearOverviewPage);
+    await render(YearOverviewPage);
     await expect.element(cell("2026-01-02")).toBeInTheDocument();
     await selectMetric("TDD");
     await setWindow(10, 70);
     await vi.waitFor(
-      () => expect(save).toHaveBeenCalledWith(expect.objectContaining({ yearOverviewColors: { tddBand: [10, 70] } })),
-      { timeout: PREFERENCES_WRITE_THROUGH_DELAY_MS + 4000 },
+      () =>
+        expect(save).toHaveBeenCalledWith(
+          expect.objectContaining({ yearOverviewColors: { tddBand: [10, 70] } })
+        ),
+      { timeout: PREFERENCES_WRITE_THROUGH_DELAY_MS + 4000 }
     );
-    const cookie = document.cookie.split("; ").find(row => row.startsWith("nocturne-prefs="))!.slice("nocturne-prefs=".length);
+    const cookie = document.cookie
+      .split("; ")
+      .find((row) => row.startsWith("nocturne-prefs="))!
+      .slice("nocturne-prefs=".length);
     expect(parsePrefsCookie(cookie)?.yearOverviewColors).toEqual({ tddBand: [10, 70] });
-    await expect.element(cell("2026-01-02")).toHaveTextContent(insulinAt("50.00"));
+    await expect.element(cell("2026-01-02")).toMatchTextContent(insulinAt("50.00"));
   });
 
   it("keeps glucose colors fixed to the reading while its window only dims", async () => {
-    render(YearOverviewPage);
+    await render(YearOverviewPage);
     await minimum("Avg glucose").fill("130");
     expect(stored()).toEqual({ avgGlucoseBand: [130, 350] });
     await expect
       .element(cell("2026-01-01"))
-      .toHaveTextContent(`color-mix(in srgb, ${getGlucoseHeatmapFill(120)} 10%, transparent)`);
+      .toMatchTextContent(`color-mix(in srgb, ${getGlucoseHeatmapFill(120)} 10%, transparent)`);
     await reset("Avg glucose").click();
-    await expect.element(cell("2026-01-01")).toHaveTextContent(getGlucoseHeatmapFill(120));
+    await expect.element(cell("2026-01-01")).toMatchTextContent(getGlucoseHeatmapFill(120));
   });
 
   it("adds a glucose boundary that leaves the colors alone until it moves, across units and remounts", async () => {
-    const screen = render(YearOverviewPage);
+    const screen = await render(YearOverviewPage);
     await addBoundary().click();
     await expect.element(boundary(1)).toHaveValue(195);
     const [pin] = stored().avgGlucoseBoundaries;
     expect(pin.value).toBe(195);
-    await expect.element(cell("2026-01-01")).toHaveTextContent(getGlucoseHeatmapFill(120));
+    await expect.element(cell("2026-01-01")).toMatchTextContent(getGlucoseHeatmapFill(120));
 
     await boundary(1).fill("150");
     const moved = [{ value: 150, position: pin.position }];
     await expect
       .element(cell("2026-01-01"))
-      .toHaveTextContent(rampColor(GLUCOSE_RAMP, rampPosition(120, GLUCOSE_LIMITS, moved)));
+      .toMatchTextContent(rampColor(GLUCOSE_RAMP, rampPosition(120, GLUCOSE_LIMITS, moved)));
     expect(rampColor(GLUCOSE_RAMP, rampPosition(120, GLUCOSE_LIMITS, moved))).not.toBe(
       getGlucoseHeatmapFill(120)
     );
@@ -314,18 +333,18 @@ describe("year overview page color focus integration", () => {
     expect(stored().avgGlucoseBoundaries[0].value).toBe(150);
     glucoseUnits.current = "mg/dl";
     await screen.unmount();
-    render(YearOverviewPage);
+    await render(YearOverviewPage);
     await expect.element(boundary(1)).toHaveValue(150);
     await page.getByRole("button", { name: "Remove Avg glucose color boundary 1" }).click();
     expect(stored()).toEqual({});
-    await expect.element(cell("2026-01-01")).toHaveTextContent(getGlucoseHeatmapFill(120));
+    await expect.element(cell("2026-01-01")).toMatchTextContent(getGlucoseHeatmapFill(120));
   });
 
   it("fits the panel on a phone and drags the glucose window", async () => {
     const originalSize = [window.innerWidth, window.innerHeight] as const;
     await page.viewport(390, 800);
     try {
-      render(YearOverviewPage);
+      await render(YearOverviewPage);
       const track = page.getByTestId("glucose-color-track");
       const bounds = (track.element() as HTMLElement).getBoundingClientRect();
       expect(bounds.width).toBeGreaterThan(300);
@@ -338,8 +357,8 @@ describe("year overview page color focus integration", () => {
       expect(value).toBeGreaterThan(190);
       expect(value).toBeLessThan(200);
       expect(
-        (page.getByTestId("glucose-color-focus").element() as HTMLElement)
-          .getBoundingClientRect().right
+        (page.getByTestId("glucose-color-focus").element() as HTMLElement).getBoundingClientRect()
+          .right
       ).toBeLessThanOrEqual(390);
       await page.screenshot({ path: "test-results/bg-color-focus-mobile.png" });
     } finally {
@@ -349,7 +368,7 @@ describe("year overview page color focus integration", () => {
 
   it("hydrates server preferences and restores automatic windows after a saved reset", async () => {
     applyPreferences({ yearOverviewColors: { tddBand: [10, 70] } });
-    render(YearOverviewPage);
+    await render(YearOverviewPage);
     await selectMetric("TDD");
     await expect.element(minimum()).toHaveValue(10);
     await reset().click();
@@ -361,31 +380,35 @@ describe("year overview page color focus integration", () => {
   });
 
   it("collapses to the metric and its scale, and stays collapsed after a remount", async () => {
-    const screen = render(YearOverviewPage);
+    const screen = await render(YearOverviewPage);
     await expect.element(cell("2026-01-04")).toBeInTheDocument();
     await page.getByRole("button", { name: "Collapse Avg Glucose color scale" }).click();
     expect(page.getByRole("slider").elements()).toHaveLength(0);
     await expect.element(page.getByTestId("collapsed-scale")).toBeInTheDocument();
-    expect(page.getByTestId("collapsed-scale").element().getAttribute("style")).toContain("linear-gradient");
+    expect(page.getByTestId("collapsed-scale").element().getAttribute("style")).toContain(
+      "linear-gradient"
+    );
 
     await selectMetric("TDD");
-    await expect.element(cell("2026-01-04")).toHaveTextContent(/^var\(--insulin\)$/);
+    await expect.element(cell("2026-01-04")).toMatchTextContent(/^var\(--insulin\)$/);
 
     await screen.unmount();
-    render(YearOverviewPage);
-    await expect.element(page.getByRole("button", { name: "Expand Avg Glucose color scale" })).toBeInTheDocument();
+    await render(YearOverviewPage);
+    await expect
+      .element(page.getByRole("button", { name: "Expand Avg Glucose color scale" }))
+      .toBeInTheDocument();
     await page.getByRole("button", { name: "Expand Avg Glucose color scale" }).click();
     expect(page.getByRole("slider").elements()).toHaveLength(2);
   });
 
   it("saves a picked end color under the metric's own key", async () => {
-    render(YearOverviewPage);
+    await render(YearOverviewPage);
     await selectMetric("TDD");
     const input = page.getByLabelText("TDD high end color", { exact: true }).element();
     if (!(input instanceof HTMLInputElement)) throw new TypeError("Expected a color input");
     input.value = "#123456";
     input.dispatchEvent(new Event("input", { bubbles: true }));
-    await expect.element(cell("2026-01-04")).toHaveTextContent("#123456");
+    await expect.element(cell("2026-01-04")).toMatchTextContent("#123456");
     expect(stored()).toEqual({ tddHighColor: "#123456" });
     await reset().click();
     expect(stored()).toEqual({});

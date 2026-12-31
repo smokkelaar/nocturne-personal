@@ -1,24 +1,21 @@
 using Nocturne.API.Services.Alerts;
 using Nocturne.Core.Alerts.Native;
-using Nocturne.Core.Contracts.DeviceStatuses;
-using Nocturne.Core.Contracts.Jobs;
 using Nocturne.Core.Contracts.Repositories;
+using Nocturne.Infrastructure.Data;
 
 namespace Nocturne.API.Services.V4;
 
 /// <summary>
-/// Rebuilds a tenant's pump suspensions (<see cref="PumpModeSpanRefold"/>) from the first
+/// Rebuilds a tenant's pump suspensions (<see cref="PumpSuspensionRefoldJob"/>) from the first
 /// <see cref="CutShortPumpModeSpan"/>, stored before the store let a span ending at its own start end
 /// nothing, on.
 /// </summary>
-/// <remarks>The first run finds the window; the runs after it are <see cref="PumpModeSpanRefold.RunAsync"/>.</remarks>
+[WriteBackEffect(WriteBackEffect.TouchesNoSentRow, "Rebuilds the pump suspensions from the first one stored cut short, as new rows with new ids (PumpModeSpanRefold): only PumpMode spans, a category neither a treatment nor an activity is stored as (StateSpanCategories.TreatmentSpans, ActivityStateSpanMapper.ActivityCategories), so write-back sends none of them.")]
 internal sealed class RefoldCutShortPumpModeSpansJob(
-    ILogger<RefoldCutShortPumpModeSpansJob> logger, int inputsPerRun = RefoldCutShortPumpModeSpansJob.InputsPerRun)
-    : IScheduledJob
+    ILogger<RefoldCutShortPumpModeSpansJob> logger, int inputsPerRun = PumpModeSpanRefold.InputsPerRun)
+    : PumpSuspensionRefoldJob(logger, inputsPerRun)
 {
     internal const string JobName = "refold-cut-short-pump-mode-spans";
-
-    internal const int InputsPerRun = 10_000;
 
     /// <inheritdoc cref="PumpModeSpanRefold.ResetDone"/>
     internal static readonly DateTimeOffset ResetDone = PumpModeSpanRefold.ResetDone;
@@ -29,28 +26,8 @@ internal sealed class RefoldCutShortPumpModeSpansJob(
     /// </summary>
     private static TimeSpan AheadBy => RustAlertEngine.ClockTolerance();
 
-    public string Name => JobName;
+    public override string Name => JobName;
 
-    public JobEnrolment Enrolment => JobEnrolment.PerTenant;
-
-    /// <inheritdoc cref="PumpModeSpanRefold.MaxConcurrency"/>
-    public int MaxConcurrency => PumpModeSpanRefold.MaxConcurrency;
-
-    public string ConcurrencyGroup => PumpModeSpanRefold.ConcurrencyGroup;
-
-    public async Task<JobOutcome> RunAsync(JobRun run, CancellationToken ct)
-    {
-        if (run.Cursor is { Page: { } startMinute } cursor)
-            return await PumpModeSpanRefold.RunAsync(
-                run, startMinute, cursor.At, PumpFoldSpans.Suspensions, moveEndsWithStarts: false, inputsPerRun, logger, ct);
-
-        var store = run.Services.GetRequiredService<IStateSpanRepository>();
-        var first = await store.GetFirstCutShortPumpSuspensionAsync(AheadBy, ct);
-        if (first is null)
-            return JobOutcome.Done;
-
-        var start = await PumpModeSpanRefold.WindowStartAsync(
-            store, run.Services.GetRequiredService<IDeviceStatusService>(), first.Start, PumpFoldSpans.Suspensions, ct);
-        return JobOutcome.Resume(new JobCursor(Page: PumpModeSpanRefold.WholeMinutes(start)), run.StartedAt);
-    }
+    protected override async Task<(Guid Id, DateTime Start)?> FirstAsync(IStateSpanRepository store, CancellationToken ct) =>
+        await store.GetFirstCutShortPumpSuspensionAsync(AheadBy, ct) is { } span ? (span.Id, span.Start) : null;
 }

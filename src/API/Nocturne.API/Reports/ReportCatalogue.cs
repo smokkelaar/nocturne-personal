@@ -9,6 +9,7 @@ using Nocturne.Core.Models;
 using Nocturne.Core.Models.Authorization;
 using MvcJsonOptions = Microsoft.AspNetCore.Mvc.JsonOptions;
 using Nocturne.API.Services.Identity;
+using Nocturne.Core.Models.Identity;
 
 namespace Nocturne.API.Reports;
 
@@ -22,6 +23,11 @@ namespace Nocturne.API.Reports;
 /// <param name="MaxRangeHours">The longest range any dataset covers, in hours.</param>
 /// <param name="MaxNameLength">The longest name a saved report may have.</param>
 /// <param name="MaxGridMinutes">The coarsest grid a chart may give, in minutes.</param>
+/// <param name="PanelKinds">Every kind of panel a report may hold.</param>
+/// <param name="Marks">Every mark a chart layer may be drawn as.</param>
+/// <param name="Ops">Every series the API can derive from the datasets.</param>
+/// <param name="Datasets">Every dataset, one the caller may not read included and marked so.</param>
+/// <param name="Workspace">The signals and settings the report workspace offers.</param>
 /// <param name="FlagFacts">The dataset fields a flag rule may judge, in dataset order.</param>
 public sealed record CustomReportCatalogue(
     [property: Required] int MaxPanels,
@@ -50,6 +56,10 @@ public sealed record CustomReportCatalogue(
 /// </param>
 /// <param name="Scopes">Every scope a caller needs to judge it for a person: the dataset's, the field's own, and reports.read for a period fact.</param>
 /// <param name="MaxDays">The longest range a condition on it takes, in days; null for a live fact.</param>
+/// <param name="Glucose">
+/// What the fact measures in glucose. A level is held in mg/dL and a rate in mg/dL per minute, as the field's unit says,
+/// and a reader sees both in their own unit.
+/// </param>
 /// <param name="Band">For a time-in-band figure, the band whose share of the time it is, with its edges; null for any other fact.</param>
 public sealed record CustomReportFlagFact(
     [property: Required] string Dataset,
@@ -58,6 +68,7 @@ public sealed record CustomReportFlagFact(
     string? Range,
     [property: Required] IReadOnlyList<string> Scopes,
     int? MaxDays,
+    [property: Required] FlagFactGlucose Glucose,
     CustomReportFlagFactBand? Band = null);
 
 /// <summary>
@@ -66,8 +77,8 @@ public sealed record CustomReportFlagFact(
 /// </summary>
 /// <param name="Kind">Which band.</param>
 /// <param name="FromMgdl">
-/// The band's low edge in mg/dL. Null when the band has none, and for a band of each person's own range, whose edges
-/// differ per person.
+/// The band's low edge in mg/dL. Null when the band has none, and for a band of a person's consensus target range
+/// (which follows their target group) or own range, whose edges differ per person.
 /// </param>
 /// <param name="ToMgdl">The band's high edge in mg/dL, null as <paramref name="FromMgdl"/> is.</param>
 public sealed record CustomReportFlagFactBand(
@@ -79,6 +90,8 @@ public sealed record CustomReportFlagFactBand(
 public sealed record CustomReportPanelKind([property: Required] string Name, [property: Required] string Label);
 
 /// <summary>A mark a layer is drawn as.</summary>
+/// <param name="Name">The name a spec gives it.</param>
+/// <param name="Label">Its name in words.</param>
 /// <param name="HasAxis">Whether it draws on a vertical axis; markers and spans do not.</param>
 /// <param name="XKinds">The horizontal axes it may lie along.</param>
 /// <param name="Slots">Its bindings and the field kinds each accepts.</param>
@@ -90,8 +103,12 @@ public sealed record CustomReportMark(
     [property: Required] IReadOnlyList<CustomReportMarkSlot> Slots);
 
 /// <summary>One binding of a mark.</summary>
+/// <param name="Key">The name of the binding in a layer's bindings.</param>
+/// <param name="Label">What the binding is, in words.</param>
+/// <param name="Input">field (one field), fields (an ordered list), boolean or choice.</param>
 /// <param name="Accepts">The field kinds it takes (time, number, ...), or "marker" for a field with a treatment marker.</param>
 /// <param name="Counts">For a list: the numbers of fields it takes; empty for any number from one.</param>
+/// <param name="Required">Whether a layer must give it.</param>
 public sealed record CustomReportMarkSlot(
     [property: Required] string Key,
     [property: Required] string Label,
@@ -101,6 +118,9 @@ public sealed record CustomReportMarkSlot(
     [property: Required] bool Required);
 
 /// <summary>A series the API derives from one or two sources.</summary>
+/// <param name="Name">The name a spec gives the op.</param>
+/// <param name="Label">Its name in words.</param>
+/// <param name="Description">What it computes, in words.</param>
 /// <param name="Sources">1 or 2.</param>
 /// <param name="Parameters">Its settings beside its sources, as JSON Schema.</param>
 /// <param name="XRule">The axis the series lies along, in words.</param>
@@ -168,7 +188,11 @@ public sealed record CustomReportDataset(
     int? DefaultSeriesCount);
 
 /// <summary>A field of a dataset's rows.</summary>
+/// <param name="Name">The name a binding or a column gives it.</param>
+/// <param name="Label">Its name in words.</param>
 /// <param name="Kind">time, number, category, percent, offset (minutes from an event), time_of_day or day.</param>
+/// <param name="Unit">The unit of its values; null for a field without one.</param>
+/// <param name="Description">What it holds, in words.</param>
 /// <param name="Scope">The read scope it needs beyond the dataset's, or null.</param>
 /// <param name="Permitted">Whether the caller holds the dataset's scope and <paramref name="Scope"/>.</param>
 /// <param name="Aggregate">How it folds onto a chart's grid: sum, last, mean or max; null when it cannot be folded.</param>
@@ -187,6 +211,8 @@ public sealed record CustomReportField(
     [property: Required] bool Setting);
 
 /// <summary>A kind of panel that may show a dataset, and the fields it shows when it names none.</summary>
+/// <param name="Name">The kind, as a spec names it.</param>
+/// <param name="Columns">The fields a panel of the kind shows when it names none, in order.</param>
 /// <param name="OnRequest">The fields it shows only when it names them (<c>ReportField.OnRequest</c>), apart from <paramref name="Columns"/>.</param>
 public sealed record CustomReportDatasetPanelKind(
     [property: Required] string Name,
@@ -194,6 +220,7 @@ public sealed record CustomReportDatasetPanelKind(
     [property: Required] IReadOnlyList<string> OnRequest);
 
 /// <summary>A mark that may draw a dataset.</summary>
+/// <param name="Name">The name a spec gives the mark.</param>
 /// <param name="DefaultBindings">The bindings a new layer starts with, as the validator normalises them.</param>
 /// <param name="Bindings">The bindings this mark takes and the fields of the dataset each may name.</param>
 public sealed record CustomReportDatasetMark(
@@ -217,6 +244,7 @@ public sealed record CustomReportLayerBindings(
 
 /// <summary>One binding a mark takes over a dataset.</summary>
 /// <param name="Key">The bindings key: x, y, edges, series, fit, stacked, orientation, start, end, category or reached.</param>
+/// <param name="Label">What the binding is, in words.</param>
 /// <param name="Input">field (one field), fields (an ordered list), boolean or choice.</param>
 /// <param name="Fields">The fields it may name, for field and fields.</param>
 /// <param name="Counts">The numbers of fields it takes, for fields: [2, 4] for a band's edges; empty for any number from one.</param>
@@ -235,6 +263,9 @@ public sealed record CustomReportBindingSlot(
 public sealed record CustomReportChoice([property: Required] string Value, [property: Required] string Label);
 
 /// <summary>A spec the builder offers as a start.</summary>
+/// <param name="Id">Names the template in a request to run it.</param>
+/// <param name="Name">Its title in words.</param>
+/// <param name="Description">What the report shows, in words.</param>
 /// <param name="Spec">The normalised spec.</param>
 public sealed record CustomReportTemplate([property: Required] string Id, [property: Required] string Name, [property: Required] string Description, [property: Required] JsonElement Spec);
 
@@ -248,14 +279,16 @@ public interface ICustomReportCatalogue
 
 /// <summary>
 /// Builds the catalogue from the registered datasets, marks and ops. It reads no data: what it says
-/// is the same for every caller but whether the caller may read each dataset and field, and the glucose unit.
+/// is the same for every caller but whether the caller may read each dataset and field, the glucose unit and the
+/// caller's HbA1c unit.
 /// </summary>
 internal sealed class ReportCatalogue(
     IReportDatasetRegistry registry,
     ReportSpecValidator validator,
     IHttpContextAccessor httpContextAccessor,
     ITenantGlucoseUnits glucoseUnits,
-    IOptions<MvcJsonOptions> jsonOptions) : ICustomReportCatalogue
+    IOptions<MvcJsonOptions> jsonOptions,
+    ReportRenderer renderer) : ICustomReportCatalogue
 {
     private static readonly IReadOnlyList<CustomReportChoice> Orientations =
         [new CustomReportChoice("vertical", "Vertical"), new CustomReportChoice("horizontal", "Horizontal")];
@@ -263,7 +296,8 @@ internal sealed class ReportCatalogue(
     public async Task<CustomReportCatalogue> CatalogueAsync(CancellationToken cancellationToken) =>
         Build(
             httpContextAccessor.HttpContext?.GetGrantedScopes() ?? new HashSet<string>(),
-            await glucoseUnits.UsesMmolAsync(cancellationToken));
+            await glucoseUnits.UsesMmolAsync(cancellationToken),
+            await renderer.ReadsA1cInMmolMolAsync(cancellationToken));
 
     public async Task<IReadOnlyList<CustomReportTemplate>> TemplatesAsync(CancellationToken cancellationToken)
     {
@@ -275,7 +309,7 @@ internal sealed class ReportCatalogue(
             JsonSerializer.SerializeToElement(t.Spec, jsonOptions.Value.JsonSerializerOptions)))];
     }
 
-    internal CustomReportCatalogue Build(IReadOnlySet<string> grantedScopes, bool useMmol) => new(
+    internal CustomReportCatalogue Build(IReadOnlySet<string> grantedScopes, bool useMmol, bool a1cMmolMol = false) => new(
         ReportSpec.MaxPanels,
         ReportSpec.MaxTracks,
         ReportSpec.MaxLayers,
@@ -293,8 +327,8 @@ internal sealed class ReportCatalogue(
             [.. ReportMarks.XKinds(m).Select(EnumWireNames<ReportXKind>.Of)],
             [.. ReportMarks.Slots(m).Select(s => new CustomReportMarkSlot(s.Key, s.Label, s.Input, s.Accepts, s.Counts, s.Required))]))],
         [.. ReportDerivedOps.All.Select(Op)],
-        [.. registry.All.Select(dataset => Describe(dataset, grantedScopes, useMmol))],
-        ReportWorkspace.Build(registry, grantedScopes),
+        [.. registry.All.Select(dataset => Describe(dataset, grantedScopes, useMmol, a1cMmolMol))],
+        ReportWorkspace.Build(registry, grantedScopes, a1cMmolMol),
         FlagFactEntries(registry, grantedScopes));
 
     /// <summary>
@@ -309,6 +343,7 @@ internal sealed class ReportCatalogue(
             field.FlagFact.Range == ReportRangeFamily.None ? null : EnumWireNames<ReportRangeFamily>.Of(field.FlagFact.Range),
             FlagFacts.Scopes(dataset, field),
             field.FlagFact.Kind == ReportFlagFactKind.Period ? FlagFacts.MaxDays : null,
+            field.Glucose,
             field.FlagFact.Band)))];
 
     internal static string PanelKindLabel(ReportPanelKind kind) => kind switch
@@ -341,7 +376,7 @@ internal sealed class ReportCatalogue(
             [.. op.Marks(spec).Select(m => new CustomReportOpMark(EnumWireNames<ReportMark>.Of(m), Wire(op.DefaultBindings(m, spec))))]);
     }
 
-    private CustomReportDataset Describe(IReportDataset dataset, IReadOnlySet<string> granted, bool useMmol)
+    private CustomReportDataset Describe(IReportDataset dataset, IReadOnlySet<string> granted, bool useMmol, bool a1cMmolMol)
     {
         var permitted = Scope.Satisfies(granted, dataset.RequiredScope);
         var chartFields = dataset.FieldsFor(ReportPanelKind.Chart).Where(f => !f.Companion).ToList();
@@ -352,7 +387,7 @@ internal sealed class ReportCatalogue(
             dataset.RequiredScope,
             permitted,
             ReportParametersSchema.For(dataset.ParametersType),
-            [.. dataset.Fields.Select(f => Field(f.ResolveUnit(useMmol), dataset, granted))],
+            [.. dataset.Fields.Select(f => Field(f.ResolveUnit(useMmol, a1cMmolMol), dataset, granted))],
             [.. dataset.Marks.SelectMany(ReportMarks.XKinds).Distinct()
                 .Where(k => chartFields.Any(f => f.AxisKind == k)).Select(EnumWireNames<ReportXKind>.Of)],
             [.. dataset.PanelKinds.Select(k => new CustomReportDatasetPanelKind(
@@ -376,7 +411,11 @@ internal sealed class ReportCatalogue(
         f.Marker is { } marker ? EnumWireNames<ReportMarkerKind>.Of(marker) : null,
         f.Setting != ReportSetting.None);
 
-    /// <summary>The bindings a new layer of <paramref name="dataset"/> drawn as <paramref name="mark"/> starts with, normalised by the validator.</summary>
+    /// <summary>
+    /// The bindings a new layer of <paramref name="dataset"/> drawn as <paramref name="mark"/> starts with, normalised by the
+    /// validator. A dataset whose own <see cref="IReportDataset.ValidateLayer"/> refuses a layer with no parameter starts it with
+    /// the dataset's own defaults; any other refusal throws.
+    /// </summary>
     internal CustomReportLayerBindings DefaultBindings(IReportDataset dataset, ReportMark mark, bool useMmol)
     {
         var hours = (int)Math.Max(1, Math.Min(dataset.DefaultRange.TotalHours, dataset.MaxRange.TotalHours));
@@ -397,6 +436,8 @@ internal sealed class ReportCatalogue(
             },
         };
         var validation = validator.Validate(JsonSerializer.SerializeToElement(spec), useMmol);
+        if (validation.Spec is null && dataset.RefusesLayerWithoutParameters(mark) && dataset.DefaultBindings(mark) is { } own)
+            return Wire(own);
         var normalised = validation.Spec?.Panels[0].Tracks?[0].Layers[0].Bindings
             ?? throw new InvalidOperationException(
                 $"{dataset.Name} as {EnumWireNames<ReportMark>.Of(mark)} has no default bindings: " + string.Join("; ", validation.Errors));

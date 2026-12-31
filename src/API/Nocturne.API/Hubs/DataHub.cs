@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
+using Nocturne.Core.Models;
 using Nocturne.API.Extensions;
 using Nocturne.Core.Contracts.DeviceStatuses;
 using Nocturne.API.Services.Identity;
@@ -95,7 +96,7 @@ public class DataHub : TenantAwareHub
             HubAuthorizationState.Grant(Context, authorization);
 
             // The tenant-wide groups carry more than the glucose read this method gates on —
-            // tracker state, device action intents, arbitrary dataUpdate payloads — so only a
+            // device action intents, arbitrary dataUpdate payloads — so only a
             // credential that belongs to the tenant joins them. [HubTenantGroup] declares that
             // requirement; HubAuthorizationFilter cannot enforce it on an authentication entry
             // point, because the credential arrives in this invocation, so the check is here. A
@@ -106,12 +107,24 @@ public class DataHub : TenantAwareHub
                 await Groups.AddToGroupAsync(
                     Context.ConnectionId, TenantGroup(RealtimeGroups.Authorized));
 
+                if (authorization.MayReceiveTrackers)
+                {
+                    await Groups.AddToGroupAsync(
+                        Context.ConnectionId, TenantGroup(RealtimeGroups.Trackers));
+                }
+
                 // Per-subject payloads (in-app notifications, device notification mirrors) go to the
                 // owning subject's group, so one member's notifications never reach another's client.
                 if (authorization.OwnSubjectId is { } subjectId)
                 {
                     await Groups.AddToGroupAsync(
                         Context.ConnectionId, TenantGroup(RealtimeGroups.ForSubject(subjectId)));
+                    foreach (var kind in authorization.NotificationKinds)
+                    {
+                        await Groups.AddToGroupAsync(
+                            Context.ConnectionId,
+                            TenantGroup(RealtimeGroups.ForNotifications(subjectId.ToString(), kind)));
+                    }
                 }
 
                 // The bridge consumes no payload itself; it relays every subject's to its own
@@ -190,13 +203,13 @@ public class DataHub : TenantAwareHub
             if (entryService == null || treatmentService == null || deviceStatusService == null)
             {
                 _logger.LogWarning("Required services not available for retro data loading");
-                await Clients.Caller.SendAsync(
-                    "retroUpdate",
-                    new
+                await Clients.Caller.SendEventAsync(
+                    HubEvent.RetroUpdate,
+                    [new
                     {
                         error = "Services unavailable",
                         timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                    }
+                    }]
                 );
                 return;
             }
@@ -234,6 +247,8 @@ public class DataHub : TenantAwareHub
                     skip: 0,
                     cancellationToken: default
                 );
+                foreach (var status in deviceStatuses)
+                    status.LoadUploaderBattery();
             }
 
             var retroData = new
@@ -246,7 +261,7 @@ public class DataHub : TenantAwareHub
             };
 
             // Send retro data to the requesting client
-            await Clients.Caller.SendAsync("retroUpdate", retroData);
+            await Clients.Caller.SendEventAsync(HubEvent.RetroUpdate, [retroData]);
 
             _logger.LogDebug(
                 "Sent retro data to client {ConnectionId}: {EntryCount} entries, {TreatmentCount} treatments, {DeviceStatusCount} device statuses",
@@ -264,13 +279,13 @@ public class DataHub : TenantAwareHub
                 Context.ConnectionId
             );
 
-            await Clients.Caller.SendAsync(
-                "retroUpdate",
-                new
+            await Clients.Caller.SendEventAsync(
+                HubEvent.RetroUpdate,
+                [new
                 {
                     error = "Failed to load retro data",
                     timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                }
+                }]
             );
         }
     }

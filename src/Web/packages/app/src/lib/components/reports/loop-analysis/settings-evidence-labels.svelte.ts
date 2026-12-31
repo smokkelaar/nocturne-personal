@@ -5,7 +5,7 @@ import {
   SettingsEvidenceRule,
   SettingsEvidenceUnavailableReason,
 } from "#lib/api/index.js";
-import { bg, bgLabel, bgRange } from "#lib/utils/formatting.js";
+import { bgLabel, bgRange, bgText } from "#lib/utils/formatting.js";
 import { hoursText } from "#lib/utils/count-phrases.svelte.js";
 
 const HOUR_MS = 3_600_000;
@@ -28,7 +28,10 @@ export function confidenceLabel(confidence: SettingsEvidenceConfidence | undefin
 }
 
 /** Why a figure is less sure than it could be, and what would make it surer. */
-export function reasonText(reason: SettingsEvidenceConfidenceReason): { why: string; raise: string } {
+export function reasonText(reason: SettingsEvidenceConfidenceReason): {
+  why: string;
+  raise: string;
+} {
   switch (reason) {
     case SettingsEvidenceConfidenceReason.FewEpisodes:
       return {
@@ -43,7 +46,8 @@ export function reasonText(reason: SettingsEvidenceConfidenceReason): { why: str
     case SettingsEvidenceConfidenceReason.IsfDependent:
       return {
         why: "The report converted the glucose changes with the ISF from the profile, not with an ISF from your data.",
-        raise: "Confidence increases when your data has correction boluses at this time of day. For each bolus, glucose was steady and no carb entry was near it.",
+        raise:
+          "Confidence increases when your data has correction boluses at this time of day. For each bolus, glucose was steady and no carb entry was near it.",
       };
     case SettingsEvidenceConfidenceReason.BasalDependent:
       return {
@@ -53,7 +57,8 @@ export function reasonText(reason: SettingsEvidenceConfidenceReason): { why: str
     case SettingsEvidenceConfidenceReason.ResidualIob:
       return {
         why: "Much of the insulin was still active at the end of the window, so the figure depends on the insulin curve.",
-        raise: "Confidence increases when your data has episodes with less insulin still active at their end.",
+        raise:
+          "Confidence increases when your data has episodes with less insulin still active at their end.",
       };
     case SettingsEvidenceConfidenceReason.MostNotIsolated:
       return {
@@ -63,28 +68,37 @@ export function reasonText(reason: SettingsEvidenceConfidenceReason): { why: str
     case SettingsEvidenceConfidenceReason.FastingUnverifiable:
       return {
         why: "Only a few days have carb entries, so the fasting time comes from glucose only.",
-        raise: "Confidence increases when more days have carb entries. Then the report can find fasting time from the carb entries.",
+        raise:
+          "Confidence increases when more days have carb entries. Then the report can find fasting time from the carb entries.",
       };
     case SettingsEvidenceConfidenceReason.MoreInsulinOnBorrowedInput:
       return {
         // "Points to" on purpose: "shows" would claim more than the evidence gives.
-        why: "This figure points to more insulin. Part of it depends on something that this block cannot check with its own data. It can be another figure, the profile, or the estimate of the insulin curve.",
+        why: "This figure points to more insulin. Part of it depends on something that this block cannot check with its own data. It can be another figure, the profile, the estimate of the insulin curve, or the episodes that the report did not use.",
         raise: "Confidence increases when this block has its own evidence.",
       };
     case SettingsEvidenceConfidenceReason.StillMovingAtEnd:
       return {
         why: "Glucose usually still changed at the end of the window, so the figure does not include all of the response.",
-        raise: "Confidence increases when your data has episodes where glucose becomes stable before the end of the window.",
+        raise:
+          "Confidence increases when your data has episodes where glucose becomes stable before the end of the window.",
       };
     case SettingsEvidenceConfidenceReason.CarriedInsulinMaterial:
       return {
         why: "Much of the figure comes from the decrease in insulin on board. Insulin on board is an estimate, from the loop or from the insulin curve.",
-        raise: "Confidence increases when your data has times without food that start and end with little insulin on board.",
+        raise:
+          "Confidence increases when your data has times without food that start and end with little insulin on board.",
       };
     case SettingsEvidenceConfidenceReason.ManyWentLow:
       return {
         why: "Many corrections in this block went low, so the report did not use them. So the figure can show less effect for each unit than the true value.",
         raise: "Confidence increases when fewer corrections at this time of day go low.",
+      };
+    case SettingsEvidenceConfidenceReason.LeftOutPastSensorRange:
+      return {
+        why: "The report did not use episodes that started or ended near LOW or HIGH. If glucose decreased to LOW or from HIGH in them, the figure can show more insulin than is necessary.",
+        raise:
+          "Confidence increases when more episodes start and end inside the range that the sensor can measure.",
       };
     default: {
       const unhandled: never = reason;
@@ -102,7 +116,9 @@ export function unavailableText(
 ): string {
   switch (reason) {
     case SettingsEvidenceUnavailableReason.NoCandidates:
-      return section === "isf" ? "No correction boluses in this block" : "No time in this block in the range";
+      return section === "isf"
+        ? "No correction boluses in this block"
+        : "No time in this block in the range";
     case SettingsEvidenceUnavailableReason.NoAnnouncedMeals:
       return "No meal in this block has carbs logged";
     case SettingsEvidenceUnavailableReason.NoneIsolated:
@@ -121,7 +137,10 @@ export function unavailableText(
 }
 
 /** Why the report did not use some candidates, one rule each. */
-export function ruleText(rule: SettingsEvidenceRule | undefined, rules: SettingsEvidenceRules | undefined): string {
+export function ruleText(
+  rule: SettingsEvidenceRule | undefined,
+  rules: SettingsEvidenceRules | undefined
+): string {
   switch (rule) {
     case SettingsEvidenceRule.OpenLoop:
       return "The loop was open";
@@ -153,6 +172,8 @@ export function ruleText(rule: SettingsEvidenceRule | undefined, rules: Settings
       return `Carbs from ${spanHoursText(rules?.isfCarbFreeBeforeMs)} before to ${spanHoursText(rules?.isfMinimumWindowMs)} after`;
     case SettingsEvidenceRule.NoTarget:
       return "No target range was set";
+    case SettingsEvidenceRule.NoSensitivity:
+      return "No insulin sensitivity was set";
     case SettingsEvidenceRule.NotAboveTarget:
       return "Glucose was not above the target range";
     case SettingsEvidenceRule.IobAtBolus:
@@ -162,7 +183,7 @@ export function ruleText(rule: SettingsEvidenceRule | undefined, rules: Settings
     case SettingsEvidenceRule.IobSourceChanged:
       return "Insulin on board came from different sources at the start and end";
     case SettingsEvidenceRule.WentLow:
-      return `Glucose went below ${bg(rules?.lowMgdl ?? 0)} ${bgLabel()}`;
+      return `Glucose went below ${bgText(rules?.lowMgdl ?? 0)} ${bgLabel()}`;
     case SettingsEvidenceRule.NotIsolated:
       return "Another meal, correction or rise in the window";
     case SettingsEvidenceRule.StartOutOfRange:
@@ -171,6 +192,8 @@ export function ruleText(rule: SettingsEvidenceRule | undefined, rules: Settings
       return "Glucose was moving at the start";
     case SettingsEvidenceRule.MissingGlucose:
       return "Some glucose readings are missing";
+    case SettingsEvidenceRule.PastSensorRange:
+      return "The sensor showed LOW or HIGH near the start or end";
     case SettingsEvidenceRule.InsulinUncovered:
       return "The pump's records were incomplete";
     case SettingsEvidenceRule.TooLittleInsulin:

@@ -17,6 +17,7 @@
         <!-- The demo service's hosted service drives DemoDataGenerator.IsRunning
              via its internal setter. -->
         <InternalsVisibleTo Include="Nocturne.Services.Demo"/>
+        <InternalsVisibleTo Include="Nocturne.Services.Demo.Tests"/>
     </ItemGroup>
     <ItemGroup>
         <AdditionalFiles Include="..\..\Infrastructure\Nocturne.Infrastructure.Cache\BannedSymbols.txt"/>
@@ -25,7 +26,6 @@
     <ItemGroup>
         <ProjectReference Include="..\..\Core\Nocturne.Core.Clinical\Nocturne.Core.Clinical.csproj"/>
         <ProjectReference Include="..\..\Core\Nocturne.Core.Models\Nocturne.Core.Models.csproj"/>
-        <ProjectReference Include="..\..\Core\Nocturne.Core.Contracts\Nocturne.Core.Contracts.csproj"/>
         <ProjectReference Include="..\..\Core\Nocturne.Core.Constants\Nocturne.Core.Constants.csproj"/>
     </ItemGroup>
 </Project>

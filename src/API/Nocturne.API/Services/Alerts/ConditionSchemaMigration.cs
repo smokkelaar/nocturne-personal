@@ -69,7 +69,10 @@ internal static class ConditionSchemaMigration
 
     /// <summary>What a run did, for its summary line.</summary>
     internal readonly record struct Summary(
-        int TenantsChecked, int Rules, int Rewritten, int ForReview, int TreesLeft, int Raced, int TenantsFailed);
+        int TenantsChecked, int Rules, int Rewritten, int ForReview, int TreesLeft, int Raced, IReadOnlyList<Guid> FailedTenants)
+    {
+        public int TenantsFailed => FailedTenants.Count;
+    }
 
     /// <summary>Migrates every tenant's rules through the root-resolved context factory and the native engine.</summary>
     public static Task<Summary> RunAsync(IServiceProvider services, CancellationToken ct = default) =>
@@ -80,10 +83,11 @@ internal static class ConditionSchemaMigration
             services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ConditionSchemaMigration)),
             ct);
 
-    /// <param name="contexts">
-    /// A factory with no scope, whose contexts read as no reader: each tenant's rules are read and
-    /// written through a context pinned to it, which FORCE ROW LEVEL SECURITY requires.
-    /// </param>
+    /// <summary>
+    /// Migrates every tenant's rules. <paramref name="contexts"/> is a factory with no scope, whose contexts
+    /// read as no reader: each tenant's rules are read and written through a context pinned to it, which
+    /// FORCE ROW LEVEL SECURITY requires.
+    /// </summary>
     internal static async Task<Summary> RunAsync(
         ITenantRepository tenantRepository,
         INocturneDbContextFactory contexts,
@@ -93,7 +97,8 @@ internal static class ConditionSchemaMigration
     {
         var tenants = await tenantRepository.ListIdsAsync(activeOnly: false, ct);
 
-        int rules = 0, rewritten = 0, forReview = 0, treesLeft = 0, raced = 0, tenantsFailed = 0;
+        int rules = 0, rewritten = 0, forReview = 0, treesLeft = 0, raced = 0;
+        var failedTenants = new List<Guid>();
         foreach (var tenant in tenants)
         {
             try
@@ -119,17 +124,17 @@ internal static class ConditionSchemaMigration
             }
             catch (DbException ex)
             {
-                tenantsFailed++;
+                failedTenants.Add(tenant);
                 LogTenantFailed(logger, ex, tenant);
             }
             catch (RetryLimitExceededException ex)
             {
-                tenantsFailed++;
+                failedTenants.Add(tenant);
                 LogTenantFailed(logger, ex, tenant);
             }
         }
 
-        var summary = new Summary(tenants.Count, rules, rewritten, forReview, treesLeft, raced, tenantsFailed);
+        var summary = new Summary(tenants.Count, rules, rewritten, forReview, treesLeft, raced, failedTenants);
         logger.LogInformation(
             "Alert condition schema {Version}: checked {Rules} rules of {Tenants} tenants, rewrote {Rewritten}, asked for review of {ForReview}, left {TreesLeft} trees that cannot be read, found {Raced} changed meanwhile, failed on {TenantsFailed} tenants",
             ConditionSchema.Version, summary.Rules, summary.TenantsChecked, summary.Rewritten, summary.ForReview,
@@ -139,7 +144,7 @@ internal static class ConditionSchemaMigration
 
     private static void LogTenantFailed(ILogger logger, Exception ex, Guid tenant) =>
         logger.LogError(ex,
-            "Could not migrate the alert condition trees of tenant {TenantId} to schema 2; they are migrated on the next startup",
+            "Could not migrate the alert condition trees of tenant {TenantId} to schema 2; they are migrated on the next start or `migrate` run",
             tenant);
 
     private const string ReadSql = """

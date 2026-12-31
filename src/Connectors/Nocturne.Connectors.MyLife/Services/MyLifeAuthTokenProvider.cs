@@ -1,9 +1,11 @@
 using Microsoft.Extensions.Logging;
 using Nocturne.Connectors.Core.Interfaces;
 using Nocturne.Connectors.Core.Services;
+using Nocturne.Connectors.Core.Utilities;
 using Nocturne.Connectors.MyLife.Configurations;
 using Nocturne.Connectors.MyLife.Models;
 using Nocturne.Core.Contracts.Multitenancy;
+using Nocturne.Core.Models.Connectors;
 
 namespace Nocturne.Connectors.MyLife.Services;
 
@@ -16,11 +18,11 @@ public class MyLifeAuthTokenProvider(
     IMyLifeSessionCache sessionCache,
     ILogger<MyLifeAuthTokenProvider> logger,
     IRetryDelayStrategy retryDelayStrategy,
-    TimeProvider? timeProvider = null)
+    TimeProvider timeProvider)
     : AuthTokenProviderBase<MyLifeConnectorConfiguration>(
         httpClient, tokenCache, serverResolver, tenantAccessor, logger, retryDelayStrategy)
 {
-    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly TimeProvider _timeProvider = timeProvider;
     private readonly IMyLifeSessionCache _sessionCache = sessionCache;
     private readonly MyLifeSoapClient _soapClient = soapClient;
 
@@ -60,10 +62,15 @@ public class MyLifeAuthTokenProvider(
     ///     transport failure carries no status and is retried there.
     ///     <para>
     ///     Everything else here is a 2xx that did not carry what the next step needs — an unknown
-    ///     username, a login MyLife declined, an account with no matching patient. Asking again
-    ///     produces the same answer, so none of them retries. MyLife declines a login by returning a
-    ///     <see cref="MyLifeLoginResult"/> with no <see cref="MyLifeLoginResult.AuthToken"/> rather
-    ///     than by failing the request.
+    ///     username, a login MyLife declined, an account with no one patient to read. Asking again
+    ///     produces the same answer, so none of them retries.
+    ///     </para>
+    ///     <para>
+    ///     No recorded answer to a wrong password is known, and no open-source client of MyLife was
+    ///     found. That MyLife declines a login with a <see cref="MyLifeLoginResult"/> with no
+    ///     <see cref="MyLifeLoginResult.AuthToken"/> is an assumption; a login that fails the request
+    ///     with a 401 or 403 is final as well. A refusal sent as a SOAP fault with a 500 would be sent
+    ///     again.
     ///     </para>
     ///     <para>
     ///     Every step logs which one failed, because a null token surfaces downstream only as the
@@ -120,23 +127,27 @@ public class MyLifeAuthTokenProvider(
                 return (null, false);
             }
 
-            var patients = await _soapClient.SyncPatientListAsync(
-                serviceUrl,
-                login.AuthToken,
-                cancellationToken
-            );
+            // Nothing can be read for a row with no ID, so it counts for nobody.
+            var patients = (await _soapClient.SyncPatientListAsync(
+                    serviceUrl,
+                    login.AuthToken,
+                    cancellationToken))
+                .Where(p => !string.IsNullOrWhiteSpace(p.OnlinePatientId))
+                .ToList();
             if (patients.Count == 0)
             {
-                _logger.LogWarning("MyLife auth failed: patient list was empty");
+                _logger.LogWarning("MyLife auth failed: the patient list names nobody");
                 return (null, false);
             }
 
-            var patient = ResolvePatient(patients, config.PatientId);
+            var (patient, _) = LinkedPerson.Choose(
+                patients, config.PatientId, p => p.OnlinePatientId, p => p.Email);
             if (patient == null)
             {
                 _logger.LogWarning(
-                    "MyLife auth failed: configured patient not found among {Count} patient(s)",
+                    "MyLife auth failed: the patient ID setting does not name one of the {Count} patient(s)",
                     patients.Count);
+                RecordLoginAnswer(ConnectorSyncReason.MyLifePatientUnknown);
                 return (null, false);
             }
 
@@ -147,30 +158,18 @@ public class MyLifeAuthTokenProvider(
                 restServiceUrl,
                 login.AuthToken,
                 login.UserId ?? string.Empty,
-                patient.OnlinePatientId ?? string.Empty
+                patient.OnlinePatientId ?? string.Empty,
+                patient.Email
             ));
 
             return (login.AuthToken, false);
         }
-        catch (InvalidOperationException ex)
+        catch (UnusableConnectorAddressException ex)
         {
             // A member-supplied ServiceUrl the SOAP client refuses to send to; no request was made
             // and the next attempt would build the same URL.
             _logger.LogError(ex, "MyLife auth failed: service URL is unusable");
             return (null, false);
         }
-    }
-
-    private static MyLifePatient? ResolvePatient(
-        IReadOnlyList<MyLifePatient> patients,
-        string configuredPatientId)
-    {
-        if (string.IsNullOrWhiteSpace(configuredPatientId))
-            return patients.FirstOrDefault();
-
-        // Match by OnlinePatientId first, then fall back to email
-        return patients.FirstOrDefault(p => p.OnlinePatientId == configuredPatientId)
-            ?? patients.FirstOrDefault(p =>
-                string.Equals(p.Email, configuredPatientId, StringComparison.OrdinalIgnoreCase));
     }
 }

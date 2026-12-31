@@ -7,6 +7,7 @@ using Moq;
 using Nocturne.API.Controllers.V4.Monitoring;
 using Nocturne.API.Services.Monitoring;
 using Nocturne.API.Services.Realtime;
+using Nocturne.API.Tests.TestDoubles;
 using Microsoft.Extensions.Logging.Abstractions;
 using Nocturne.Core.Constants;
 using Nocturne.Core.Contracts.Alerts;
@@ -48,9 +49,9 @@ public class TrackersControllerStartTests
         _repository
             .Setup(r => r.ExecuteUnderDefinitionLockAsync(
                 It.IsAny<Guid>(), It.IsAny<Func<ITrackerRepository, CancellationToken, Task<TrackerSuccessionResult>>>(),
-                It.IsAny<Func<ITrackerRepository, TrackerSuccessionResult, CancellationToken, Task<bool>>?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Func<TrackerSuccessionResult, bool>>(), It.IsAny<CancellationToken>()))
             .Returns((Guid _, Func<ITrackerRepository, CancellationToken, Task<TrackerSuccessionResult>> work,
-                Func<ITrackerRepository, TrackerSuccessionResult, CancellationToken, Task<bool>>? _, CancellationToken ct) => work(_repository.Object, ct));
+                Func<TrackerSuccessionResult, bool> _, CancellationToken ct) => work(_repository.Object, ct));
     }
 
     private TrackersController CreateController(string subjectId = OwnerId)
@@ -59,6 +60,7 @@ public class TrackersControllerStartTests
         var controller = new TrackersController(
             new TrackerService(
                 _repository.Object,
+                new UnlockedTrackers(_repository.Object),
                 _broadcast.Object,
                 Mock.Of<ITrackerAlertRuleSyncService>(),
                 Mock.Of<IAlertRepository>(),
@@ -132,13 +134,15 @@ public class TrackersControllerStartTests
             .Setup(r => r.StartInstanceAsync(
                 definition.Id, It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(),
                 It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Guid _, string userId, string? _, string? _, DateTime? startedAt, DateTime? scheduledAt, CancellationToken _) =>
+            .ReturnsAsync((Guid _, string userId, string? startNotes, string? _, DateTime? startedAt, DateTime? scheduledAt, CancellationToken _) =>
                 new TrackerInstance
                 {
                     Id = Guid.NewGuid(),
                     Definition = definition,
                     CreatedBy = userId,
+                    StartNotes = startNotes,
                     StartedAt = startedAt ?? Now,
+                    RecordedAt = Now,
                     ScheduledAt = scheduledAt,
                 });
         return definition;
@@ -200,6 +204,25 @@ public class TrackersControllerStartTests
             It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Fact]
+    public async Task StartInstance_EnteredAfterTheFact_AnswersAndBroadcastsWhenItWasRecorded()
+    {
+        var definition = ArrangeDefinition(TrackerMode.Duration);
+        TrackerInstanceDto? sent = null;
+        _broadcast
+            .Setup(b => b.BroadcastTrackerUpdateAsync(TrackerRealtimeAction.Create, It.IsAny<TrackerInstanceDto>()))
+            .Callback((TrackerRealtimeAction _, TrackerInstanceDto dto) => sent = dto)
+            .Returns(Task.CompletedTask);
+
+        var result = await CreateController().StartInstance(
+            new StartTrackerInstanceRequest { DefinitionId = definition.Id, StartedAt = Now.AddDays(-2) });
+
+        var answered = result.Result.Should().BeOfType<CreatedAtActionResult>()
+            .Which.Value.Should().BeOfType<TrackerInstanceDto>().Subject;
+        (answered.StartedAt, answered.RecordedAt).Should().Be((Now.AddDays(-2), Now));
+        sent!.RecordedAt.Should().Be(Now);
+    }
+
     private Run ArrangeAdminStartedRun()
     {
         var run = Running(Now.AddDays(-1), AdminId);
@@ -231,6 +254,46 @@ public class TrackersControllerStartTests
         result.Should().BeOfType<NoContentResult>();
         _repository.Verify(r => r.DeleteInstanceAsync(run.Id, It.IsAny<CancellationToken>()), Times.Once);
         sent.Should().Equal(TrackerRealtimeAction.Delete);
+    }
+
+    [Fact]
+    public async Task StartInstance_WhoseCommitWasReplayed_AnswersCreatedAndWritesItsStartEventOnce()
+    {
+        var definition = ArrangeDefinition(TrackerMode.Duration, startEventType: TreatmentTypes.SensorStart);
+        TrackerInstance? started = null;
+        _repository
+            .Setup(r => r.StartInstanceAsync(
+                definition.Id, It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(),
+                It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => started = new TrackerInstance
+            {
+                Id = Guid.NewGuid(),
+                Definition = definition,
+                CreatedBy = OwnerId,
+                StartedAt = Now,
+            });
+        _repository
+            .Setup(r => r.ExecuteUnderDefinitionLockAsync(
+                It.IsAny<Guid>(), It.IsAny<Func<ITrackerRepository, CancellationToken, Task<TrackerSuccessionResult>>>(),
+                It.IsAny<Func<TrackerSuccessionResult, bool>>(), It.IsAny<CancellationToken>()))
+            .Returns(async (Guid _, Func<ITrackerRepository, CancellationToken, Task<TrackerSuccessionResult>> work,
+                Func<TrackerSuccessionResult, bool> _, CancellationToken ct) =>
+            {
+                await work(_repository.Object, ct);
+                _repository
+                    .Setup(r => r.GetActiveInstancesForDefinitionAsync(definition.Id, It.IsAny<CancellationToken>()))
+                    .ReturnsAsync([started!]);
+                return await work(_repository.Object, ct);
+            });
+        var sent = RecordBroadcasts();
+
+        var result = await CreateController().StartInstance(
+            new StartTrackerInstanceRequest { DefinitionId = definition.Id, StartedAt = Now });
+
+        result.Result.Should().BeOfType<CreatedAtActionResult>()
+            .Which.Value.Should().BeOfType<TrackerInstanceDto>().Which.Id.Should().Be(started!.Id);
+        _written.Should().ContainSingle().Which.SyncIdentifier.Should().Be($"{started.Id}:start");
+        sent.Should().Equal(TrackerRealtimeAction.Create);
     }
 
     [Fact]

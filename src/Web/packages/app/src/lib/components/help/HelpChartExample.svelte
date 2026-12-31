@@ -11,7 +11,7 @@
   import { GLUCOSE_BANDS } from "@nocturne/charts/core";
   import { TimeOfDayCursor } from "#lib/components/reports/loop-analysis/time-of-day-cursor.svelte.js";
   import { PredictionCurve } from "#lib/api/index.js";
-  import { bg, bgValue, bgLabel, bgDelta } from "#lib/utils/formatting.js";
+  import { bgValue, bgText, bgLabel, bgDelta } from "#lib/utils/formatting.js";
   import {
     aggregates,
     averagedStats,
@@ -45,9 +45,7 @@
   let topic = $state<Topic | null>(null);
   let scenario = $state<"complete" | "gap" | "comparison">("complete");
   const selected = $derived(lessons[topic ?? initial]);
-  const showBars = $derived(
-    kind === "bars" || topic === "bars" || topic === "barComparison"
-  );
+  const showBars = $derived(kind === "bars" || topic === "bars" || topic === "barComparison");
   const cursor = new TimeOfDayCursor(8);
   const slots = $derived(
     aggregates.map((value, i) => ({
@@ -67,14 +65,11 @@
         }
       : prediction
   );
-  const shownNights = $derived(
-    scenario === "gap" ? nights.filter((_, i) => i !== 3) : nights
-  );
+  const shownNights = $derived(scenario === "gap" ? nights.filter((_, i) => i !== 3) : nights);
   function choose(next: Topic) {
     topic = next;
     if (next === "gap") scenario = "gap";
-    else if (next === "comparison" || next === "barComparison")
-      scenario = "comparison";
+    else if (next === "comparison" || next === "barComparison") scenario = "comparison";
     else scenario = "complete";
     cursor.slot = null;
     cursor.selected = null;
@@ -92,7 +87,7 @@
   function describe(slot: number): string {
     if (showBars) return `${bars[slot]?.value ?? 0} U per day`;
     const a = slots[slot]?.value;
-    return a ? `${bg(a.p50 ?? 0)} ${bgLabel()}, n=${a.n}` : noData();
+    return a ? `${bgText(a.p50 ?? 0)} ${bgLabel()}, n=${a.n}` : noData();
   }
 </script>
 
@@ -103,8 +98,8 @@
   <div class="space-y-1">
     <h3 class="font-semibold">Explore the chart</h3>
     <p class="text-sm text-muted-foreground">
-      Fictional example data. The chart uses the same components, theme colors
-      and display units as the report.
+      Fictional example data. The chart uses the same components, theme colors and display units as
+      the report.
     </p>
   </div>
   <div class="flex flex-wrap gap-2" aria-label="Chart explanations">
@@ -141,7 +136,7 @@
   {/if}
   <div class="min-w-0 pb-3" data-example-chart={kind}>
     {#if kind === "agp"}
-      <div class="h-80"><AmbulatoryGlucoseProfile {averagedStats} glucoseYMaxOverride={400} /></div>
+      <div class="h-80"><AmbulatoryGlucoseProfile {averagedStats} /></div>
     {:else if kind === "bands" || kind === "bars"}
       <TimeOfDayPanel
         id="help-chart"
@@ -179,26 +174,29 @@
           <p>{describe(slot)}</p>
           {#if !showBars && slots[slot]?.value}
             <p>
-              P25–P75: {bg(slots[slot].value?.p25 ?? 0)}–{bg(
-                slots[slot].value?.p75 ?? 0
-              )}
+              P25–P75: {bgText(slots[slot].value?.p25 ?? 0)}–{bgText(slots[slot].value?.p75 ?? 0)}
               {bgLabel()}
             </p>
           {/if}
-          {#if scenario === "comparison"}<p>
-              {selected.title}: {showBars
+          {#if scenario === "comparison"}
+            <p>
+              {selected.title}:
+              {showBars
                 ? `${comparedBars[slot]?.value} U`
-                : `${bg(compared[slot]?.p50 ?? 0)} ${bgLabel()}`}
-            </p>{/if}
+                : `${bgText(compared[slot]?.p50 ?? 0)} ${bgLabel()}`}
+            </p>
+          {/if}
         {/snippet}
       </TimeOfDayPanel>
       <p class="mt-3 text-xs text-muted-foreground">
-        Point to a time slot, or focus the chart and use the arrow keys. Select
-        a slot or press Enter to keep it selected.
+        Point to a time slot, or focus the chart and use the arrow keys. Select a slot or press
+        Enter to keep it selected.
       </p>
-      {#if cursor.selected != null}<p class="mt-2 text-sm" role="status">
+      {#if cursor.selected != null}
+        <p class="mt-2 text-sm" role="status">
           {slotLabel(cursor.selected)}: {describe(cursor.selected)}
-        </p>{/if}
+        </p>
+      {/if}
     {:else if kind === "prediction"}
       <HorizonErrorChart
         kind={PredictionCurve.Default}
@@ -207,17 +205,15 @@
         yDomain={[bgValue(-60), bgValue(70)]}
         scale={bgValue}
         formatError={(v) => bgDelta(v)}
-        formatMae={(v) => String(bg(v))}
+        formatMae={(v) => bgText(v)}
         unit={bgLabel()}
       />
       <p class="mt-3 text-xs text-muted-foreground">
-        Point to a horizon or use the arrow keys to inspect bias, MAE and the
-        number of matched predictions.
+        Point to a horizon or use the arrow keys to inspect bias, MAE and the number of matched
+        predictions.
       </p>
     {:else if kind === "schedule"}
-      <p class="text-xs text-muted-foreground">
-        Scheduled rate (U/h), 00:00–23:00
-      </p>
+      <p class="text-xs text-muted-foreground">Scheduled rate (U/h), 00:00–23:00</p>
       <div class="h-52"><ScheduledBasalRateChart entries={schedule} /></div>
     {:else if kind === "scatter"}
       <PairedGlucoseScatter {pairs} nameA="A" nameB="B" />
@@ -229,11 +225,7 @@
       />
     {/if}
   </div>
-  <div
-    class="space-y-2 rounded-lg border bg-muted/30 p-4"
-    aria-live="polite"
-    aria-atomic="true"
-  >
+  <div class="space-y-2 rounded-lg border bg-muted/30 p-4" aria-live="polite" aria-atomic="true">
     <h4 class="font-medium">{selected.title}</h4>
     <p class="text-sm leading-relaxed">{selected.meaning}</p>
     <p class="text-sm leading-relaxed text-muted-foreground">
@@ -241,7 +233,6 @@
     </p>
   </div>
   <p class="text-xs text-muted-foreground">
-    These controls only change the example. Your records and saved settings stay
-    the same.
+    These controls only change the example. Your records and saved settings stay the same.
   </p>
 </section>

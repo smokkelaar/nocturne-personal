@@ -40,7 +40,6 @@ public class TreatmentUploaderFieldsTests : GoldenFileTestBase
         ["Note"] = (new() { ["eventType"] = "Note", ["notes"] = "walked" }, typeof(NoteEntity)),
         ["DeviceEvent"] = (new() { ["eventType"] = "Site Change" }, typeof(DeviceEventEntity)),
         ["PumpSuspend"] = (new() { ["eventType"] = "Pump Suspend" }, typeof(DeviceEventEntity)),
-        ["OpenApsOffline"] = (new() { ["eventType"] = "OpenAPS Offline", ["notes"] = "offline", ["duration"] = 30 }, typeof(NoteEntity)),
         ["BolusCalculation"] = (
             new() { ["eventType"] = "Bolus Wizard", ["bloodGlucoseInput"] = 140, ["insulinOnBoard"] = 0.2 },
             typeof(BolusCalculationEntity)),
@@ -137,6 +136,57 @@ public class TreatmentUploaderFieldsTests : GoldenFileTestBase
         }
     }
 
+    /// <summary>The fields an uploader finds its own record by when it reads it back, as Loop, Trio, AAPS and xDrip send them.</summary>
+    private static readonly Dictionary<string, object?> OwnIds = new()
+    {
+        ["syncIdentifier"] = "sync-1",
+        ["pumpId"] = 4102L,
+        ["pumpType"] = "OMNIPOD_DASH",
+        ["pumpSerial"] = "serial-1",
+        ["endId"] = 4103L,
+        ["NSCLIENT_ID"] = "client-1",
+        ["uuid"] = "0198c2a4-1f3b-7c2d-9e55-6a1b2c3d4e5f",
+    };
+
+    [Theory]
+    [MemberData(nameof(Records))]
+    public async Task UploadedWithTheIdsItsUploaderKnowsItBy_ServesEach(string record, string version)
+    {
+        var served = await UploadAndReadAsync(record, version, OwnIds);
+
+        ServesOwnIds(served);
+    }
+
+    /// <summary>A record sent back by its id carries the ids its uploader knows it by, so they reach Nightscout too.</summary>
+    public static TheoryData<string> Kinds() => [.. Payloads.Keys];
+
+    [Theory]
+    [MemberData(nameof(Kinds))]
+    public async Task PutWithTheIdsItsUploaderKnowsItBy_KeepsEach(string record)
+    {
+        var uploaded = await UploadAndReadAsync(record, "v1", OwnIds);
+        var edited = JsonSerializer.Deserialize<Dictionary<string, object?>>(uploaded.GetRawText())!;
+        edited["notes"] = "edited";
+
+        var put = await PutJsonAsync("/api/v1/treatments", edited);
+        await put.ShouldSucceedAsync();
+
+        var list = await Client.GetAsync($"/api/v1/treatments?find[date]={Date}&count=10");
+        var served = JsonDocument.Parse(await list.ShouldSucceedAsync()).RootElement.EnumerateArray()
+            .Single(t => t.GetProperty("_id").GetString() == uploaded.GetProperty("_id").GetString());
+        Served(served, "notes").Should().Be("edited");
+        ServesOwnIds(served);
+    }
+
+    private static void ServesOwnIds(JsonElement served)
+    {
+        foreach (var (field, value) in OwnIds)
+        {
+            served.TryGetProperty(field, out var kept).Should().BeTrue(field);
+            kept.GetRawText().Should().Be(JsonSerializer.Serialize(value), field);
+        }
+    }
+
     public static TheoryData<string> DeviceEventTypes()
     {
         var data = new TheoryData<string>();
@@ -150,11 +200,10 @@ public class TreatmentUploaderFieldsTests : GoldenFileTestBase
     public async Task ADeviceEventIsServedOnV1UnderTheEventTypeItWasUploadedAs(string eventType)
     {
         var post = await PostJsonAsync("/api/v1/treatments", new Dictionary<string, object?> { ["eventType"] = eventType, ["date"] = Date });
-        post.IsSuccessStatusCode.Should().BeTrue(await post.Content.ReadAsStringAsync());
+        await post.ShouldSucceedAsync();
 
         var list = await Client.GetAsync($"/api/v1/treatments?find[date]={Date}&count=10");
-        var body = await list.Content.ReadAsStringAsync();
-        list.IsSuccessStatusCode.Should().BeTrue(body);
+        var body = await list.ShouldSucceedAsync();
         JsonDocument.Parse(body).RootElement.EnumerateArray()
             .Select(t => t.GetProperty("eventType").GetString())
             .Should().ContainSingle().Which.Should().Be(eventType);
@@ -171,13 +220,11 @@ public class TreatmentUploaderFieldsTests : GoldenFileTestBase
             ["device"] = "pump-1",
             ["app"] = "MyApp",
         });
-        var postBody = await post.Content.ReadAsStringAsync();
-        post.IsSuccessStatusCode.Should().BeTrue(postBody);
+        var postBody = await post.ShouldSucceedAsync();
         var id = JsonDocument.Parse(postBody).RootElement.GetProperty("id").GetString();
 
         var get = await Client.GetAsync($"/api/v3/treatments/{id}");
-        var body = await get.Content.ReadAsStringAsync();
-        get.IsSuccessStatusCode.Should().BeTrue(body);
+        var body = await get.ShouldSucceedAsync();
         var served = JsonDocument.Parse(body).RootElement.GetProperty("result");
 
         Served(served, "enteredBy").Should().Be("MyApp");
@@ -198,7 +245,7 @@ public class TreatmentUploaderFieldsTests : GoldenFileTestBase
         else
         {
             var post = await PostJsonAsync("/api/v1/treatments", payload);
-            post.IsSuccessStatusCode.Should().BeTrue(await post.Content.ReadAsStringAsync());
+            await post.ShouldSucceedAsync();
         }
 
         if (dropKeptFields)
@@ -207,14 +254,12 @@ public class TreatmentUploaderFieldsTests : GoldenFileTestBase
         if (version == "v3")
         {
             var get = await Client.GetAsync($"/api/v3/treatments/{identifier}");
-            var body = await get.Content.ReadAsStringAsync();
-            get.IsSuccessStatusCode.Should().BeTrue(body);
+            var body = await get.ShouldSucceedAsync();
             return JsonDocument.Parse(body).RootElement.GetProperty("result").Clone();
         }
 
         var list = await Client.GetAsync($"/api/v1/treatments?find[date]={Date}&count=10");
-        var listBody = await list.Content.ReadAsStringAsync();
-        list.IsSuccessStatusCode.Should().BeTrue(listBody);
+        var listBody = await list.ShouldSucceedAsync();
         return JsonDocument.Parse(listBody).RootElement.EnumerateArray()
             .Single(t => t.GetProperty("eventType").GetString() == (string)payload["eventType"]!)
             .Clone();

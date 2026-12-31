@@ -3,6 +3,8 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Web;
+using Nocturne.Core.Constants;
+using Nocturne.Core.Models.Serializers;
 
 namespace Nocturne.Core.Models.Queries;
 
@@ -22,8 +24,11 @@ namespace Nocturne.Core.Models.Queries;
 /// </remarks>
 public sealed class FindQuery
 {
-    /// <summary>Fields whose range constraints are extracted as time bounds for pushdown.</summary>
-    private static readonly HashSet<string> TimeFields = new(StringComparer.OrdinalIgnoreCase)
+    /// <summary>
+    /// The fields a legacy document carries its time in. Their range constraints are extracted as time
+    /// bounds for pushdown.
+    /// </summary>
+    public static readonly IReadOnlySet<string> TimeFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "date", "mills", "created_at", "dateString", "timestamp",
     };
@@ -37,13 +42,14 @@ public sealed class FindQuery
     /// Wire-shape serializer options: camelCase like ASP.NET's defaults, with the models'
     /// <c>[JsonPropertyName]</c> attributes taking precedence.
     /// </summary>
-    private static readonly JsonSerializerOptions WireOptions = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions WireOptions =
+        new(JsonSerializerDefaults.Web) { Converters = { new FiniteDoubleConverter() } };
 
     private static readonly Regex RegexLiteral = new("^/(.*)/([a-z]*)$", RegexOptions.NonBacktracking);
 
     /// <summary>
     /// Treatment fields on which legacy Nightscout reads a bare <c>/pattern/flags</c> value as a
-    /// regular expression. Pass to <see cref="Parse(string?, IReadOnlySet{string}?)"/> from
+    /// regular expression. Pass to <see cref="Parse(string?, IReadOnlySet{string}?, IReadOnlySet{string}?)"/> from
     /// treatment queries only: other collections compare such a value literally.
     /// </summary>
     public static readonly IReadOnlySet<string> TreatmentBareRegexFields =
@@ -64,7 +70,29 @@ public sealed class FindQuery
     /// </summary>
     private const string UnsupportedOp = "$unsupported";
 
-    private static readonly Condition Unsupported = new("", UnsupportedOp, "", JsonValue: null, RegexOptions: null);
+    private static readonly Condition Unsupported = Refused("");
+
+    /// <summary>An <see cref="UnsupportedOp"/> condition that <see cref="Refusal"/> answers with <paramref name="reason"/>.</summary>
+    private static Condition Refused(string reason) => new("", UnsupportedOp, reason, JsonValue: null, RegexOptions: null);
+
+    private const string LoneOptions = "$options is only supported beside a $regex on the same field.";
+
+    private static string MalformedGroup(string group) =>
+        $"{group} takes a list of conditions: find[{group}][0][field]=value.";
+
+    /// <summary>
+    /// The message for an operator Nightscout's <c>query-operator-allowlist.js</c> and
+    /// <c>assert-no-query-javascript.js</c> refuse.
+    /// </summary>
+    /// <remarks>
+    /// NIGHTSCOUT-COMPAT: Nightscout accepts <c>$type</c>, which asks for the BSON type of a stored value.
+    /// The records here have none, so it is refused rather than answered with an empty list.
+    /// </remarks>
+    private static string UnsupportedOperator(string name) =>
+        name is "$where" or "$function" or "$accumulator"
+            ? "Server-side JavaScript is not allowed in database queries"
+            : $"Query operator {name} is not supported by the Nightscout API v1. Supported operators: "
+              + $"$and $or (top level), {string.Join(' ', KnownOps)} $options (on a field).";
 
     /// <summary>An empty query: no time bounds, no field filters, matches everything.</summary>
     public static readonly FindQuery Empty = new(new Group(IsAnd: true, []), TimeFields, null, null);
@@ -75,6 +103,9 @@ public sealed class FindQuery
     private FindQuery(Group root, IReadOnlySet<string> boundFields, long? fromMills, long? toMills)
     {
         _root = root;
+        var regexBudget = RegexBudget.OfQuery();
+        foreach (var cond in EnumerateAll(root).Where(c => c.Op == "$regex"))
+            cond.Budget ??= regexBudget;
         _boundFields = boundFields;
         FromMills = fromMills;
         ToMills = toMills;
@@ -97,14 +128,12 @@ public sealed class FindQuery
     {
         from = null;
         to = null;
-        var earliest = DateTimeOffset.MinValue.ToUnixTimeMilliseconds();
-        var latest = DateTimeOffset.MaxValue.ToUnixTimeMilliseconds();
-        if (FromMills > latest || ToMills < earliest || FromMills > ToMills)
+        if (FromMills > RepresentableInstant.LatestMills || ToMills < RepresentableInstant.EarliestMills || FromMills > ToMills)
             return false;
 
-        if (FromMills > earliest)
+        if (FromMills > RepresentableInstant.EarliestMills)
             from = FromMills.Value.ToUtcDateTime();
-        if (ToMills < latest)
+        if (ToMills < RepresentableInstant.LatestMills)
             to = ToMills.Value.ToUtcDateTime() + toPadding;
         return true;
     }
@@ -165,6 +194,52 @@ public sealed class FindQuery
         || (cond.Op != "$exists" && TimeFields.Contains(cond.Path) && !TryConvertToInstant(cond, out _, out _)));
 
     /// <summary>
+    /// Why the query is a mistake rather than a search that found nothing, or <c>null</c> when it can be
+    /// answered: an operator that is not supported, a malformed <c>$and</c>/<c>$or</c>, a <c>$regex</c>
+    /// that cannot be used, or a top-level value of <paramref name="dateField"/> that is not a date.
+    /// Nightscout answers these with 400 or 500.
+    /// </summary>
+    /// <param name="dateField">
+    /// The collection's date field. Nightscout reads only that one as a date and compares every other
+    /// field as it is stored. An empty value is no bound to it.
+    /// </param>
+    public string? Refusal(string dateField)
+    {
+        foreach (var cond in EnumerateAll(_root))
+        {
+            if (cond.Op == UnsupportedOp)
+            {
+                if (cond.StringValue.Length > 0)
+                    return cond.StringValue;
+            }
+            else if (!KnownOps.Contains(cond.Op))
+            {
+                return UnsupportedOperator(cond.Op);
+            }
+            else if (cond.Op == "$regex" && !cond.Pattern.IsCompiled)
+            {
+                return $"The $regex on {cond.Path} is not a supported regular expression.";
+            }
+        }
+
+        return EnumerateTopLevel(_root)
+            .Where(cond => cond.Path == dateField && cond.Op is not ("$exists" or "$regex"))
+            .SelectMany(cond => Operands(cond).Select(value => cond with { StringValue = value, JsonValue = null }))
+            .Where(cond => !string.IsNullOrWhiteSpace(cond.StringValue)
+                && !double.TryParse(cond.StringValue, NumberStyles.Float, CultureInfo.InvariantCulture, out _)
+                && !TryConvertToInstant(cond, out _, out _))
+            .Select(cond => $"Cannot parse {cond.StringValue} as a valid ISO-8601 date in {dateField}")
+            .FirstOrDefault();
+    }
+
+    /// <summary>The values a condition compares with: each of an <c>$in</c> or <c>$nin</c> list, else its one operand.</summary>
+    private static IEnumerable<string> Operands(Condition cond) => cond.Op is not ("$in" or "$nin")
+        ? [cond.StringValue]
+        : cond.JsonValue is { ValueKind: JsonValueKind.Array } array
+            ? array.EnumerateArray().Select(JsonScalarToString)
+            : cond.StringValue.Split('|', StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>
     /// <c>true</c> when a <c>$regex</c> was abandoned mid-scan (see <see cref="BoundedRegex.Abandoned"/>),
     /// so the rows matched so far may be fewer than the query asks for.
     /// </summary>
@@ -216,15 +291,40 @@ public sealed class FindQuery
     /// satisfy both.
     /// </summary>
     public FindQuery WithFieldRenamed(string from, string to) =>
-        new(RenameField(_root, from, to), _boundFields, FromMills, ToMills) { IncludesDeletedWhenNamed = IncludesDeletedWhenNamed };
+        Rewrite(from, cond => cond with { Path = to });
 
-    private static Group RenameField(Group group, string from, string to) =>
+    /// <summary>
+    /// The query with each whole name a condition compares <c>device</c> with cut to
+    /// <paramref name="length"/>, by default as a V4 record holds it (<see cref="ColumnText.DeviceOrApp"/>), so a find by a name longer than the column matches the records stored
+    /// under it. A <c>$regex</c> or a range is left as sent.
+    /// </summary>
+    public FindQuery WithStoredDevice(int length = RecordColumnLengths.Provenance) => Rewrite("device", cond => cond.Op switch
+    {
+        "$eq" or "$ne" => cond with { StringValue = ColumnText.Fit(cond.StringValue, length) },
+        "$in" or "$nin" when cond.JsonValue is { ValueKind: JsonValueKind.Array } names => cond with
+        {
+            JsonValue = JsonSerializer.SerializeToElement(names.EnumerateArray().Select(name =>
+                name.ValueKind == JsonValueKind.String
+                    ? JsonSerializer.SerializeToElement(ColumnText.Fit(name.GetString()!, length))
+                    : name)),
+        },
+        "$in" or "$nin" => cond with
+        {
+            StringValue = string.Join('|', cond.StringValue.Split('|').Select(name => ColumnText.Fit(name, length))),
+        },
+        _ => cond,
+    });
+
+    private FindQuery Rewrite(string field, Func<Condition, Condition> rewrite) =>
+        new(Rewrite(_root, field, rewrite), _boundFields, FromMills, ToMills) { IncludesDeletedWhenNamed = IncludesDeletedWhenNamed };
+
+    private static Group Rewrite(Group group, string field, Func<Condition, Condition> rewrite) =>
         group with
         {
             Children = group.Children.Select(child => child switch
             {
-                Condition cond when cond.Path == from => (object)(cond with { Path = to }),
-                Group nested => RenameField(nested, from, to),
+                Condition cond when cond.Path == field => (object)rewrite(cond),
+                Group nested => Rewrite(nested, field, rewrite),
                 _ => child,
             }).ToList(),
         };
@@ -264,6 +364,31 @@ public sealed class FindQuery
             exceptField = null;
 
         return CountResidual(_root, andReachable: true, exceptField, comparison, _boundFields) > 0;
+    }
+
+    /// <summary>
+    /// The milliseconds a find names one by one with <c>$in</c> on <c>date</c>, inside its time bounds and possibly
+    /// none, or <c>null</c> when it names none that way or holds a condition beyond those lists, its time bounds and
+    /// an equality on <paramref name="exceptField"/>.
+    /// </summary>
+    public IReadOnlyList<long>? GetListedDates(string exceptField)
+    {
+        var lists = EnumerateAndReachable(_root).Where(c => c.Op == "$in" && c.Path == "date").ToList();
+        var excepted = GetPushableEquality(exceptField) is null ? null : exceptField;
+        if (lists.Count == 0
+            || CountResidual(_root, andReachable: true, excepted, StringComparison.OrdinalIgnoreCase, _boundFields) != lists.Count)
+        {
+            return null;
+        }
+
+        return lists
+            .Select(list => Operands(list)
+                .Select(value => long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var mills) ? mills : (long?)null)
+                .OfType<long>())
+            .Aggregate((one, other) => one.Intersect(other))
+            .Where(mills => !(mills < FromMills) && !(mills > ToMills))
+            .Distinct()
+            .ToList();
     }
 
     /// <summary>
@@ -315,9 +440,7 @@ public sealed class FindQuery
             IEnumerable<string>? values = cond.Op switch
             {
                 "$eq" => new[] { cond.StringValue },
-                "$in" when cond.JsonValue is { ValueKind: JsonValueKind.Array } array =>
-                    array.EnumerateArray().Select(JsonScalarToString),
-                "$in" => cond.StringValue.Split('|', StringSplitOptions.RemoveEmptyEntries),
+                "$in" => Operands(cond),
                 _ => null,
             };
             if (values is null)
@@ -339,6 +462,20 @@ public sealed class FindQuery
         return EnumerateTopLevel(_root).Any(c =>
             c.Path.Equals(field, StringComparison.Ordinal)
             || c.Path.StartsWith(field + ".", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// <c>true</c> when the query's top level bounds one of <paramref name="fields"/> from both sides:
+    /// a lower bound (<c>$gte</c> or <c>$gt</c>) and an upper bound (<c>$lte</c> or <c>$lt</c>) on the
+    /// same field. Field names are case-sensitive, as in MongoDB.
+    /// </summary>
+    /// <param name="fields">The fields that count as a date field.</param>
+    public bool BoundsFromBothSides(IReadOnlySet<string> fields)
+    {
+        return EnumerateTopLevel(_root)
+            .Where(c => fields.Contains(c.Path))
+            .GroupBy(c => c.Path, StringComparer.Ordinal)
+            .Any(g => g.Any(c => c.Op is "$gte" or "$gt") && g.Any(c => c.Op is "$lte" or "$lt"));
     }
 
     /// <summary>
@@ -548,15 +685,129 @@ public sealed class FindQuery
     private sealed record Condition(string Path, string Op, string StringValue, JsonElement? JsonValue, string? RegexOptions)
     {
         private BoundedRegex? _pattern;
+        private OperandValue? _operand;
+        private OperandSet? _operands;
+        private (HashSet<long> Instants, OperandSet Others)? _timeOperands;
+        private (bool Read, long Mills, bool WholeMillisecond)? _instant;
+
+        /// <summary>A <c>with</c> may name another operand, so the copy reads its operands again.</summary>
+        private Condition(Condition other)
+        {
+            (Path, Op, StringValue, JsonValue, RegexOptions) = other;
+            Budget = other.Budget;
+        }
+
+        /// <summary>The <c>$regex</c> operand, compiled on first use.</summary>
+        public BoundedRegex Pattern => _pattern ??= CompileRegex(StringValue, RegexOptions, Budget);
+
+        /// <summary>The budget of the query the condition is in; set once, by the first query over it.</summary>
+        public RegexBudget? Budget { get; set; }
+
+        /// <summary>The operand, read once for every document it is compared with.</summary>
+        public OperandValue Operand => _operand ??= new OperandValue(StringValue);
+
+        /// <summary>The operands of an <c>$in</c> or <c>$nin</c>: a JSON array, or the pipe-separated querystring form.</summary>
+        public OperandSet Operands => _operands ??= new OperandSet(OperandTexts);
 
         /// <summary>
-        /// The <c>$regex</c> operand, compiled on first use. A <c>with</c> copies it, so a condition is
-        /// only rewritten while parsing, before anything reads it.
+        /// The operands of a list on a time field: the instants, in epoch milliseconds, and those that are none.
+        /// An instant inside a millisecond equals no field, as with <c>$eq</c>.
         /// </summary>
-        public BoundedRegex Pattern => _pattern ??= CompileRegex(StringValue, RegexOptions);
+        public (HashSet<long> Instants, OperandSet Others) TimeOperands => _timeOperands ??= ReadTimeOperands();
+
+        private IEnumerable<string> OperandTexts =>
+            JsonValue is { ValueKind: JsonValueKind.Array } array
+                ? array.EnumerateArray().Select(JsonScalarToString)
+                : StringValue.Split('|', StringSplitOptions.RemoveEmptyEntries);
+
+        private (HashSet<long>, OperandSet) ReadTimeOperands()
+        {
+            var instants = new HashSet<long>();
+            var others = new List<string>();
+            foreach (var operand in OperandTexts)
+            {
+                if (!ReadInstant(operand, out var mills, out var whole))
+                    others.Add(operand);
+                else if (whole)
+                    instants.Add(mills);
+            }
+            return (instants, new OperandSet(others));
+        }
+
+        /// <summary>The operand as <see cref="TryConvertToInstant"/> reads it.</summary>
+        public (bool Read, long Mills, bool WholeMillisecond) Instant =>
+            _instant ??= (ReadInstant(StringValue, out var mills, out var whole), mills, whole);
     }
 
-    private static BoundedRegex CompileRegex(string pattern, string? flags)
+    /// <summary>An operand in each form a document's value is compared with it in.</summary>
+    private sealed class OperandValue
+    {
+        public OperandValue(string operand)
+        {
+            Text = operand.Trim('\'', '"');
+            if (double.TryParse(Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
+                Number = number;
+            if (TryParseDate(Text, out var date))
+                Date = date;
+        }
+
+        public string Text { get; }
+        public double? Number { get; }
+        public DateTimeOffset? Date { get; }
+    }
+
+    /// <summary>
+    /// The operands of an <c>$in</c>, looked up by the value of a document, so the cost of a document does
+    /// not grow with their number.
+    /// </summary>
+    private sealed class OperandSet
+    {
+        private readonly HashSet<string> _texts = new(StringComparer.Ordinal);
+        private readonly HashSet<DateTimeOffset> _dates = [];
+        private readonly HashSet<bool> _flags = [];
+        private readonly double[] _numbers;
+
+        public OperandSet(IEnumerable<string> operands)
+        {
+            var numbers = new List<double>();
+            foreach (var operand in operands.Select(o => new OperandValue(o)))
+            {
+                _texts.Add(operand.Text);
+                if (operand.Date is { } date)
+                    _dates.Add(date);
+                if (bool.TryParse(operand.Text, out var flag))
+                    _flags.Add(flag);
+                if (operand.Number is { } number && double.IsFinite(number))
+                    numbers.Add(number);
+            }
+            _numbers = [.. numbers.Order()];
+        }
+
+        public bool Contains(JsonElement field) => field.ValueKind switch
+        {
+            JsonValueKind.Number => ContainsNumber(field.GetDouble()),
+            JsonValueKind.True or JsonValueKind.False => _flags.Contains(field.GetBoolean()),
+            JsonValueKind.String => field.GetString() is var text
+                && (_texts.Contains(text ?? string.Empty)
+                    || (_dates.Count > 0 && TryParseDate(text ?? string.Empty, out var date) && _dates.Contains(date))),
+            _ => false,
+        };
+
+        /// <summary>Whether an operand equals <paramref name="value"/>, which one on either side of it does if any does.</summary>
+        private bool ContainsNumber(double value)
+        {
+            var at = Array.BinarySearch(_numbers, value);
+            if (at >= 0)
+                return true;
+            at = ~at;
+            return (at < _numbers.Length && NumbersEqual(_numbers[at], value))
+                || (at > 0 && NumbersEqual(_numbers[at - 1], value));
+        }
+    }
+
+    private static bool NumbersEqual(double left, double right) => Math.Abs(left - right) < 1e-9;
+
+    private static BoundedRegex CompileRegex(string pattern, string? flags, RegexBudget? budget)
     {
         var literal = RegexLiteral.Match(pattern);
         if (literal.Success)
@@ -571,7 +822,7 @@ public sealed class FindQuery
         if (flags?.Contains('m') == true)
             options |= RegexOptions.Multiline;
 
-        return BoundedRegex.Create(pattern, options);
+        return budget is null ? BoundedRegex.Create(pattern, options) : BoundedRegex.Create(pattern, options, budget);
     }
 
     private static Group ParseQueryString(string queryString, IReadOnlySet<string>? bareRegexFields)
@@ -595,7 +846,7 @@ public sealed class FindQuery
 
             if (!TryParseFindKey(key, out var groupKey, out var field, out var op, out var opIsImplicit))
             {
-                entries.Add(("", "", UnsupportedOp, ""));
+                entries.Add(("", "", UnsupportedOp, KeyRefusal(key)));
                 continue;
             }
 
@@ -656,7 +907,7 @@ public sealed class FindQuery
         // MongoDB refuses an $options with no $regex beside it
         var regexKeys = entries.Where(e => e.Op == "$regex").Select(e => (e.GroupKey, e.Field.ToLowerInvariant())).ToHashSet();
         if (regexOptions.Keys.Any(key => !regexKeys.Contains(key)))
-            root.Children.Add(Unsupported);
+            root.Children.Add(Refused(LoneOptions));
 
         return root;
     }
@@ -697,6 +948,9 @@ public sealed class FindQuery
         // Trailing [] is an array marker (find[f][$in][])
         if (segments.Count > 1 && segments[^1].Length == 0)
             segments.RemoveAt(segments.Count - 1);
+        // So is an index: find[f][$in][0]
+        else if (segments.Count > 2 && segments[^2] is "$in" or "$nin" && segments[^1].All(char.IsAsciiDigit))
+            segments.RemoveAt(segments.Count - 1);
 
         // Logical group clauses: find[$and][N][field…][$op]
         if (segments[0] is "$and" or "$or")
@@ -722,6 +976,26 @@ public sealed class FindQuery
         return true;
     }
 
+    /// <summary>
+    /// Why <see cref="TryParseFindKey"/> could not read a key that names an operator, or empty for a key
+    /// that names none, which matches nothing in MongoDB too.
+    /// </summary>
+    private static string KeyRefusal(string key)
+    {
+        var segments = SplitFindKey(key) ?? [];
+        var head = segments.FirstOrDefault() ?? "";
+        var isGroup = head is "$and" or "$or";
+        var unsupported = segments
+            .Skip(isGroup ? 1 : 0)
+            .FirstOrDefault(s => s.StartsWith('$') && !KnownOps.Contains(s) && s != "$options");
+
+        if (unsupported is not null)
+            return UnsupportedOperator(unsupported);
+        if (isGroup)
+            return MalformedGroup(head);
+        return head.StartsWith('$') ? UnsupportedOperator(head) : "";
+    }
+
     private const int MaxDepth = 10;
 
     private static Group ParseJsonObject(JsonElement element, string? path, int depth)
@@ -744,7 +1018,7 @@ public sealed class FindQuery
                         || property.Value.GetArrayLength() == 0
                         || property.Value.EnumerateArray().Any(i => i.ValueKind != JsonValueKind.Object))
                     {
-                        group.Children.Add(Unsupported);
+                        group.Children.Add(Refused(MalformedGroup(property.Name)));
                         break;
                     }
 
@@ -772,7 +1046,7 @@ public sealed class FindQuery
                     break;
 
                 case var name when name.StartsWith('$'):
-                    group.Children.Add(Unsupported);
+                    group.Children.Add(Refused(UnsupportedOperator(name)));
                     break;
 
                 default:
@@ -797,7 +1071,9 @@ public sealed class FindQuery
             }
         }
 
-        if ((path != null && group.Children.Count == 0) || (sawOptions && pendingRegex == null))
+        if (sawOptions && pendingRegex == null)
+            group.Children.Add(Refused(LoneOptions));
+        else if (path != null && group.Children.Count == 0)
             group.Children.Add(Unsupported);
 
         if (pendingRegex != null && pendingRegexOptions != null)
@@ -938,17 +1214,23 @@ public sealed class FindQuery
     /// </summary>
     private static bool TryConvertToInstant(Condition cond, out long mills, out bool wholeMillisecond)
     {
+        (var read, mills, wholeMillisecond) = cond.Instant;
+        return read;
+    }
+
+    private static bool ReadInstant(string operand, out long mills, out bool wholeMillisecond)
+    {
         mills = 0;
         wholeMillisecond = true;
 
         // Numeric operand: epoch milliseconds (the wire form for date/mills)
-        if (long.TryParse(cond.StringValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out var numeric))
+        if (long.TryParse(operand, NumberStyles.Integer, CultureInfo.InvariantCulture, out var numeric))
         {
             mills = numeric;
             return true;
         }
 
-        if (double.TryParse(cond.StringValue, NumberStyles.Float, CultureInfo.InvariantCulture, out var beyondLong)
+        if (double.TryParse(operand, NumberStyles.Float, CultureInfo.InvariantCulture, out var beyondLong)
             && double.IsFinite(beyondLong)
             && Math.Abs(beyondLong) >= long.MaxValue
             && beyondLong == Math.Floor(beyondLong))
@@ -958,7 +1240,7 @@ public sealed class FindQuery
         }
 
         // ISO 8601 operand (created_at / dateString)
-        if (!TryParseOperandDate(cond.StringValue.Trim('\'', '"'), out var parsed))
+        if (!TryParseOperandDate(operand.Trim('\'', '"'), out var parsed))
             return false;
 
         mills = parsed.ToUnixTimeMilliseconds();
@@ -975,7 +1257,8 @@ public sealed class FindQuery
         || (value.LastIndexOf(' ') is var space and > 0
             && DateTimeOffset.TryParse(
                 string.Concat(value.AsSpan(0, space), "+", value.AsSpan(space + 1)),
-                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out parsed));
+                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out parsed))
+        || UploaderTimestamp.TryParse(value, out parsed);
 
     private static bool EvaluateGroup(
         Group group, JsonElement document, IReadOnlySet<string> boundFields,
@@ -1051,19 +1334,26 @@ public sealed class FindQuery
         if (!TryConvertToInstant(cond, out var operandMills, out var wholeMillisecond))
             return false;
 
-        long fieldMills;
-        if (field.ValueKind == JsonValueKind.Number && field.TryGetInt64(out var numeric))
-            fieldMills = numeric;
-        else if (field.ValueKind == JsonValueKind.String
-                 && TryParseDate(field.GetString() ?? string.Empty, out var date))
-            fieldMills = date.ToUnixTimeMilliseconds();
-        else
+        if (!TryReadFieldInstant(field, out var fieldMills))
             return false;
 
         // A field is its whole millisecond, so it lies before an operand inside that millisecond.
         comparison = fieldMills.CompareTo(operandMills);
         if (comparison == 0 && !wholeMillisecond)
             comparison = -1;
+        return true;
+    }
+
+    private static bool TryReadFieldInstant(JsonElement field, out long mills)
+    {
+        if (field.ValueKind == JsonValueKind.Number)
+            return field.TryGetInt64(out mills);
+
+        mills = 0;
+        if (field.ValueKind != JsonValueKind.String || !TryParseDate(field.GetString() ?? string.Empty, out var date))
+            return false;
+
+        mills = date.ToUnixTimeMilliseconds();
         return true;
     }
 
@@ -1084,7 +1374,7 @@ public sealed class FindQuery
     {
         if (TryTimeCompare(field, cond, out var comparison))
             return comparison == 0;
-        return ScalarEquals(field, cond.StringValue);
+        return ScalarEquals(field, cond.Operand);
     }
 
     private static int? CompareOperand(JsonElement field, Condition cond)
@@ -1094,66 +1384,55 @@ public sealed class FindQuery
         return Compare(field, cond);
     }
 
-    private static bool ScalarEquals(JsonElement field, string operand)
+    private static bool ScalarEquals(JsonElement field, OperandValue operand)
     {
-        var trimmed = operand.Trim('\'', '"');
         switch (field.ValueKind)
         {
             case JsonValueKind.Number:
-                return double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out var num)
-                    && Math.Abs(field.GetDouble() - num) < 1e-9;
+                return operand.Number is { } num && NumbersEqual(field.GetDouble(), num);
             case JsonValueKind.True:
             case JsonValueKind.False:
-                return bool.TryParse(trimmed, out var b) && field.GetBoolean() == b;
+                return bool.TryParse(operand.Text, out var b) && field.GetBoolean() == b;
             case JsonValueKind.String:
                 var str = field.GetString() ?? string.Empty;
-                if (string.Equals(str, trimmed, StringComparison.Ordinal))
+                if (string.Equals(str, operand.Text, StringComparison.Ordinal))
                     return true;
                 // ISO timestamps compare by instant, not by formatting (e.g. trailing Z vs +00:00)
-                return TryParseDate(str, out var fieldDate)
-                    && TryParseDate(trimmed, out var operandDate)
+                return operand.Date is { } operandDate
+                    && TryParseDate(str, out var fieldDate)
                     && fieldDate == operandDate;
             default:
                 return false;
         }
     }
 
-    private static bool InOperand(JsonElement field, Condition cond)
-    {
-        // JSON form carries a typed array; querystring form is pipe-separated
-        if (cond.JsonValue is { ValueKind: JsonValueKind.Array } array)
-            return array.EnumerateArray().Any(item => ScalarEquals(field, JsonScalarToString(item)));
-
-        return cond.StringValue
-            .Split('|', StringSplitOptions.RemoveEmptyEntries)
-            .Any(value => ScalarEquals(field, value));
-    }
+    /// <summary>Compares the field with each operand of the list as <see cref="EqualsOperand"/> does with one.</summary>
+    private static bool InOperand(JsonElement field, Condition cond) =>
+        TimeFields.Contains(cond.Path) && TryReadFieldInstant(field, out var mills)
+            ? cond.TimeOperands.Instants.Contains(mills) || cond.TimeOperands.Others.Contains(field)
+            : cond.Operands.Contains(field);
 
     private static int? Compare(JsonElement field, Condition cond)
     {
-        var operand = cond.StringValue.Trim('\'', '"');
+        var operand = cond.Operand;
 
         if (field.ValueKind == JsonValueKind.Number)
-        {
-            return double.TryParse(operand, NumberStyles.Float, CultureInfo.InvariantCulture, out var num)
-                ? field.GetDouble().CompareTo(num)
-                : null;
-        }
+            return operand.Number is { } num ? field.GetDouble().CompareTo(num) : null;
 
         if (field.ValueKind == JsonValueKind.String)
         {
             var str = field.GetString() ?? string.Empty;
 
             // Date-like strings compare by instant so mixed offsets/formats order correctly
-            if (TryParseDate(str, out var fieldDate) && TryParseDate(operand, out var operandDate))
+            if (operand.Date is { } operandDate && TryParseDate(str, out var fieldDate))
                 return fieldDate.CompareTo(operandDate);
 
             // A numeric operand against a numeric string field compares numerically
-            if (double.TryParse(operand, NumberStyles.Float, CultureInfo.InvariantCulture, out var opNum)
+            if (operand.Number is { } opNum
                 && double.TryParse(str, NumberStyles.Float, CultureInfo.InvariantCulture, out var fieldNum))
                 return fieldNum.CompareTo(opNum);
 
-            return string.CompareOrdinal(str, operand);
+            return string.CompareOrdinal(str, operand.Text);
         }
 
         return null;

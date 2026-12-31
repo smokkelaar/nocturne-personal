@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Nocturne.API.Services.Migration;
 
 /// <summary>
@@ -28,7 +30,7 @@ public enum MigrationJobState
     Running = 2,
     /// <summary>All requested collections have been migrated successfully.</summary>
     Completed = 3,
-    /// <summary>Migration terminated due to an unrecoverable error. See <see cref="MigrationJobInfo.ErrorMessage"/>.</summary>
+    /// <summary>Migration terminated due to an unrecoverable error. The cause is in the server log.</summary>
     Failed = 4,
     /// <summary>Migration was explicitly stopped by the user before completion.</summary>
     Cancelled = 5,
@@ -133,15 +135,23 @@ public record MigrationJobInfo
     public MigrationJobState State { get; init; }
     public DateTime? StartedAt { get; init; }
     public DateTime? CompletedAt { get; init; }
-    public string? ErrorMessage { get; init; }
 
     /// <summary>
-    /// Whether <see cref="ErrorMessage"/> reports a fault. A run that completed carrying only a
-    /// skip — a read-only API secret cannot list sign-ins, which is the ordinary setup — has a
-    /// message to show and nothing to warn about, and history has no per-collection detail of its
-    /// own to tell the two apart with.
+    /// Whether the run failed or a collection failed. A run that only skipped a collection is
+    /// not a fault: a read-only API secret cannot list sign-ins, which is the ordinary setup.
+    /// For a completed run, <see cref="HasUnimportedCollections"/> is true whether a collection
+    /// failed or was only skipped.
     /// </summary>
     public bool HasFailures { get; init; }
+
+    /// <summary>
+    /// Whether a completed run ended with a collection failed, skipped or not attempted. False for
+    /// a run in any other state.
+    /// </summary>
+    public bool HasUnimportedCollections { get; init; }
+
+    /// <summary>How many documents the run could not import, over all its collections.</summary>
+    public long DocumentsFailed { get; init; }
 }
 
 
@@ -166,13 +176,15 @@ public record MigrationJobStatus
     /// </summary>
     public string? CurrentCollection { get; init; }
 
-    public string? ErrorMessage { get; init; }
     public DateTime StartedAt { get; init; }
     public DateTime? CompletedAt { get; init; }
     public TimeSpan? EstimatedTimeRemaining { get; init; }
 
     /// <inheritdoc cref="MigrationJobInfo.HasFailures"/>
     public bool HasFailures { get; init; }
+
+    /// <inheritdoc cref="MigrationJobInfo.HasUnimportedCollections"/>
+    public bool HasUnimportedCollections { get; init; }
 
     /// <summary>
     /// Whether the newest part of the range has been read from every collection, so the app has
@@ -199,8 +211,9 @@ public record CollectionProgress
     public long TotalDocuments { get; init; }
 
     /// <summary>
-    /// Documents Nocturne took in. Excludes <see cref="DocumentsSkippedUnsupported"/> and
-    /// <see cref="DocumentsSkippedDeleted"/>.
+    /// Documents Nocturne took in. Excludes <see cref="DocumentsSkippedUnsupported"/>,
+    /// <see cref="DocumentsSkippedEmptyDose"/>, <see cref="DocumentsSkippedUnreadDose"/>,
+    /// <see cref="DocumentsSkippedDeleted"/> and <see cref="DocumentsSkippedUndated"/>.
     /// </summary>
     public long DocumentsMigrated { get; init; }
 
@@ -212,6 +225,24 @@ public record CollectionProgress
     public long DocumentsSkippedUnsupported { get; init; }
 
     /// <summary>
+    /// Doses that name neither insulin nor carbohydrates and nothing else to store, so nothing was written for
+    /// them. A dose that names an insulin of zero is stored.
+    /// </summary>
+    public long DocumentsSkippedEmptyDose { get; init; }
+
+    /// <summary>
+    /// Treatments with nothing else to store than a dose that could not be read. Each is one of
+    /// <see cref="DosesNotTaken"/>.
+    /// </summary>
+    public long DocumentsSkippedUnreadDose { get; init; }
+
+    /// <summary>
+    /// Treatments that hold a dose Nocturne could not read (<see cref="Nocturne.Core.Models.Treatment.UnreadDoses"/>), whether or not
+    /// another part of them, such as the carbs of a meal, was stored.
+    /// </summary>
+    public long DosesNotTaken { get; init; }
+
+    /// <summary>
     /// Documents whose one record was not written because the user had deleted it. Only a collection
     /// whose documents each become a single record can say this; elsewhere see
     /// <see cref="RecordsSkippedDeleted"/>.
@@ -219,10 +250,18 @@ public record CollectionProgress
     public long DocumentsSkippedDeleted { get; init; }
 
     /// <summary>
+    /// Documents that carry no time of their own, so nothing was written for them: an import does not
+    /// date a record by when it arrived.
+    /// </summary>
+    public long DocumentsSkippedUndated { get; init; }
+
+    /// <summary>
     /// Documents that need no further work: migrated or skipped. What the collection's progress is
     /// measured by.
     /// </summary>
-    public long DocumentsProcessed => DocumentsMigrated + DocumentsSkippedUnsupported + DocumentsSkippedDeleted;
+    public long DocumentsProcessed =>
+        DocumentsMigrated + DocumentsSkippedUnsupported + DocumentsSkippedEmptyDose + DocumentsSkippedUnreadDose
+        + DocumentsSkippedDeleted + DocumentsSkippedUndated;
 
     /// <summary>
     /// <see cref="DocumentsProcessed"/> as a share of <see cref="TotalDocuments"/>; a finished
@@ -248,22 +287,40 @@ public record CollectionProgress
     public bool IsComplete { get; init; }
 
     /// <summary>
-    /// Why this collection stopped short, in the words shown to whoever ran the import;
-    /// <see langword="null"/> when it finished. A collection can end complete and failed at the
-    /// same time — <see cref="IsComplete"/> only means nothing more will be attempted for it.
+    /// Why this collection stopped short or lost documents that a new import can store, or
+    /// <see langword="null"/> when it did neither. A collection can end complete and failed at the
+    /// same time: <see cref="IsComplete"/> only means nothing more will be attempted for it. The
+    /// text of the failure is in the server log, not here.
     /// </summary>
-    public string? FailureReason { get; init; }
+    public MigrationFailureCause? FailureCause { get; init; }
 
     /// <summary>
     /// Why this collection was passed over, or <see langword="null"/> when it was attempted.
     /// </summary>
     /// <remarks>
-    /// Distinct from <see cref="FailureReason"/> because a skip is a property of the source's
+    /// Distinct from <see cref="FailureCause"/> because a skip is a property of the source's
     /// configuration rather than a fault: a read-only API secret is refused by Nightscout's admin
     /// routes and is otherwise perfectly good, and that is the ordinary case, not an incident.
     /// Counting it as a failure would put a warning on every run of a healthy site.
     /// </remarks>
-    public string? SkippedReason { get; init; }
+    public MigrationSkipCause? SkipCause { get; init; }
+}
+
+/// <summary>Why a collection was passed over without an attempt.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<MigrationSkipCause>))]
+public enum MigrationSkipCause
+{
+    /// <summary>A run stored this before it kept a cause.</summary>
+    Unknown = 0,
+
+    /// <summary>Listing the people and devices that can sign in needs an admin API secret.</summary>
+    NeedsAdminSecret = 1,
+
+    /// <summary>The source has no profile to hand over.</summary>
+    NoProfileEndpoint = 2,
+
+    /// <summary>The collection cannot be imported from MongoDB.</summary>
+    NotInMongoMode = 3,
 }
 
 /// <summary>
@@ -272,7 +329,8 @@ public record CollectionProgress
 /// a rejected secret or an unreachable host will repeat for every remaining collection, whereas
 /// one collection answering an error status says nothing about the next.
 /// </summary>
-internal enum MigrationFailureCause
+[JsonConverter(typeof(JsonStringEnumConverter<MigrationFailureCause>))]
+public enum MigrationFailureCause
 {
     /// <summary>The source answered 401 or 403.</summary>
     ApiSecretRejected,
@@ -287,16 +345,36 @@ internal enum MigrationFailureCause
     /// </summary>
     NotSent,
 
+    /// <summary>
+    /// The source is on the server's own network, the server has several sites, and no platform administrator
+    /// started the import or saved the address.
+    /// </summary>
+    PrivateAddressNotAllowed,
+
     /// <summary>The source answered, with a status that is not success.</summary>
     Status,
 
     /// <summary>The source answered and Nocturne could not use what came back.</summary>
     Internal,
+
+    /// <summary>
+    /// The source refused this collection after accepting the API secret for others, so the secret
+    /// may not be allowed to read it.
+    /// </summary>
+    PartialAccess,
+
+    /// <summary>
+    /// Whoever started the run is no longer a member, so it may adopt no access token in their name.
+    /// </summary>
+    StarterRemoved,
+
+    /// <summary>A run stored a failure, or lost a page of documents, before it kept a cause.</summary>
+    Unknown,
 }
 
 /// <summary>
-/// A read from the migration source failed. The message is the text shown to the user, so it is
-/// written for someone who does not run servers for a living.
+/// A read from the migration source failed. The message is for the server log; the person running
+/// the import sees the sentence <see cref="Cause"/> maps to.
 /// </summary>
 internal sealed class MigrationSourceException(string message, MigrationFailureCause cause, Exception? inner = null)
     : Exception(message, inner)
@@ -319,13 +397,83 @@ public record TestMigrationConnectionRequest
     public string? MongoDatabaseName { get; init; }
 }
 
+/// <summary>A start request as the job keeps it, with what only the server may add to it.</summary>
+internal sealed record StoredMigrationRequest : StartMigrationRequest
+{
+    public StoredMigrationRequest()
+    {
+    }
+
+    public StoredMigrationRequest(StartMigrationRequest request) : base(request)
+    {
+    }
+
+    /// <summary>The origins the start held the <see cref="Nocturne.Infrastructure.Outbound.PrivateAddressPermit"/> for.</summary>
+    public IReadOnlyCollection<string> PermittedOrigins { get; init; } = [];
+}
+
+/// <summary>Why a migration connection test failed.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<MigrationConnectionFailure>))]
+public enum MigrationConnectionFailure
+{
+    /// <summary>The test failed and nothing names the cause.</summary>
+    Failed,
+
+    /// <summary>The request has no Nightscout URL.</summary>
+    NightscoutUrlMissing,
+
+    /// <summary>The Nightscout URL is not an http or https address.</summary>
+    NightscoutUrlInvalid,
+
+    /// <summary>The request has no MongoDB connection string.</summary>
+    MongoConnectionStringMissing,
+
+    /// <summary>The request has no MongoDB database name.</summary>
+    MongoDatabaseNameMissing,
+
+    /// <summary>MongoDB allows no database of that name.</summary>
+    MongoDatabaseNameInvalid,
+
+    /// <summary>The MongoDB connection string cannot be read.</summary>
+    MongoConnectionStringInvalid,
+
+    /// <summary>The MongoDB connection string asks to sign in as the machine the import runs on.</summary>
+    MongoSignInUnsupported,
+
+    /// <summary>Nightscout refused the API secret.</summary>
+    ApiSecretRejected,
+
+    /// <summary>Nightscout asked for an API secret and the request had none.</summary>
+    ApiSecretMissing,
+
+    /// <summary>Nightscout answered 403, which a firewall, a proxy or the API secret can cause.</summary>
+    Refused,
+
+    /// <summary>Nightscout did not answer.</summary>
+    Unreachable,
+
+    /// <summary>Nocturne stopped the request before it was sent.</summary>
+    NotSent,
+
+    /// <summary>
+    /// The address is on the server's own network, the server has several sites, and the caller is no
+    /// platform administrator.
+    /// </summary>
+    PrivateAddressNotAllowed,
+
+    /// <summary>Nightscout answered with an error status.</summary>
+    SourceError,
+}
+
 /// <summary>
 /// Result of testing a migration connection
 /// </summary>
 public record TestMigrationConnectionResult
 {
     public bool IsSuccess { get; init; }
-    public string? ErrorMessage { get; init; }
+
+    /// <summary>Why the test failed, or <see langword="null"/> when it passed.</summary>
+    public MigrationConnectionFailure? Failure { get; init; }
     public string? SiteName { get; init; }
     public string? Version { get; init; }
     public long? EntryCount { get; init; }
@@ -352,7 +500,7 @@ public record PendingMigrationConfig
     public MigrationMode? Mode { get; init; }
 
     /// <summary>
-    /// <c>MIGRATION_NS_URL</c> in its <c>NightscoutAddress.Shown</c> form, never the URL itself: its
+    /// <c>MIGRATION_NS_URL</c> in its <c>ConnectorAddress.Shown</c> form, never the URL itself: its
     /// path or query can be the credential. An API-mode request that sends no URL reads the
     /// configured one (<see cref="IMigrationJobService.ResolveNightscoutUrl"/>).
     /// </summary>
@@ -390,7 +538,7 @@ public record MigrationSourceDto
     public required MigrationMode Mode { get; init; }
 
     /// <summary>
-    /// The Nightscout URL in its <c>NightscoutAddress.Shown</c> form (for API mode)
+    /// The Nightscout URL in its <c>ConnectorAddress.Shown</c> form (for API mode)
     /// </summary>
     public string? NightscoutUrl { get; init; }
 

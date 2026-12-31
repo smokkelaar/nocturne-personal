@@ -27,7 +27,7 @@ public class ConnectorConfigurationRepositoryPostgresTests(ConnectorConfiguratio
     private NocturneDbContext Context(Guid tenant) =>
         TestContexts.Context(database.AppConnectionString, tenant);
 
-    private ConnectorConfigurationRepository Configurations(Guid scope) => new(new SuppliedContextFactory(() => Context(scope)));
+    private ConnectorConfigurationRepository Configurations(Guid scope) => new(new SuppliedContextFactory(() => Context(scope)), time: TimeProvider.System);
 
     private async Task<Guid> SeedTenantAsync()
     {
@@ -53,6 +53,69 @@ public class ConnectorConfigurationRepositoryPostgresTests(ConnectorConfiguratio
             .Which.Should().Match<ConnectorConfigurationRecord>(c => c.ConnectorName == "glooko" && c.TenantId == b);
         (await fromA.FindAsync("glooko", CancellationToken.None)).Should().BeNull("RLS hides another tenant's row from the scope");
         (await Configurations(Guid.Empty).AnyAsync(CancellationToken.None)).Should().BeFalse("a scope that reads as no one sees no row");
+    }
+
+    [Fact]
+    public async Task AConfigurationSavedWithItsSecretsReplacesBothAndKeepsTheEnabledFlag()
+    {
+        var configurations = Configurations(await SeedTenantAsync());
+        var created = await configurations.SaveConfigurationWithSecretsAsync(
+            "carelink", """{"username":"a"}""", null, """{"token":"a"}""", "first", CancellationToken.None);
+        await configurations.SetActiveAsync("carelink", true, "first", CancellationToken.None);
+
+        var replaced = await configurations.SaveConfigurationWithSecretsAsync(
+            "carelink", """{"username":"b"}""", null, """{"token":"b"}""", "second", CancellationToken.None);
+        var configurationOnly = await configurations.SaveConfigurationAsync(
+            "carelink", """{"username":"c"}""", null, "third", CancellationToken.None);
+
+        JsonNode.Parse(created.SecretsJson)!["token"]!.GetValue<string>().Should().Be("a");
+        JsonNode.DeepEquals(JsonNode.Parse(replaced.ConfigurationJson), JsonNode.Parse("""{"username":"b","enabled":true}"""))
+            .Should().BeTrue();
+        JsonNode.Parse(replaced.SecretsJson)!["token"]!.GetValue<string>().Should().Be("b");
+        JsonNode.Parse(configurationOnly.SecretsJson)!["token"]!.GetValue<string>().Should().Be("b");
+    }
+
+    [Fact]
+    public async Task AnAccountNameLongerThanItsColumnIsCutInEveryWriteOfTheRow()
+    {
+        var tenant = await SeedTenantAsync();
+        var configurations = Configurations(tenant);
+        static string Name(char c) => new(c, 255);
+        static string Cut(char c) => new(c, 200);
+
+        (await configurations.SaveConfigurationAsync("glooko", "{}", null, Name('a'), CancellationToken.None))
+            .ModifiedBy.Should().Be(Cut('a'), "this write creates the row");
+        (await configurations.SaveConfigurationAsync("glooko", "{}", null, Name('b'), CancellationToken.None))
+            .ModifiedBy.Should().Be(Cut('b'), "this write is raw SQL on the stored row");
+        (await configurations.SetActiveAsync("glooko", false, Name('c'), CancellationToken.None))
+            .ModifiedBy.Should().Be(Cut('c'));
+        (await configurations.SaveSecretsAsync("glooko", "{}", Name('d'), CancellationToken.None))
+            .ModifiedBy.Should().Be(Cut('d'));
+    }
+
+    [Fact]
+    public async Task AnUnchangedSaveWritesOnlyTheRowThatWasRead()
+    {
+        var tenant = await SeedTenantAsync();
+        var configurations = Configurations(tenant);
+        Task<ConnectorConfigurationRecord?> Save(string json, DateTimeOffset? read) =>
+            configurations.SaveConfigurationUnchangedAsync("glooko", json, null, "app", read, CancellationToken.None);
+
+        (await Save("""{"a":1}""", null)).Should().NotBeNull("there is no row yet");
+        (await Save("""{"a":2}""", null)).Should().BeNull("the row was made since");
+
+        var read = (await configurations.FindAsync("glooko", CancellationToken.None))!.LastModified;
+        await configurations.SaveSecretsAsync("glooko", """{"k":"v"}""", "owner", CancellationToken.None);
+        (await Save("""{"a":3}""", read)).Should().BeNull("a secret was saved since");
+
+        read = (await configurations.FindAsync("glooko", CancellationToken.None))!.LastModified;
+        (await Save("""{"a":4}""", read))!.ConfigurationJson.Should().Contain("4");
+
+        read = (await configurations.FindAsync("glooko", CancellationToken.None))!.LastModified;
+        await configurations.DeleteAsync("glooko", CancellationToken.None);
+        (await Save("""{"a":5}""", read)).Should().BeNull("the row was deleted since");
+        (await configurations.ReplaceSecretsAsync("glooko", "{}", """{"k":"w"}""", "run", CancellationToken.None)).Should().BeFalse();
+        (await configurations.FindAsync("glooko", CancellationToken.None)).Should().BeNull();
     }
 
     [Fact]
@@ -302,6 +365,34 @@ public class ConnectorConfigurationRepositoryPostgresTests(ConnectorConfiguratio
     }
 
     [Fact]
+    public async Task ReplacingSecretsWritesOnlyOverTheSecretsThatWereRead()
+    {
+        var a = await SeedTenantAsync();
+        var b = await SeedTenantAsync();
+        await Configurations(b).SaveSecretsAsync("carelink", """{"password":"old"}""", "owner", CancellationToken.None);
+        var read = (await Configurations(a).SaveSecretsAsync("carelink", """{"password":"old"}""", "owner", CancellationToken.None)).SecretsJson;
+
+        (await Configurations(a).ReplaceSecretsAsync(
+            "CareLink", read, """{"refreshToken":"rotated","password":"old"}""", "sync", CancellationToken.None)).Should().BeTrue();
+        var replaced = await Configurations(a).FindAsync("carelink", CancellationToken.None);
+        JsonNode.Parse(replaced!.SecretsJson)!["refreshToken"]!.GetValue<string>().Should().Be("rotated");
+        replaced.ModifiedBy.Should().Be("sync");
+
+        await Configurations(a).SaveSecretsAsync("carelink", """{"password":"new"}""", "owner", CancellationToken.None);
+        (await Configurations(a).ReplaceSecretsAsync(
+            "carelink", replaced.SecretsJson, """{"refreshToken":"late","password":"old"}""", "sync", CancellationToken.None)).Should().BeFalse();
+        var kept = await Configurations(a).FindAsync("carelink", CancellationToken.None);
+        JsonNode.Parse(kept!.SecretsJson)!.ToJsonString().Should().Be("""{"password":"new"}""");
+        kept.ModifiedBy.Should().Be("owner");
+
+        await Configurations(a).DeleteAsync("carelink", CancellationToken.None);
+        (await Configurations(a).ReplaceSecretsAsync("carelink", kept.SecretsJson, "{}", "sync", CancellationToken.None)).Should().BeFalse();
+        (await Configurations(a).FindAsync("carelink", CancellationToken.None)).Should().BeNull();
+        JsonNode.Parse((await Configurations(b).FindAsync("carelink", CancellationToken.None))!.SecretsJson)!.ToJsonString()
+            .Should().Be("""{"password":"old"}""");
+    }
+
+    [Fact]
     public async Task AConfigurationSaveKeepsTheStoredFlagWhateverCaseItIsStoredIn()
     {
         var a = await SeedTenantAsync();
@@ -384,17 +475,28 @@ public class ConnectorConfigurationRepositoryPostgresTests(ConnectorConfiguratio
     }
 
     [Fact]
-    public async Task AResetJobIsStoredAndReadOnAPlatformContext()
+    public async Task AResetJobIsStoredWithItsLedgerRequest_AndAdvancedOnAPlatformContext()
     {
         var tenant = await SeedTenantAsync();
         var jobs = new ConnectorResetJobRepository(new SuppliedContextFactory(() => Context(tenant)));
         var job = new ConnectorResetJobRecord(
-            Guid.NewGuid(), tenant, "home", "Running", DateTime.UtcNow.Date, null, null, null, 1, 0, "[]");
+            Guid.NewGuid(), tenant, "home", "Pending", DateTime.UtcNow.Date, null, null, null, 1, 0, "[]", "{}");
 
-        await jobs.SaveAsync(job, CancellationToken.None);
-        await jobs.SaveAsync(job with { State = "Completed", CompletedConnectors = 1 }, CancellationToken.None);
+        await jobs.StartAsync(job, "a-reset-job", CancellationToken.None);
 
-        (await jobs.FindAsync(job.Id, CancellationToken.None)).Should().Be(job with { State = "Completed", CompletedConnectors = 1 });
+        await using (var db = Context(tenant))
+        {
+            (await db.JobLedger.SingleAsync(j => j.Job == "a-reset-job" && j.TenantId == tenant))
+                .NextDueAt.Should().NotBeNull("the row and the request for its run commit together");
+        }
+
+        (await jobs.OldestLiveAsync(tenant, CancellationToken.None)).Should().Be(job);
+        var done = job with { State = "Completed", CompletedConnectors = 1, ConnectorsJson = "[1]" };
+        (await jobs.AdvanceAsync(done, CancellationToken.None)).Should().BeTrue();
+        (await jobs.EndAsync(job.Id, ConnectorResetJobState.Cancelled, null, DateTime.UtcNow, CancellationToken.None))
+            .Should().BeFalse("it has ended");
+
+        (await jobs.FindAsync(job.Id, CancellationToken.None)).Should().Be(done with { Revision = 1 });
     }
 
     private static Task<bool> SetMarkAsync(ConnectorConfigurationRepository configurations, string connector, string key, DateTime? mark) =>

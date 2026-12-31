@@ -1,7 +1,5 @@
 /** Shared by the connector and its documentation; API keys remain untranslated. */
-export function googleHealthDataTypeLabel(
-  type: string | null | undefined
-): string {
+export function googleHealthDataTypeLabel(type: string | null | undefined): string {
   const labels: Record<string, string> = {
     steps: "Steps",
     heartrate: "Heart rate",

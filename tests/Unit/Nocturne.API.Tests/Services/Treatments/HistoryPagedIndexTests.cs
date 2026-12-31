@@ -7,6 +7,7 @@ using Nocturne.API.Services.V4;
 using Nocturne.Infrastructure.Data;
 using Nocturne.Infrastructure.Data.Entities;
 using Nocturne.Infrastructure.Data.Entities.V4;
+using Nocturne.Infrastructure.Data.Services;
 using Xunit;
 
 namespace Nocturne.API.Tests.Services.Treatments;
@@ -32,19 +33,21 @@ public class HistoryPagedIndexTests
             .Concat(LastModifiedReadTables)
             .ToList();
 
-        paged.Should().HaveCount(21, "an empty set would let the equality below pass vacuously");
+        paged.Should().HaveCount(22, "an empty set would let the equality below pass vacuously");
+
+        var walked = paged.Concat(BackfillWalkedTables()).Distinct().ToList();
 
         var indexed = Model().GetEntityTypes()
             .Where(e => e.GetIndexes().Any(IsHistoryIndex))
             .Select(e => e.ClrType)
             .ToList();
 
-        indexed.Should().BeEquivalentTo(paged,
-            "every table a history endpoint pages on sys_updated_at, or the last-modified read takes the newest stamp of, needs the index, and no other table does");
+        indexed.Should().BeEquivalentTo(walked,
+            "every table a history endpoint pages on sys_updated_at, the last-modified read takes the newest stamp of, or the legacy id case backfill walks, needs the index, and no other table does");
     }
 
     /// <summary>
-    /// The projection's state-span tables page <c>state_spans</c> on <c>updated_at</c> within one
+    /// The projection's state-span tables page <c>state_spans</c> on <c>sys_updated_at</c> within one
     /// category, so their index leads with the category after the tenant.
     /// </summary>
     [Fact]
@@ -55,17 +58,17 @@ public class HistoryPagedIndexTests
         var indexes = Model().FindEntityType(typeof(StateSpanEntity))!.GetIndexes();
 
         indexes.Should().ContainSingle(index =>
-            index.GetDatabaseName() == "ix_state_spans_tenant_category_updated_at"
+            index.GetDatabaseName() == "ix_state_spans_tenant_category_sys_updated_at"
             && index.Properties.Select(p => p.Name).SequenceEqual(new[]
             {
                 nameof(StateSpanEntity.TenantId),
                 nameof(StateSpanEntity.Category),
-                nameof(StateSpanEntity.UpdatedAt),
+                nameof(StateSpanEntity.SysUpdatedAt),
                 nameof(StateSpanEntity.Id),
             })
             && !index.IsUnique
             && (index.IsDescending == null || !index.IsDescending.Contains(true))
-            && index.GetFilter() == "deleted_at IS NULL");
+            && index.GetFilter() == null);
     }
 
     /// <summary>The tables the devicestatus anchor pages for v3 history.</summary>
@@ -92,10 +95,17 @@ public class HistoryPagedIndexTests
     ];
 
     /// <summary>
-    /// Read by no history endpoint, but the treatments last-modified read takes the newest
-    /// <c>sys_updated_at</c> of each.
+    /// Paged by no history endpoint on this index, but the treatments last-modified read takes the
+    /// newest <c>sys_updated_at</c> of each.
     /// </summary>
-    private static readonly Type[] LastModifiedReadTables = [typeof(BasalInjectionEntity)];
+    private static readonly Type[] LastModifiedReadTables = [typeof(BasalInjectionEntity), typeof(StateSpanEntity)];
+
+    /// <summary>The tables <see cref="LegacyIdCaseBackfill"/> walks along <c>(tenant_id, sys_updated_at, id)</c>.</summary>
+    private static IEnumerable<Type> BackfillWalkedTables()
+    {
+        using var ctx = Context();
+        return LegacyIdCaseBackfill.Tables(ctx).Select(t => t.Entity).ToList();
+    }
 
     private static bool IsHistoryIndex(IIndex index) =>
         index.GetDatabaseName() == $"ix_{index.DeclaringEntityType.GetTableName()}_tenant_history"
@@ -112,10 +122,12 @@ public class HistoryPagedIndexTests
     /// </summary>
     private static IModel Model()
     {
-        using var ctx = new NocturneDbContext(new DbContextOptionsBuilder<NocturneDbContext>()
-            .UseNpgsql("Host=localhost;Database=nocturne;Username=test;Password=test")
-            .Options);
-
+        using var ctx = Context();
         return ctx.GetService<IDesignTimeModel>().Model;
     }
+
+    private static NocturneDbContext Context() =>
+        new(new DbContextOptionsBuilder<NocturneDbContext>()
+            .UseNpgsql("Host=localhost;Database=nocturne;Username=test;Password=test")
+            .Options);
 }

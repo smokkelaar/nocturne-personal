@@ -1,10 +1,5 @@
 <script lang="ts">
-  import {
-    Card,
-    CardContent,
-    CardHeader,
-    CardTitle,
-  } from "#lib/components/ui/card/index.js";
+  import { Card, CardContent, CardHeader, CardTitle } from "#lib/components/ui/card/index.js";
 
   import SignInGate from "#lib/components/auth/SignInGate.svelte";
   import { describeSubmitError, isSignInRequired } from "#lib/forms/submit-error.js";
@@ -41,9 +36,7 @@
           </p>
         {/if}
         {#if page.error.errorId}
-          <p class="text-xs text-muted-foreground mt-4 break-all">
-            Error ID: {page.error.errorId}
-          </p>
+          <p class="text-xs text-muted-foreground mt-4 break-all">Error ID: {page.error.errorId}</p>
         {/if}
       {/if}
     </CardContent>

@@ -5,6 +5,7 @@ using Microsoft.Extensions.Time.Testing;
 using Moq;
 using Nocturne.Connectors.Core.Interfaces;
 using Nocturne.Connectors.Core.Models;
+using Nocturne.Connectors.Core.Services;
 using Nocturne.Connectors.Nightscout.Configurations;
 using Nocturne.Connectors.Nightscout.Services;
 using Nocturne.Connectors.Nightscout.Tests.TestSupport;
@@ -58,10 +59,10 @@ public class NightscoutUnboundedFetchTests
             NullLogger<NightscoutConnectorService>.Instance,
             Mock.Of<IRetryDelayStrategy>(),
             registration.Object,
-            new NightscoutLookups(),
+            new RecordLookups(),
             SettableTenantAccessor.Resolved(),
-            publisher.Object,
-            clock);
+            clock,
+            publisher.Object);
 
         await service.SyncDataAsync(
             new SyncRequest { DataTypes = [SyncDataType.Glucose] },

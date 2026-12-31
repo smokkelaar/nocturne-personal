@@ -25,6 +25,7 @@ public class WidgetCatalogTests
     [InlineData(WidgetId.DailySummary, "Daily Summary", null, WidgetPlacement.Top, true)]
     [InlineData(WidgetId.Clock, "Clock", null, WidgetPlacement.Top, true)]
     [InlineData(WidgetId.Tdd, "Total Daily Dose", null, WidgetPlacement.Top, true)]
+    [InlineData(WidgetId.Goals, "Goals", null, WidgetPlacement.Top, true)]
     [InlineData(WidgetId.GlucoseChart, "Glucose Chart", true, WidgetPlacement.Main, true)]
     [InlineData(WidgetId.Statistics, "Statistics", false, WidgetPlacement.Main, false)]
     [InlineData(WidgetId.Predictions, "Predictions", true, WidgetPlacement.Main, true)]
@@ -126,6 +127,13 @@ public class WidgetCatalogTests
     public void MainSectionsOf_reads_an_absent_widget_list_as_empty()
     {
         WidgetCatalog.MainSectionsOf(null).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void MainSectionsOf_passes_over_a_stored_null()
+    {
+        WidgetCatalog.MainSectionsOf([null!, new WidgetConfig { Id = WidgetId.Statistics }])
+            .Should().ContainSingle().Which.Id.Should().Be(WidgetId.Statistics);
     }
 
     // WidgetPlacement's zero value is Top, so only WidgetConfig's initialiser keeps a row written

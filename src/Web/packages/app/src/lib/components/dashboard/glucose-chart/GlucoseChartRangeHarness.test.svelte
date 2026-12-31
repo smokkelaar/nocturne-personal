@@ -1,28 +1,19 @@
 <script lang="ts">
-  // Mounts a real chart component so the props-to-engine wiring under test is the
-  // production one. A harness that built the engine itself would pass whether or
-  // not the component keeps its `dateRange` prop reactive.
-  import { createRealtimeStore } from "#lib/stores/realtime-store.svelte.js";
-  import GlucoseChart from "./GlucoseChart.svelte";
+  // Mounts the real card so the props-to-engine wiring under test is the production one. A
+  // harness that built the engine itself would pass whether or not the card keeps its `dateRange`
+  // prop reactive.
+  import { createTestRealtimeStore } from "#lib/test-stubs/test-realtime-store.js";
   import GlucoseChartCard from "./GlucoseChartCard.svelte";
 
   interface Props {
-    component: "chart" | "card";
     initialRange: { from: Date; to: Date };
     /** Hands the test the setter for the range the chart is mounted with. */
     onready: (setRange: (range: { from: Date; to: Date }) => void) => void;
   }
 
-  let { component, initialRange, onready }: Props = $props();
+  let { initialRange, onready }: Props = $props();
 
-  createRealtimeStore({
-    url: "",
-    reconnectAttempts: 0,
-    reconnectDelay: 0,
-    maxReconnectDelay: 0,
-    pingTimeout: 0,
-    pingInterval: 0,
-  });
+  createTestRealtimeStore();
 
   // svelte-ignore state_referenced_locally
   let dateRange = $state(initialRange);
@@ -31,13 +22,5 @@
 </script>
 
 <div class="h-[400px] w-[600px]">
-  {#if component === "card"}
-    <GlucoseChartCard {dateRange} showPredictions={false} />
-  {:else}
-    <GlucoseChart
-      {dateRange}
-      enablePredictions={false}
-      enableInspection={false}
-    />
-  {/if}
+  <GlucoseChartCard {dateRange} showPredictions={false} />
 </div>

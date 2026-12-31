@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { formatMediumDateTime, formatNumber } from "#lib/utils/formatting.js";
+  import { formatMediumDateTime, formatNumber, wholePercent } from "#lib/utils/formatting.js";
   import {
     Card,
     CardContent,
@@ -35,10 +35,19 @@
   import { databaseArtwork } from "#lib/watercolour-icons.js";
   import { watchImport } from "#lib/migration/background-import.svelte.js";
   import * as migrationRemote from "#lib/api/generated/migrations.generated.remote.js";
-  import { describeSubmitError } from "#lib/forms/submit-error.js";
-  import { remoteErrorMessage } from "#lib/api/remote-error.js";
+  import {
+    CODED_READ_SURFACE,
+    CODED_WRITE_SURFACE,
+    describeRemoteError,
+  } from "#lib/forms/submit-error.js";
   import MigrationCompleteMoment from "./MigrationCompleteMoment.svelte";
   import NightscoutTransitionStatus from "./NightscoutTransitionStatus.svelte";
+  import {
+    connectionFailureText,
+    migrationProblemMessages,
+    migrationRunNote,
+    migrationRunNoteIsFault,
+  } from "#lib/migration/migration-failure-copy.svelte.js";
   import { completedCleanly } from "./migration-outcome";
   import {
     type MigrationJobInfo,
@@ -50,6 +59,7 @@
     MigrationPhase,
   } from "#lib/api/index.js";
   import { fresh } from "#lib/api/fresh-query.js";
+  import { plural } from "#lib/utils/plural.js";
 
   // State
   let activeTab = $state("migrate");
@@ -137,16 +147,14 @@
 
       // Check for active migrations
       const runningJob = historyResult?.find(
-        (j) =>
-          j.state === MigrationJobState.Running ||
-          j.state === MigrationJobState.Pending
+        (j) => j.state === MigrationJobState.Running || j.state === MigrationJobState.Pending
       );
       if (runningJob?.id) {
         void pollMigrationStatus(runningJob.id);
       }
     } catch (err) {
       console.error("Failed to load migration data:", err);
-      error = remoteErrorMessage(err, "Failed to load migration data");
+      error = describeRemoteError(err, "Failed to load migration data", CODED_READ_SURFACE);
     } finally {
       loading = false;
     }
@@ -163,7 +171,7 @@
       sources = sourcesResult || [];
       history = historyResult || [];
     } catch (err) {
-      error = remoteErrorMessage(err, "Failed to load migration data");
+      error = describeRemoteError(err, "Failed to load migration data", CODED_READ_SURFACE);
     }
   }
 
@@ -205,7 +213,7 @@
           console.error("Failed to poll migration status:", err);
           activePoll = null;
           activeMigration = null;
-          error = remoteErrorMessage(err, "Failed to read migration status");
+          error = describeRemoteError(err, "Failed to read migration status", CODED_READ_SURFACE);
           return;
         }
       }
@@ -216,8 +224,7 @@
 
   function isLive(status: MigrationJobStatus | null): boolean {
     return (
-      status?.state === MigrationJobState.Pending ||
-      status?.state === MigrationJobState.Running
+      status?.state === MigrationJobState.Pending || status?.state === MigrationJobState.Running
     );
   }
 
@@ -236,7 +243,7 @@
       }));
       await refreshLists();
     } catch (err) {
-      error = describeSubmitError(err, "Failed to cancel migration");
+      error = describeRemoteError(err, "Failed to cancel migration", CODED_WRITE_SURFACE);
     } finally {
       cancellingMigration = false;
     }
@@ -294,7 +301,8 @@
     <div>
       <h1 class="text-2xl font-bold tracking-tight">Move from Nightscout</h1>
       <p class="text-muted-foreground">
-        Import your data from Nightscout or MongoDB. Then see when it is safe to stop using Nightscout.
+        Import your data from Nightscout or MongoDB. Then see when it is safe to stop using
+        Nightscout.
       </p>
     </div>
   </div>
@@ -318,7 +326,8 @@
         <Info class="h-4 w-4" />
         <Alert.Title>Migration settings found</Alert.Title>
         <Alert.Description>
-          The server settings give a migration source, and the form shows them. Check them, then start the migration.
+          The server settings give a migration source, and the form shows them. Check them, then
+          start the migration.
         </Alert.Description>
       </Alert.Root>
     {/if}
@@ -361,8 +370,8 @@
           <CardHeader>
             <CardTitle>Start new migration</CardTitle>
             <CardDescription>
-              Import the history of a Nightscout site: entries, treatments,
-              device statuses, profiles, foods, and activities.
+              Import the history of a Nightscout site: entries, treatments, device statuses,
+              profiles, foods, and activities.
             </CardDescription>
           </CardHeader>
           <CardContent class="space-y-6">
@@ -395,10 +404,15 @@
             {#if mode === MigrationMode.Api}
               <div class="grid gap-4 @lg:grid-cols-2">
                 <div class="space-y-2">
-                  <Label for={usesConfiguredUrl ? undefined : "nightscout-url"}>Nightscout URL</Label>
+                  <Label for={usesConfiguredUrl ? undefined : "nightscout-url"}>
+                    Nightscout URL
+                  </Label>
                   {#if usesConfiguredUrl}
                     <div class="flex flex-wrap items-center justify-between gap-2">
-                      <span class="min-w-0 break-all text-sm" data-testid="configured-nightscout-url">
+                      <span
+                        class="min-w-0 break-all text-sm"
+                        data-testid="configured-nightscout-url"
+                      >
                         {configuredUrl}
                       </span>
                       <Button variant="outline" size="sm" onclick={() => (changingUrl = true)}>
@@ -445,9 +459,7 @@
               <!-- MongoDB Mode Fields -->
               <div class="space-y-4">
                 <div class="space-y-2">
-                  <Label for="mongo-connection">
-                    MongoDB connection string
-                  </Label>
+                  <Label for="mongo-connection">MongoDB connection string</Label>
                   <Input
                     id="mongo-connection"
                     type="password"
@@ -469,17 +481,11 @@
             <!-- Date Range -->
             <div class="space-y-3">
               <Label>Date range (optional)</Label>
-              <p class="text-sm text-muted-foreground">
-                Leave the dates empty to import all data.
-              </p>
+              <p class="text-sm text-muted-foreground">Leave the dates empty to import all data.</p>
               <div class="grid gap-4 @lg:grid-cols-2">
                 <div class="space-y-2">
                   <Label for="date-start">Start date</Label>
-                  <Input
-                    id="date-start"
-                    type="date"
-                    bind:value={dateRangeStart}
-                  />
+                  <Input id="date-start" type="date" bind:value={dateRangeStart} />
                 </div>
                 <div class="space-y-2">
                   <Label for="date-end">End date</Label>
@@ -487,26 +493,20 @@
                 </div>
               </div>
               {#if !isRangeValid}
-                <p class="text-sm text-destructive">
-                  The end date is before the start date.
-                </p>
+                <p class="text-sm text-destructive">The end date is before the start date.</p>
               {/if}
             </div>
 
             <!-- Connection Test Result -->
             {#if shownTestResult}
-              <Alert.Root
-                variant={shownTestResult.success ? "default" : "destructive"}
-              >
+              <Alert.Root variant={shownTestResult.success ? "default" : "destructive"}>
                 {#if shownTestResult.success}
                   <CheckCircle2 class="h-4 w-4" />
                 {:else}
                   <XCircle class="h-4 w-4" />
                 {/if}
                 <Alert.Title>
-                  {shownTestResult.success
-                    ? "Connection successful"
-                    : "Connection failed"}
+                  {shownTestResult.success ? "Connection successful" : "Connection failed"}
                 </Alert.Title>
                 <Alert.Description>
                   {shownTestResult.message}
@@ -525,7 +525,12 @@
                   } catch (err) {
                     connectionTestResult = {
                       success: false,
-                      message: describeSubmitError(err, "Connection test failed"),
+                      message: describeRemoteError(
+                        err,
+                        "Connection test failed",
+                        CODED_WRITE_SURFACE,
+                        migrationProblemMessages()
+                      ),
                       source,
                     };
                     return;
@@ -538,9 +543,7 @@
                       : "Connected.";
                   connectionTestResult = {
                     success: result?.isSuccess || false,
-                    message: result?.isSuccess
-                      ? counted
-                      : result?.errorMessage || "Connection test failed",
+                    message: result?.isSuccess ? counted : connectionFailureText(result?.failure),
                     source,
                   };
                 })}
@@ -548,19 +551,33 @@
                 <input {...testConnectionForm.fields.mode.as("hidden", mode)} />
                 {#if mode === MigrationMode.Api}
                   {#if !usesConfiguredUrl}
-                    <input {...testConnectionForm.fields.nightscoutUrl.as("hidden", nightscoutUrl)} />
+                    <input
+                      {...testConnectionForm.fields.nightscoutUrl.as("hidden", nightscoutUrl)}
+                    />
                   {/if}
-                  <input {...testConnectionForm.fields.nightscoutApiSecret.as("hidden", nightscoutApiSecret)} />
+                  <input
+                    {...testConnectionForm.fields.nightscoutApiSecret.as(
+                      "hidden",
+                      nightscoutApiSecret
+                    )}
+                  />
                 {:else}
-                  <input {...testConnectionForm.fields.mongoConnectionString.as("hidden", mongoConnectionString)} />
-                  <input {...testConnectionForm.fields.mongoDatabaseName.as("hidden", mongoDatabaseName)} />
+                  <input
+                    {...testConnectionForm.fields.mongoConnectionString.as(
+                      "hidden",
+                      mongoConnectionString
+                    )}
+                  />
+                  <input
+                    {...testConnectionForm.fields.mongoDatabaseName.as("hidden", mongoDatabaseName)}
+                  />
                 {/if}
                 <Button
                   type="submit"
                   variant="outline"
-                  disabled={!isFormValid ||
-                    !!testConnectionForm.pending ||
-                    !!startMigrationForm.pending}
+                  disabled={
+                    !isFormValid || !!testConnectionForm.pending || !!startMigrationForm.pending
+                  }
                 >
                   {#if testConnectionForm.pending}
                     <Loader2 class="h-4 w-4 mr-2 animate-spin" />
@@ -576,7 +593,12 @@
                   try {
                     await submit();
                   } catch (err) {
-                    error = describeSubmitError(err, "Failed to start migration");
+                    error = describeRemoteError(
+                      err,
+                      "Failed to start migration",
+                      CODED_WRITE_SURFACE,
+                      migrationProblemMessages()
+                    );
                     return;
                   }
                   const jobInfo = startMigrationForm.result;
@@ -593,27 +615,47 @@
                 <input {...startMigrationForm.fields.mode.as("hidden", mode)} />
                 {#if mode === MigrationMode.Api}
                   {#if !usesConfiguredUrl}
-                    <input {...startMigrationForm.fields.nightscoutUrl.as("hidden", nightscoutUrl)} />
+                    <input
+                      {...startMigrationForm.fields.nightscoutUrl.as("hidden", nightscoutUrl)}
+                    />
                   {/if}
-                  <input {...startMigrationForm.fields.nightscoutApiSecret.as("hidden", nightscoutApiSecret)} />
+                  <input
+                    {...startMigrationForm.fields.nightscoutApiSecret.as(
+                      "hidden",
+                      nightscoutApiSecret
+                    )}
+                  />
                 {:else}
-                  <input {...startMigrationForm.fields.mongoConnectionString.as("hidden", mongoConnectionString)} />
-                  <input {...startMigrationForm.fields.mongoDatabaseName.as("hidden", mongoDatabaseName)} />
+                  <input
+                    {...startMigrationForm.fields.mongoConnectionString.as(
+                      "hidden",
+                      mongoConnectionString
+                    )}
+                  />
+                  <input
+                    {...startMigrationForm.fields.mongoDatabaseName.as("hidden", mongoDatabaseName)}
+                  />
                 {/if}
                 {#if rangeStart}
-                  <input {...startMigrationForm.fields.startDate.as("hidden", rangeStart.toISOString())} />
+                  <input
+                    {...startMigrationForm.fields.startDate.as("hidden", rangeStart.toISOString())}
+                  />
                 {/if}
                 {#if rangeEnd}
-                  <input {...startMigrationForm.fields.endDate.as("hidden", rangeEnd.toISOString())} />
+                  <input
+                    {...startMigrationForm.fields.endDate.as("hidden", rangeEnd.toISOString())}
+                  />
                 {/if}
                 <Button
                   type="submit"
                   size="xl"
                   class="w-full"
-                  disabled={!isFormValid ||
+                  disabled={
+                    !isFormValid ||
                     !shownTestResult?.success ||
                     !!startMigrationForm.pending ||
-                    !!hasActiveMigration}
+                    !!hasActiveMigration
+                  }
                 >
                   {#if startMigrationForm.pending}
                     <Loader2 class="animate-spin" />
@@ -655,13 +697,16 @@
                       {/if}
                     </span>
                     <span class="font-medium">
-                      {Math.round(activeMigration.progressPercentage ?? 0)}%
+                      {wholePercent(activeMigration.progressPercentage ?? 0)}
                     </span>
                   </div>
                   <Progress value={activeMigration.progressPercentage ?? 0} />
                 </div>
 
-                {#if activeMigration.collectionProgress && Object.keys(activeMigration.collectionProgress).length > 0}
+                {#if
+                  activeMigration.collectionProgress &&
+                  Object.keys(activeMigration.collectionProgress).length > 0
+                }
                   <CollectionLanes
                     collections={activeMigration.collectionProgress}
                     currentCollection={activeMigration.currentCollection}
@@ -684,22 +729,26 @@
               </div>
             {:else if activeMigration}
               {@const badge = getStateBadge(activeMigration.state)}
+              {@const note = migrationRunNote(activeMigration)}
               <!-- The run this page watched, after it ended -->
               <div class="space-y-4">
                 <div class="flex items-center gap-2">
                   <span class="font-medium">Last migration</span>
                   <Badge variant={badge.variant}>{badge.label}</Badge>
                 </div>
-                {#if activeMigration.errorMessage}
+                {#if note}
                   <p
-                    class="text-sm {activeMigration.hasFailures
+                    class="text-sm {migrationRunNoteIsFault(activeMigration)
                       ? 'text-destructive'
                       : 'text-muted-foreground'}"
                   >
-                    {activeMigration.errorMessage}
+                    {note}
                   </p>
                 {/if}
-                {#if activeMigration.collectionProgress && Object.keys(activeMigration.collectionProgress).length > 0}
+                {#if
+                  activeMigration.collectionProgress &&
+                  Object.keys(activeMigration.collectionProgress).length > 0
+                }
                   <CollectionLanes collections={activeMigration.collectionProgress} />
                 {/if}
               </div>
@@ -731,11 +780,18 @@
               <ul class="-my-3 divide-y">
                 {#each history as job (job.id)}
                   {@const badge = getStateBadge(job.state)}
+                  {@const note = migrationRunNote(job)}
                   <li class="flex items-start gap-3 py-3">
                     {#if job.mode === MigrationMode.MongoDb}
-                      <Database class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <Database
+                        class="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
                     {:else}
-                      <Globe class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <Globe
+                        class="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
                     {/if}
                     <div class="min-w-0 flex-1 space-y-1">
                       <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -758,16 +814,21 @@
                           {/if}
                         </p>
                       {/if}
-                      {#if job.errorMessage}
+                      {#if job.documentsFailed}
+                        <p class="text-sm text-warning">
+                          {plural(job.documentsFailed, [
+                            "# record could not be imported.",
+                            "# records could not be imported.",
+                          ])}
+                        </p>
+                      {/if}
+                      {#if note}
                         <p
-                          class="text-sm {job.hasFailures ||
-                          job.state === MigrationJobState.Failed ||
-                          job.state === MigrationJobState.Interrupted ||
-                          job.state === MigrationJobState.Cancelled
+                          class="text-sm {migrationRunNoteIsFault(job)
                             ? 'text-destructive'
                             : 'text-muted-foreground'}"
                         >
-                          {job.errorMessage}
+                          {note}
                         </p>
                       {/if}
                     </div>
@@ -789,9 +850,15 @@
                 {#each sources as source (source.id)}
                   <li class="flex items-start gap-3 py-3">
                     {#if source.mode === MigrationMode.MongoDb}
-                      <Database class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <Database
+                        class="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
                     {:else}
-                      <Globe class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <Globe
+                        class="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
                     {/if}
                     <div class="min-w-0 flex-1 space-y-1">
                       <p class="font-medium break-all">

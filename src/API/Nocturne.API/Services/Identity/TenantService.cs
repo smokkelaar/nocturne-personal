@@ -40,11 +40,11 @@ public partial class TenantService : ITenantService
     private readonly OperatorConfiguration _config;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ITenantRoleService _roleService;
-    private readonly GrantRevocationService _grantRevocation;
-    private readonly TeamStaffAnnouncer _teamStaff;
+    private readonly DirectMembership _directMembership;
     private readonly TimeProvider _time;
     private readonly ILogger<TenantService> _logger;
     private readonly IAccountLinkRoute _linkRoute;
+    private readonly ConfiguredOidcProviderIds _configuredProviders;
 
     private static readonly HashSet<string> ReservedSlugs =
     [
@@ -74,7 +74,7 @@ public partial class TenantService : ITenantService
     [GeneratedRegex(@"^[a-z0-9][a-z0-9\-]{1,61}[a-z0-9]$")]
     private static partial Regex SlugPattern();
 
-    /// <param name="factory">For the units of work that provision a tenant or remove a member in one transaction.</param>
+    /// <param name="factory">For the units of work that provision a tenant in one transaction.</param>
     /// <param name="tenants">Reads and writes tenant records.</param>
     /// <param name="members">Reads and writes memberships and looks up the roles they carry.</param>
     /// <param name="subjects">Finds the Public system subject a new tenant's public membership is for.</param>
@@ -82,10 +82,11 @@ public partial class TenantService : ITenantService
     /// <param name="config">Operator configuration (self-service creation, webhooks, etc.).</param>
     /// <param name="httpClientFactory">HTTP client factory for external tenant validation calls if needed.</param>
     /// <param name="roleService">Role service for seeding default roles on new tenant creation.</param>
-    /// <param name="grantRevocation">Revokes a removed member's grants and evicts their sessions.</param>
+    /// <param name="directMembership">Adds and removes members, and changes their roles and end date.</param>
     /// <param name="timeProvider">Clock for the handover, passkey and OIDC identity timestamps.</param>
     /// <param name="logger">Logs a tenant left without its public membership.</param>
-    /// <param name="teamStaff">Recounts the team staff who wait at a site once a member becomes or stops being its owner.</param>
+    /// <param name="linkRoute">Whether an account link can be delivered, which decides who cannot sign in.</param>
+    /// <param name="configuredProviders">The rows serving the configured OIDC providers, which a provisioned owner's identity links to.</param>
     public TenantService(
         INocturneDbContextFactory factory,
         ITenantRepository tenants,
@@ -95,11 +96,11 @@ public partial class TenantService : ITenantService
         IOptions<OperatorConfiguration> config,
         IHttpClientFactory httpClientFactory,
         ITenantRoleService roleService,
-        GrantRevocationService grantRevocation,
+        DirectMembership directMembership,
         TimeProvider timeProvider,
         ILogger<TenantService> logger,
         IAccountLinkRoute linkRoute,
-        TeamStaffAnnouncer teamStaff)
+        ConfiguredOidcProviderIds configuredProviders)
     {
         _factory = factory;
         _tenants = tenants;
@@ -109,65 +110,73 @@ public partial class TenantService : ITenantService
         _config = config.Value;
         _httpClientFactory = httpClientFactory;
         _roleService = roleService;
-        _grantRevocation = grantRevocation;
+        _directMembership = directMembership;
         _time = timeProvider;
         _logger = logger;
         _linkRoute = linkRoute;
-        _teamStaff = teamStaff;
+        _configuredProviders = configuredProviders;
     }
 
-    public async Task<TenantCreatedDto> CreateAsync(
-        string slug, string displayName, Guid creatorSubjectId, CancellationToken ct = default)
-    {
-        var created = await CreateWithoutOwnerAsync(slug, displayName, ct);
+    public Task<TenantCreatedDto> CreateAsync(
+        string slug, string displayName, Guid creatorSubjectId, CancellationToken ct = default) =>
+        CreateOwnedTenantAsync(slug, displayName, creatorSubjectId, MembershipMadeBy.Caller, ct);
 
-        var ownerRoleId = await _members.FindRoleIdBySlugAsync(created.Id, RoleSeeds.Owner, ct)
-            ?? throw new InvalidOperationException($"Tenant {created.Id} has no owner role after seeding.");
-        if (!await _members.AddMemberAsync(
-                new NewTenantMember(created.Id, creatorSubjectId, [ownerRoleId]) { How = MembershipJoinHow.Setup, By = null }, ct))
-            throw new InvalidOperationException($"Subject {creatorSubjectId} is already a member of the new tenant {created.Id}.");
+    public Task<TenantCreatedDto> CreateWithOwnerAsync(
+        string slug, string displayName, Guid ownerSubjectId, CancellationToken ct = default) =>
+        CreateOwnedTenantAsync(slug, displayName, ownerSubjectId, MembershipMadeBy.Member, ct);
 
-        return created;
-    }
-
-    public async Task<TenantCreatedDto> CreateWithOwnerAsync(
-        string slug, string displayName, Guid ownerSubjectId, string? ownerUsername = null, CancellationToken ct = default)
+    /// <summary>
+    /// <see cref="ITenantService.CreateWithOwnerAsync"/>, with the owner membership recorded as made by
+    /// <paramref name="madeBy"/>.
+    /// </summary>
+    private async Task<TenantCreatedDto> CreateOwnedTenantAsync(
+        string slug, string displayName, Guid ownerSubjectId, MembershipMadeBy madeBy, CancellationToken ct)
     {
         await using var unit = await DbUnitOfWork.OpenPlatformAsync(_factory, ct);
         var tenants = new TenantRepository(unit);
         var members = new TenantMembershipRepository(unit, _linkRoute);
-        var tenantId = await unit.CommitAsync(async token =>
-        {
-            await unit.LockSubjectRowSharedAsync(ownerSubjectId, token);
-            var id = await CreateSeededTenantAsync(unit, tenants, members, slug, displayName, token);
+        var subjects = new SubjectRepository(unit, _linkRoute, _time);
+        var tenant = await unit.CommitAsync(async token =>
+            {
+                await LockOwnerAndPublicAsync(unit, ownerSubjectId, token);
+                var ownerUsername = (await subjects.GetAsync(ownerSubjectId, token))?.Username;
+                var id = await CreateSeededTenantAsync(unit, tenants, members, slug, displayName, token);
 
-            var ownerRoleId = await members.FindRoleIdBySlugAsync(id, RoleSeeds.Owner, token)
-                ?? throw new InvalidOperationException($"Tenant {id} has no owner role after seeding.");
-            await members.AddMemberAsync(
-                new NewTenantMember(
-                    id, ownerSubjectId, [ownerRoleId], Username: ownerUsername, MadeBy: MembershipMadeBy.Member)
+                var ownerRoleId = await OwnerRoleIdAsync(members, id, token);
+                await members.AddMemberAsync(
+                    new NewTenantMember(id, ownerSubjectId, [ownerRoleId], Username: ownerUsername, MadeBy: madeBy)
                     { How = MembershipJoinHow.Setup, By = null },
-                token);
-            await unit.Context.SaveChangesAsync(token);
+                    token);
+                await unit.Context.SaveChangesAsync(token);
 
-            return id;
-        }, ct: ct);
+                return await tenants.GetAsync(id, token)
+                    ?? throw new InvalidOperationException($"Tenant {id} is not readable in the transaction that made it.");
+            },
+            verifySucceeded: (made, token) => TenantLandedAsync(tenants, made.Id, token),
+            ct: ct);
 
-        var tenant = (await _tenants.GetAsync(tenantId, ct))!;
-        TenantCacheEviction.Evict(_cache, tenant.Slug, tenant.ShareTokenHash);
         return new TenantCreatedDto(tenant.Id, tenant.Slug, tenant.DisplayName, tenant.IsActive, tenant.SysCreatedAt);
     }
 
     public async Task<TenantCreatedDto> CreateWithoutOwnerAsync(
         string slug, string displayName, CancellationToken ct = default)
     {
-        var id = await _tenants.CreateAsync(new NewTenant(slug.ToLowerInvariant(), displayName), ct);
+        var normalized = ITenantService.NormalizeSlug(slug);
+        Guid id;
+        try
+        {
+            id = await _tenants.CreateAsync(new NewTenant(normalized, displayName), ct);
+        }
+        finally
+        {
+            TenantCacheEviction.Evict(_cache, normalized);
+        }
+
         var tenant = (await _tenants.GetAsync(id, ct))!;
 
         await _roleService.SeedRolesForTenantAsync(tenant.Id, ct);
         await CreatePublicSubjectMembershipAsync(_members, tenant.Id, ct);
 
-        TenantCacheEviction.Evict(_cache, tenant.Slug, tenant.ShareTokenHash);
         return new TenantCreatedDto(tenant.Id, tenant.Slug, tenant.DisplayName, tenant.IsActive, tenant.SysCreatedAt);
     }
 
@@ -202,6 +211,7 @@ public partial class TenantService : ITenantService
         return new TenantDetailDto(
             tenant.Id, tenant.Slug, tenant.DisplayName, tenant.IsActive, tenant.SysCreatedAt,
             members
+                .Select(m => m.WithLimitOfLink(linkOn: tenant.ShareTokenHash is not null || !m.IsPublicSubject()))
                 .Select(m => new TenantMemberDto(
                     m.Id,
                     m.SubjectId,
@@ -222,7 +232,10 @@ public partial class TenantService : ITenantService
                     m.DirectReason is not null,
                     ReasonsOf(m, now),
                     DirectLiftsTeamLimit(m, now),
-                    HomeServer: m.HomeServer))
+                    HomeServer: m.HomeServer)
+                {
+                    HeldAccess = m.HeldAccess,
+                })
                 .ToList());
     }
 
@@ -254,12 +267,9 @@ public partial class TenantService : ITenantService
     public async Task<TenantDto> UpdateAsync(
         Guid id, string displayName, bool isActive, bool? allowAccessRequests = null, CancellationToken ct = default)
     {
-        var tenant = await RequireAsync(id, ct);
-        await _tenants.UpdateAsync(id, new TenantEdit(DisplayName: displayName, IsActive: isActive, AllowAccessRequests: allowAccessRequests), ct);
-
-        TenantCacheEviction.Evict(_cache, tenant.Slug, tenant.ShareTokenHash);
-
-        return ToDto((await _tenants.GetAsync(id, ct))!);
+        var tenant = await EditAsync(
+            id, new TenantEdit(DisplayName: displayName, IsActive: isActive, AllowAccessRequests: allowAccessRequests), ct);
+        return ToDto(tenant);
     }
 
     public async Task<TenantSettingsDto> GetSettingsAsync(Guid id, CancellationToken ct = default) =>
@@ -268,30 +278,22 @@ public partial class TenantService : ITenantService
     public async Task<TenantSettingsDto> SetAllowPublicDocsAsync(
         Guid id, bool allowPublicDocs, CancellationToken ct = default)
     {
-        var tenant = await RequireAsync(id, ct);
-        await _tenants.UpdateAsync(id, new TenantEdit(AllowPublicDocs: allowPublicDocs), ct);
-
-        TenantCacheEviction.Evict(_cache, tenant.Slug, tenant.ShareTokenHash);
-
-        return ToSettingsDto(tenant with { AllowPublicDocs = allowPublicDocs });
+        var tenant = await EditAsync(id, new TenantEdit(AllowPublicDocs: allowPublicDocs), ct);
+        return ToSettingsDto(tenant);
     }
 
     public async Task<TenantSettingsDto> SetDisplayNameAsync(
         Guid id, string displayName, CancellationToken ct = default)
     {
-        var tenant = await RequireAsync(id, ct);
-        await _tenants.UpdateAsync(id, new TenantEdit(DisplayName: displayName), ct);
-
-        TenantCacheEviction.Evict(_cache, tenant.Slug, tenant.ShareTokenHash);
-
-        return ToSettingsDto(tenant with { DisplayName = displayName });
+        var tenant = await EditAsync(id, new TenantEdit(DisplayName: displayName), ct);
+        return ToSettingsDto(tenant);
     }
 
     public async Task<SlugValidationResult> ChangeSlugAsync(
         Guid id, string newSlug, CancellationToken ct = default)
     {
         var tenant = await RequireAsync(id, ct);
-        var normalized = newSlug.ToLowerInvariant().Trim();
+        var normalized = ITenantService.NormalizeSlug(newSlug);
 
         if (normalized == tenant.Slug)
             return new SlugValidationResult(false, "This is already the tenant's subdomain");
@@ -305,8 +307,10 @@ public partial class TenantService : ITenantService
 
         try
         {
-            await _tenants.UpdateAsync(
+            await EditAsync(
                 id, new TenantEdit(Slug: normalized, SlugChangedAt: _time.GetUtcNow().UtcDateTime), ct);
+            _logger.LogInformation(
+                "Tenant {TenantId} moved from subdomain {OldSlug} to {NewSlug}", id, tenant.Slug, normalized);
         }
         catch (DbUpdateException)
         {
@@ -315,12 +319,6 @@ public partial class TenantService : ITenantService
 
             return new SlugValidationResult(false, "This name is already taken");
         }
-
-        TenantCacheEviction.Evict(_cache, tenant.Slug, tenant.ShareTokenHash);
-        TenantCacheEviction.Evict(_cache, normalized);
-
-        _logger.LogInformation(
-            "Tenant {TenantId} moved from subdomain {OldSlug} to {NewSlug}", id, tenant.Slug, normalized);
 
         return new SlugValidationResult(true);
     }
@@ -356,150 +354,34 @@ public partial class TenantService : ITenantService
 
     public async Task DeleteAsync(Guid id, CancellationToken ct = default)
     {
-        var tenant = await RequireAsync(id, ct);
-        await _tenants.DeleteAsync(id, ct);
-
-        TenantCacheEviction.Evict(_cache, tenant.Slug, tenant.ShareTokenHash);
+        await RequireAsync(id, ct);
+        await TenantRowWrites.DeleteAsync(_factory, _cache, id, ct);
     }
 
     public async Task<bool> AddMemberAsync(
-        Guid tenantId, Guid subjectId, List<Guid> roleIds, List<string>? directPermissions = null,
-        string? label = null, bool limitTo24Hours = false, CancellationToken ct = default)
-    {
-        var now = _time.GetUtcNow().UtcDateTime;
-        await using var unit = await DbUnitOfWork.OpenForTenantAsync(_factory, tenantId, ct);
-        var members = new TenantMembershipRepository(unit, _linkRoute);
-        var (added, lost) = await unit.CommitAsync<(bool, IReadOnlyList<OAuthGrantRecord>)>(
-            async token =>
-            {
-                await TenantMembershipRepository.LockOwnerChangeAsync(unit, tenantId, subjectId, token);
-                if (!await members.AddDirectMemberAsync(
-                        new NewTenantMember(tenantId, subjectId, roleIds, directPermissions, label, LimitTo24Hours: limitTo24Hours)
-                        { How = MembershipJoinHow.Direct, By = null },
-                        now,
-                        token))
-                    return (false, []);
+        Guid tenantId, Guid subjectId, List<Guid> roleIds, CallerStanding? caller, List<string>? directPermissions = null,
+        string? label = null, bool limitTo24Hours = false, CancellationToken ct = default) =>
+        await _directMembership.JoinAsync(
+            tenantId, subjectId,
+            (_, _, _) => Task.FromResult(
+                new NewTenantMember(tenantId, subjectId, roleIds, directPermissions, label, LimitTo24Hours: limitTo24Hours) { How = MembershipJoinHow.Direct, By = null }),
+            record: null, caller, ct) switch
+        {
+            DirectJoin.Joined => true,
+            DirectJoin.AlreadyMember => false,
+            DirectJoin.SubjectGone => throw new RemoteAccountAccessException(subjectId),
+            var refused => throw new InvalidOperationException($"Subject {subjectId} could not be added to tenant {tenantId}: {refused}."),
+        };
 
-                await unit.Context.SaveChangesAsync(token);
-                return (true, await TeamReasonWrites.SyncOwnerChangeAsync(unit, _grantRevocation, tenantId, subjectId, now, token));
-            },
-            ct: ct);
+    public Task<MemberRemovalResult> RemoveMemberAsync(
+        Guid tenantId, Guid subjectId, Func<TenantMemberRecord, bool>? allows, CallerStanding? caller,
+        CancellationToken ct = default) =>
+        _directMembership.RemoveAsync(tenantId, subjectId, allows, caller, ct);
 
-        _grantRevocation.EvictSessions(lost);
-        if (added)
-            await _teamStaff.RecountOwnerChangeAsync(tenantId, subjectId);
-        return added;
-    }
-
-    public async Task<MemberRemovalResult> RemoveMemberAsync(
-        Guid tenantId, Guid subjectId, CancellationToken ct = default)
-    {
-        await using var unit = await DbUnitOfWork.OpenForTenantAsync(_factory, tenantId, ct);
-        var members = new TenantMembershipRepository(unit, _linkRoute);
-        var member = await members.FindMemberAsync(tenantId, subjectId, ct);
-
-        // Already absent is the caller's desired end state, not a refusal.
-        if (member == null)
-            return new MemberRemovalResult(true);
-
-        // The Public subject serves the anonymous share viewer; its membership is the share's
-        // storage, managed through the public access card rather than the member list.
-        if (member.IsSystemSubject)
-            return new MemberRemovalResult(false, "Cannot remove system subject memberships");
-
-        var now = _time.GetUtcNow().UtcDateTime;
-        var (outcome, grants) = await unit.CommitAsync<(OwnerGuardedChange, IReadOnlyList<OAuthGrantRecord>)>(
-            async token =>
-            {
-                await TenantMembershipRepository.LockOwnerChangeAsync(unit, tenantId, subjectId, token);
-                var (change, lost) = await MembershipRemoval.StageAsync(
-                    unit, members, _grantRevocation, tenantId, member, MembershipEndHow.Removed, now, token);
-                return change == OwnerGuardedChange.Changed
-                    ? (change, [.. lost, .. await TeamReasonWrites.SyncOwnerChangeAsync(unit, _grantRevocation, tenantId, subjectId, now, token)])
-                    : (change, lost);
-            },
-            ct: ct);
-
-        if (outcome == OwnerGuardedChange.LastOwner)
-            return new MemberRemovalResult(false, TenantOwnerFilter.LastOwnerRefusal);
-        if (outcome == OwnerGuardedChange.FromTeam)
-            return new MemberRemovalResult(false, MemberAccessFromTeam.Detail) { AccessFromTeam = true };
-
-        _grantRevocation.EvictSessions(grants);
-        await _teamStaff.RecountOwnerChangeAsync(tenantId, subjectId);
-        return new MemberRemovalResult(true);
-    }
-
-    public async Task<OwnerGuardedChange> SetMemberAccessEndAsync(
-        Guid tenantId, Guid memberId, DateTime? accessEndsAt, DateTime now, CancellationToken ct = default)
-    {
-        await using var unit = await DbUnitOfWork.OpenForTenantAsync(_factory, tenantId, ct);
-        var members = new TenantMembershipRepository(unit, _linkRoute);
-        Guid? changedSubject = null;
-        var (outcome, capped) = await unit.CommitAsync<(OwnerGuardedChange, IReadOnlyList<OAuthGrantRecord>)>(
-            async token =>
-            {
-                IReadOnlyList<OAuthGrantRecord> lowered = [];
-                if (await members.GetMemberAsync(tenantId, memberId, token) is not { } target)
-                    return (OwnerGuardedChange.NotFound, lowered);
-
-                changedSubject = target.SubjectId;
-
-                await TenantMembershipRepository.LockOwnerChangeAsync(unit, tenantId, target.SubjectId, token);
-                var change = await members.SetAccessEndUnlessOwnerAsync(tenantId, memberId, accessEndsAt, now, token);
-                if (change != OwnerGuardedChange.Changed)
-                    return (change, lowered);
-
-                await unit.Context.SaveChangesAsync(token);
-                if (accessEndsAt is not null
-                    && await members.GetMemberAsync(tenantId, memberId, token) is { AccessEndsAt: { } end })
-                {
-                    var cap = await MemberCreations.CapAsync(unit, target.SubjectId, end, now, token);
-                    _grantRevocation.StageRouteEviction(cap.RouteHashes);
-                    lowered = cap.Grants;
-                    await unit.Context.SaveChangesAsync(token);
-                }
-                return (change, [.. lowered, .. await TeamReasonWrites.SyncOwnerChangeAsync(unit, _grantRevocation, tenantId, target.SubjectId, now, token)]);
-            },
-            ct: ct);
-
-        _grantRevocation.EvictSessions(capped);
-        if (outcome == OwnerGuardedChange.Changed && changedSubject is { } ended)
-            await _teamStaff.RecountOwnerChangeAsync(tenantId, ended);
-        return outcome;
-    }
-
-    public async Task<OwnerGuardedChange> ReplaceMemberRolesAsync(
-        Guid tenantId, Guid memberId, IReadOnlyCollection<Guid> removedRoleIds, IReadOnlyCollection<Guid> addedRoleIds,
-        CancellationToken ct)
-    {
-        var now = _time.GetUtcNow().UtcDateTime;
-        await using var unit = await DbUnitOfWork.OpenForTenantAsync(_factory, tenantId, ct);
-        var members = new TenantMembershipRepository(unit, _linkRoute);
-        Guid? changedSubject = null;
-        var (outcome, lost) = await unit.CommitAsync<(OwnerGuardedChange, IReadOnlyList<OAuthGrantRecord>)>(
-            async token =>
-            {
-                if (await members.GetMemberAsync(tenantId, memberId, token) is not { } target)
-                    return (OwnerGuardedChange.NotFound, []);
-
-                changedSubject = target.SubjectId;
-
-                await TenantMembershipRepository.LockOwnerChangeAsync(unit, tenantId, target.SubjectId, token);
-                var change = await members.ReplaceRolesUnlessLastOwnerAsync(tenantId, memberId, removedRoleIds, addedRoleIds, now, token);
-                if (change != OwnerGuardedChange.Changed)
-                    return (change, []);
-
-                await unit.Context.SaveChangesAsync(token);
-                return (change, await TeamReasonWrites.SyncOwnerChangeAsync(unit, _grantRevocation, tenantId, target.SubjectId, now, token));
-            },
-            ct: ct);
-
-        _grantRevocation.EvictSessions(lost);
-        if (outcome == OwnerGuardedChange.Changed && changedSubject is { } replaced)
-            await _teamStaff.RecountOwnerChangeAsync(tenantId, replaced);
-        return outcome;
-    }
+    public Task<OwnerGuardedChange> ChangeMemberAsync(
+        Guid tenantId, Guid memberId, MemberChange change, DateTime? at, Func<MemberChangeBasis, bool>? allows,
+        CallerStanding? caller, CancellationToken ct = default) =>
+        _directMembership.ChangeAsync(tenantId, memberId, change, at, allows, caller, ct);
 
     public async Task<List<TenantDto>> GetTenantsForSubjectAsync(
         Guid subjectId, CancellationToken ct = default) =>
@@ -515,7 +397,7 @@ public partial class TenantService : ITenantService
     public async Task<SlugValidationResult> ValidateSlugAsync(
         string slug, bool allowReserved, CancellationToken ct = default)
     {
-        var normalized = slug.ToLowerInvariant().Trim();
+        var normalized = ITenantService.NormalizeSlug(slug);
 
         if (!SlugPattern().IsMatch(normalized))
             return new SlugValidationResult(false, "Slug must be 3-63 characters, alphanumeric and hyphens only, no leading/trailing hyphens");
@@ -546,13 +428,17 @@ public partial class TenantService : ITenantService
         ProvisionCredentialData? credential, ProvisionOidcIdentityData? oidcIdentity,
         CancellationToken ct = default)
     {
+        var username = UsernameRules.Normalize(ownerUsername);
+        if (UsernameRules.Refusal(username) is { } refusal)
+            throw new ProvisionRefusedException(refusal);
+
         // One unit: the owner, its credential and its membership land with the tenant or not at all.
         await using var unit = await DbUnitOfWork.OpenPlatformAsync(_factory, ct);
         var context = unit.Context;
         var tenants = new TenantRepository(unit);
         var members = new TenantMembershipRepository(unit, _linkRoute);
         var providers = new OidcProviderRepository(unit);
-        var subjects = new SubjectRepository(unit, _linkRoute);
+        var subjects = new SubjectRepository(unit, _linkRoute, _time);
         var passkeys = new PasskeyCredentialRepository(unit);
         var provisioned = await unit.CommitAsync(async token =>
         {
@@ -560,37 +446,40 @@ public partial class TenantService : ITenantService
             // tenants, so an already-linked identity names the owner even when the checkout email
             // differs. Nothing else does: the owner email is never matched to an existing subject,
             // since a subject's email proves nothing about who holds the new credential.
-            var normalizedIssuer = oidcIdentity?.Issuer.TrimEnd('/');
+            var normalizedIssuer = oidcIdentity is null ? null : OidcIssuer.Stored(oidcIdentity.Issuer);
             var existingIdentity = oidcIdentity is null
                 ? null
                 : await subjects.FindByOidcIdentityAsync(oidcIdentity.OidcSubjectId, normalizedIssuer!, token);
             if (existingIdentity is not null)
-                await unit.LockSubjectRowSharedAsync(existingIdentity.Subject.Id, token);
+                await LockOwnerAndPublicAsync(unit, existingIdentity.Subject.Id, token);
 
             var tenantId = await CreateSeededTenantAsync(unit, tenants, members, slug, displayName, token);
 
             Guid ownerSubjectId;
+            string? ownerSubjectUsername;
             if (existingIdentity is null)
             {
                 ownerSubjectId = credential?.SubjectId ?? oidcIdentity?.SubjectId ?? Guid.CreateVersion7();
                 if (await subjects.GetAsync(ownerSubjectId, token) is not null)
                 {
                     throw new ProvisionConflictException(
-                        $"Subject {ownerSubjectId} already exists; a provisioned owner is always a new subject.");
+                        "That owner account already exists; a provisioned owner is always a new subject.");
                 }
 
                 await subjects.CreateAsync(
                     new NewSubject(
                         ownerUsername,
-                        Username: ownerUsername.ToLowerInvariant(),
+                        Username: username,
                         Email: ownerEmail,
                         Id: ownerSubjectId),
                     token);
                 await context.SaveChangesAsync(token);
+                ownerSubjectUsername = username;
             }
             else
             {
                 ownerSubjectId = existingIdentity.Subject.Id;
+                ownerSubjectUsername = existingIdentity.Subject.Username;
             }
 
             if (credential is not null)
@@ -605,60 +494,89 @@ public partial class TenantService : ITenantService
                         Label: null,
                         credential.AaGuid,
                         _time.GetUtcNow().UtcDateTime),
-                    token);
+                    token,
+                    auditTenantId: tenantId);
             }
             else if (oidcIdentity is not null)
             {
                 if (existingIdentity is null)
                 {
-                    // A config-managed provider has a deterministic id but may have no row yet;
-                    // the identity's foreign key needs one. Its client id is populated by the
-                    // config sync on the next startup.
-                    var providerId = (await providers.FindByIssuerAsync(normalizedIssuer!, token))?.Id;
-                    if (providerId is null)
-                    {
-                        providerId = await providers.CreateAsync(
-                            new NewOidcProvider(
-                                oidcIdentity.Provider,
-                                ProviderType: "oidc",
-                                normalizedIssuer!,
-                                ClientId: string.Empty,
-                                Id: OidcProviderService.CreateDeterministicGuid(normalizedIssuer!)),
-                            token);
-                        await context.SaveChangesAsync(token);
-                    }
-
+                    var providerId = await OwnerProviderIdAsync(providers, oidcIdentity.Provider, normalizedIssuer!, token);
                     await subjects.AddOidcIdentityAsync(
                         new NewSubjectOidcIdentity(
                             ownerSubjectId,
-                            providerId.Value,
+                            providerId,
                             oidcIdentity.OidcSubjectId,
                             normalizedIssuer!,
                             oidcIdentity.Email,
                             _time.GetUtcNow().UtcDateTime),
-                        token);
+                        token,
+                        new OidcLinkAudit(tenantId));
                 }
                 else
                 {
                     // The identity already links to the owner subject resolved above; record the reuse.
                     await subjects.TouchOidcIdentityAsync(
-                        existingIdentity.Identity.Id, _time.GetUtcNow().UtcDateTime, email: null, token);
+                        existingIdentity.Identity.Id, _time.GetUtcNow().UtcDateTime, email: null, accountName: null, token);
                 }
             }
             await context.SaveChangesAsync(token);
 
-            var ownerRoleId = await members.FindRoleIdBySlugAsync(tenantId, RoleSeeds.Owner, token)
-                ?? throw new InvalidOperationException($"Tenant {tenantId} has no owner role after seeding.");
+            var ownerRoleId = await OwnerRoleIdAsync(members, tenantId, token);
             await members.AddMemberAsync(
-                new NewTenantMember(tenantId, ownerSubjectId, [ownerRoleId]) { How = MembershipJoinHow.Setup, By = null }, token);
+                new NewTenantMember(tenantId, ownerSubjectId, [ownerRoleId], Username: ownerSubjectUsername)
+                { How = MembershipJoinHow.Setup, By = null },
+                token);
             await context.SaveChangesAsync(token);
 
-            return new ProvisionResult(tenantId, ownerSubjectId, slug.ToLowerInvariant());
-        }, ct: ct);
+            return new ProvisionResult(tenantId, ownerSubjectId, ITenantService.NormalizeSlug(slug));
+        }, verifySucceeded: (made, token) => TenantLandedAsync(tenants, made.TenantId, token), ct: ct);
 
-        TenantCacheEviction.Evict(_cache, provisioned.Slug);
         return provisioned;
     }
+
+    /// <summary>The id of the owner role <see cref="CreateSeededTenantAsync"/> seeded on <paramref name="tenantId"/>.</summary>
+    private static async Task<Guid> OwnerRoleIdAsync(TenantMembershipRepository members, Guid tenantId, CancellationToken token)
+    {
+        // Stryker disable once String : the message of a seeding invariant that no caller can break
+        return await members.FindRoleIdBySlugAsync(tenantId, RoleSeeds.Owner, token)
+            ?? throw new InvalidOperationException($"Tenant {tenantId} has no owner role after seeding.");
+    }
+
+    /// <summary>
+    /// The provider row a provisioned owner's identity at <paramref name="issuer"/> links to. A
+    /// configured provider's is the one its sync serves (<see cref="ConfiguredOidcProviderIds"/>), and
+    /// one the sync gave no row is refused, since no sign-in through it could reach the identity. Any
+    /// other issuer's row is found or stored under the sync's lock, with the id the sync gives a new
+    /// row of that issuer, so the sync keeps it when the issuer is configured later or on another
+    /// process.
+    /// </summary>
+    /// <exception cref="ProvisionConflictException">The issuer is configured and the sync gave it no row.</exception>
+    private async Task<Guid> OwnerProviderIdAsync(
+        OidcProviderRepository providers, string name, string issuer, CancellationToken token)
+    {
+        if (_configuredProviders.TryGet(issuer, out var served))
+            return served;
+        if (_configuredProviders.IsConfigured(issuer))
+        {
+            throw new ProvisionConflictException(
+                $"The OIDC provider configured at {issuer} has no row the provider sync serves; the start log names the row that holds its issuer.");
+        }
+
+        return await providers.FindOrCreateByIssuerAsync(
+            new NewOidcProvider(
+                name, ProviderType: "oidc", issuer, ClientId: string.Empty,
+                Id: OidcProviderService.CreateDeterministicGuid(issuer)),
+            token);
+    }
+
+    /// <summary>
+    /// Whether a commit that reported failure made the tenant <paramref name="tenantId"/> names. The id
+    /// is made by <see cref="CreateSeededTenantAsync"/>, not by the store, so only the attempt that chose
+    /// it can have stored it.
+    /// </summary>
+    private static async Task<bool> TenantLandedAsync(TenantRepository tenants, Guid tenantId, CancellationToken ct) =>
+        await tenants.GetAsync(tenantId, ct) is not null;
 
     /// <summary>
     /// Creates the tenant row, its seeded roles and its Public membership on
@@ -669,7 +587,9 @@ public partial class TenantService : ITenantService
         string slug, string displayName, CancellationToken token)
     {
         var context = unit.Context;
-        var tenantId = await tenants.CreateAsync(new NewTenant(slug.ToLowerInvariant(), displayName), token);
+        var normalized = ITenantService.NormalizeSlug(slug);
+        TenantCacheEviction.EvictAtEnd(unit, _cache, normalized);
+        var tenantId = await tenants.CreateAsync(new NewTenant(normalized, displayName), token);
         await context.SaveChangesAsync(token);
 
         // The tenant's id exists only once the row is saved, and the connection is already
@@ -684,6 +604,17 @@ public partial class TenantService : ITenantService
         await context.SaveChangesAsync(token);
 
         return tenantId;
+    }
+
+    /// <summary>
+    /// Holds the rows of an owner who already exists and of the Public subject, both of which the new tenant's
+    /// memberships name. They are locked together: apart, the second could be the lower id.
+    /// </summary>
+    private async Task LockOwnerAndPublicAsync(DbUnitOfWork unit, Guid ownerSubjectId, CancellationToken ct)
+    {
+        var publicSubject = await _subjects.FindSystemSubjectAsync(PublicSubjectFilter.PublicSubjectName, ct);
+        await unit.LockSubjectRowsSharedAsync(
+            publicSubject is null ? [ownerSubjectId] : [ownerSubjectId, publicSubject.Id], ct);
     }
 
     /// <summary>
@@ -710,7 +641,12 @@ public partial class TenantService : ITenantService
     }
 
     private async Task<TenantRecord> RequireAsync(Guid id, CancellationToken ct) =>
-        await _tenants.GetAsync(id, ct) ?? throw new KeyNotFoundException($"Tenant {id} not found");
+        await _tenants.GetAsync(id, ct) ?? throw NotFound(id);
+
+    private async Task<TenantRecord> EditAsync(Guid id, TenantEdit edit, CancellationToken ct) =>
+        await TenantRowWrites.EditAsync(_factory, _cache, id, edit, ct) ?? throw NotFound(id);
+
+    private static KeyNotFoundException NotFound(Guid id) => new($"Tenant {id} not found");
 
     private static TenantDto ToDto(TenantRecord t) =>
         new(t.Id, t.Slug, t.DisplayName, t.IsActive, t.SysCreatedAt);

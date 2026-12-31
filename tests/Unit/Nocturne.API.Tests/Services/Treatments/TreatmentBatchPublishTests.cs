@@ -2,8 +2,12 @@ using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using Nocturne.API.Services.Audit;
+using Nocturne.Core.Contracts.Legacy;
+using Nocturne.Tests.Shared.Infrastructure;
 using Npgsql;
 using Nocturne.API.Services.ConnectorPublishing;
+using Nocturne.API.Services.Legacy;
 using Nocturne.API.Services.Treatments;
 using Nocturne.API.Tests.Infrastructure;
 using Nocturne.Connectors.Core.Models;
@@ -18,7 +22,6 @@ using Nocturne.Core.Contracts.V4;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.V4;
-using Nocturne.Tests.Shared.Infrastructure;
 using Xunit;
 
 namespace Nocturne.API.Tests.Services.Treatments;
@@ -50,40 +53,30 @@ public class TreatmentBatchPublishTests
         var store = new TreatmentReadService(
             Mock.Of<IV4ToLegacyProjectionService>(),
             _decomposer.Object,
-            Mock.Of<ITempBasalRepository>(),
-            Mock.Of<IBolusRepository>(),
-            Mock.Of<ICarbIntakeRepository>(),
-            Mock.Of<IBGCheckRepository>(),
-            Mock.Of<INoteRepository>(),
-            Mock.Of<IDeviceEventRepository>(),
-            Mock.Of<IBolusCalculationRepository>(),
-            Mock.Of<IProfileActivationRepository>(),
+            TestLegacyRepositories.Of(),
             Mock.Of<IStateSpanService>(),
-            new NeverSentUpstream(),
+            new NothingSentRecords(),
             NullLogger<TreatmentReadService>.Instance);
         var service = new TreatmentService(
             store,
             _decomposer.Object,
             Mock.Of<ITreatmentCache>(),
             Mock.Of<IDataEventSink<Treatment>>(),
-            NullLogger<TreatmentService>.Instance);
+            NullLogger<TreatmentService>.Instance,
+            new DocumentProcessingService(TimeProvider.System, NullLogger<DocumentProcessingService>.Instance));
 
         _publisher = new TreatmentPublisher(
             service,
-            Mock.Of<IBolusRepository>(),
-            Mock.Of<ICarbIntakeRepository>(),
-            Mock.Of<IBGCheckRepository>(),
-            Mock.Of<IBolusCalculationRepository>(),
-            Mock.Of<ITempBasalRepository>(),
+            TestLegacyRepositories.Of(),
             Mock.Of<IBasalInjectionRepository>(),
-            Mock.Of<INoteRepository>(),
-            Mock.Of<IDeviceEventRepository>(),
             Mock.Of<IPatientInsulinRepository>(),
             Mock.Of<IBasalRateResolver>(),
             Mock.Of<IPatientDeviceStamper>(),
-            Mock.Of<IAuditContext>(),
+            TestAuditHorizon.NeverPurged(),
+            new AuditContext(),
             new PublishSkipTally(),
             new SettableTenantAccessor(),
+            Mock.Of<IDocumentProcessingService>(),
             NullLogger<TreatmentPublisher>.Instance);
     }
 

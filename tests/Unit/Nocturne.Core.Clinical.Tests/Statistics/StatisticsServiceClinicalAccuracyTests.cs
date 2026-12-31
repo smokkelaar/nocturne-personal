@@ -79,7 +79,7 @@ public class StatisticsServiceClinicalAccuracyTests
 
     #endregion
 
-    #region GRI (Glycemic Risk Index) Tests
+    #region GRI (Glycemia Risk Index) Tests
 
     /// <summary>
     /// GRI formula: (3.0 × Hypo) + (1.6 × Hyper), where Hypo = VLow% + (0.8 × Low%)
@@ -771,7 +771,7 @@ public class StatisticsServiceClinicalAccuracyTests
     [Fact]
     public void AssessAgainstTargets_ElderlyPopulation_ShouldUseDifferentTargets()
     {
-        // Elderly has relaxed targets: TIR >= 50%, TBR <= 1%, VLow <= 0%
+        // Elderly has relaxed targets: TIR >= 50%, TBR <= 1%, and no goal for very low or time above range
         var analytics = CreateAnalyticsWithTIR(
             veryLow: 0, low: 0, target: 55, high: 35, veryHigh: 10, cv: 30
         );
@@ -782,8 +782,7 @@ public class StatisticsServiceClinicalAccuracyTests
         result.TIRAssessment.Status.Should().Be(TargetStatus.Met);
         // TBR 0% <= 1% → Met
         result.TBRAssessment.Status.Should().Be(TargetStatus.Met);
-        // TAR 45% <= 50% → Met
-        result.TARAssessment.Status.Should().Be(TargetStatus.Met);
+        result.TARAssessment.Status.Should().Be(TargetStatus.NotAssessed);
     }
 
     [Fact]

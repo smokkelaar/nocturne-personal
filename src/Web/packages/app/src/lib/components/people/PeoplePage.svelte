@@ -39,6 +39,7 @@
   import PeopleRoster from "./PeopleRoster.svelte";
   import PeopleRuleStrip from "./PeopleRuleStrip.svelte";
   import PeopleSearch from "./PeopleSearch.svelte";
+  import PeopleSortMenu from "./PeopleSortMenu.svelte";
   import PeopleTeamsLink from "./PeopleTeamsLink.svelte";
   import PeopleTabs from "./PeopleTabs.svelte";
   import PeopleViewsManager from "./PeopleViewsManager.svelte";
@@ -56,7 +57,6 @@
   import {
     EMPTY_QUERY,
     PLAIN,
-    hasFactFilter,
     hasUnsaved,
     isEmptyQuery,
     hasDefaultOrder,
@@ -77,7 +77,7 @@
     type Unsaved,
   } from "./people-query.js";
   import { DEFAULT_COLUMNS } from "./people-columns.js";
-  import { RULES_PENDING_REREAD_MS, followPeople } from "./people-overview.svelte.js";
+  import { RULES_PENDING_REREAD_MS, awaitsChecks, followPeople } from "./people-overview.svelte.js";
   import { rowsForGoals } from "./person-goals.svelte.js";
   import {
     VIEW_NAME_MAX_LENGTH,
@@ -111,7 +111,10 @@
   let unsaved = $state<Unsaved>(readUnsaved(address()));
   /** Why the page shows everyone in place of the group or view the address named. */
   let fellBack = $state<Fallback | null>(null);
-  /** How many reads of the groups, and of the views, are running after a tab named one they did not list. */
+  /**
+   * How many reads of the groups, and of the views, are running after a tab named one they did not
+   * list.
+   */
   let groupRereads = $state(0);
   let viewRereads = $state(0);
   const rereadingGroups = $derived(groupRereads > 0);
@@ -125,8 +128,13 @@
   const viewLimit = $derived(viewsQuery.current?.limit ?? 0);
   const atViewLimit = $derived(!!viewsQuery.current && views.length >= viewLimit);
   const viewId = $derived(viewOf(tab));
-  const openView = $derived(viewId ? views.find((summary) => summary.view.id === viewId) : undefined);
-  /** What the tab shows before any change: a view's saved query and lens. Null while a view is not read. */
+  const openView = $derived(
+    viewId ? views.find((summary) => summary.view.id === viewId) : undefined
+  );
+  /**
+   * What the tab shows before any change: a view's saved query and lens. Null while a view is not
+   * read.
+   */
   const own = $derived<Shown | null>(
     tab.kind === "view" ? (openView ? shownOfView(openView.view) : null) : PLAIN
   );
@@ -154,9 +162,7 @@
   const groupNotFound = $derived(errorStatus(overviewQuery?.error) === 404);
   // While the groups are read again, the group's 404 waits on them: the page then shows the group or
   // falls back to everyone, and neither is a failed read.
-  const loadError = $derived(
-    groupNotFound && rereadingGroups ? undefined : overviewQuery?.error
-  );
+  const loadError = $derived(groupNotFound && rereadingGroups ? undefined : overviewQuery?.error);
   setReadState({
     get disconnected() {
       return !!loadError;
@@ -236,13 +242,17 @@
   }
 
   const wallLocation = $derived.by(() => {
-    const url = withTabQuery(new URL(resolve("/(authenticated)/people/wall"), page.url.href), tab, changes);
+    const url = withTabQuery(
+      new URL(resolve("/(authenticated)/people/wall"), page.url.href),
+      tab,
+      changes
+    );
     return url.pathname + url.search;
   });
 
   /**
-   * Opens `next` as saved. Everyone and a group keep the lens and period the page shows, and the columns too unless
-   * they are a view's, which stay with the view.
+   * Opens `next` as saved. Everyone and a group keep the lens and period the page shows, and the
+   * columns too unless they are a view's, which stay with the view.
    */
   function choose(next: PeopleTab) {
     const columns =
@@ -250,7 +260,9 @@
         ? { columns: shown.columns, otherColumns: shown.otherColumns }
         : { columns: DEFAULT_COLUMNS[lens], otherColumns: undefined };
     const carried: Unsaved =
-      next.kind !== "view" && shown ? unsavedOf(PLAIN, { ...shown, query: EMPTY_QUERY, ...columns }) : {};
+      next.kind !== "view" && shown
+        ? unsavedOf(PLAIN, { ...shown, query: EMPTY_QUERY, ...columns })
+        : {};
     tab = next;
     unsaved = carried;
     fellBack = null;
@@ -292,7 +304,10 @@
     if (shown) change(withColumns(shown, columns));
   }
 
-  /** The period last shown in the Review lens, which the Now lens does not hold, for a return to Review. */
+  /**
+   * The period last shown in the Review lens, which the Now lens does not hold, for a return to
+   * Review.
+   */
   let lastReviewDays: ReviewDays | null = null;
 
   function showLens(nextLens: Lens) {
@@ -394,8 +409,8 @@
           : { status: "loading" }
   );
   /**
-   * The rows of the fresh answers to the current query: the overview, and under a review sort the review
-   * that orders it. Null while either is still the kept answer of an earlier query.
+   * The rows of the fresh answers to the current query: the overview, and under a review sort the
+   * review that orders it. Null while either is still the kept answer of an earlier query.
    */
   const freshRows = $derived(
     !freshData
@@ -407,9 +422,8 @@
           : null
   );
   /**
-   * The rows last shown from a fresh answer, with whether that answer was read
-   * with goals, and the tab and period they were read for. They stand in only
-   * there.
+   * The rows last shown from a fresh answer, with whether that answer was read with goals, and the
+   * tab and period they were read for. They stand in only there.
    */
   let lastRows = $state.raw<{
     place: string;
@@ -427,9 +441,8 @@
   });
   const keptRows = $derived(lastRows?.place === reviewPlace ? lastRows : null);
   /**
-   * The list waits on a fresh answer. It shows the rows kept for this tab and
-   * period in the order they had, or else the tab's own people, and states
-   * nothing it counted.
+   * The list waits on a fresh answer. It shows the rows kept for this tab and period in the order
+   * they had, or else the tab's own people, and states nothing it counted.
    */
   const stale = $derived(!!data && !freshRows);
   const shownRows = $derived(
@@ -437,19 +450,15 @@
       ? { rows: freshRows, withGoals: wantsGoals }
       : (keptRows ?? { rows: people, withGoals: overview.answeredWithGoals })
   );
-  const listed = $derived(
-    rowsForGoals(shownRows.rows, wantsGoals, shownRows.withGoals)
-  );
-  /** People still being checked for a data filter, whom the list leaves out until they are. */
+  const listed = $derived(rowsForGoals(shownRows.rows, wantsGoals, shownRows.withGoals));
+  /** People a filter leaves out only while it is still being checked for them. */
   const stillChecking = $derived(
-    hasFactFilter(query) && !stale
-      ? ((lens === "review" ? freshReview : freshData)?.peopleWithRulesPending ?? 0)
-      : 0
+    stale ? 0 : ((lens === "review" ? freshReview : freshData)?.peopleLeftOutPending ?? 0)
   );
 
   $effect(() => {
     const read = reviewQuery;
-    if (!read || (freshReview?.peopleWithRulesPending ?? 0) <= 0) return;
+    if (!read || !awaitsChecks(freshReview)) return;
     // A failed read shows through the query's error.
     const reread = setTimeout(() => void read.refresh().catch(() => {}), RULES_PENDING_REREAD_MS);
     return () => clearTimeout(reread);
@@ -588,19 +597,15 @@
   <title>People - Nocturne</title>
 </svelte:head>
 
-<div
-  class="@container container mx-auto space-y-6 p-4 @md:p-6"
->
+<div class="@container container mx-auto space-y-6 p-4 @md:p-6">
   <div class="flex flex-wrap items-center gap-x-3 gap-y-3">
-    <div
-      class="flex size-12 shrink-0 items-center justify-center rounded-xl bg-primary/10"
-    >
+    <div class="flex size-12 shrink-0 items-center justify-center rounded-xl bg-primary/10">
       <Users class="size-6 text-primary" aria-hidden="true" />
     </div>
     <div class="min-w-0 flex-1">
       <h1 id={headingId} bind:this={heading} tabindex="-1" class="text-2xl font-bold outline-none">
-          People
-        </h1>
+        People
+      </h1>
       <p class="text-sm text-muted-foreground">
         {#if stale}
           <span data-testid="people-updating">Updating the list…</span>
@@ -609,10 +614,8 @@
         {/if}
         {#if lens === "review"}
           {#if reviewData?.from && reviewData.to}
-            Statistics for {formatMediumDateRange(
-              new Date(reviewData.from),
-              new Date(reviewData.to)
-            )}.
+            Statistics for
+            {formatMediumDateRange(new Date(reviewData.from), new Date(reviewData.to))}.
           {/if}
         {:else if overview.live}
           Readings update as they arrive.
@@ -648,16 +651,22 @@
         {/if}
         {#if openView?.groupGone}
           <p class="text-sm text-muted-foreground" data-testid="people-view-group-gone">
-            This view has an "In a group" filter for a group you are no longer in. That filter matches no one.
+            This view has an "In a group" filter for a group you are no longer in. That filter
+            matches no one.
           </p>
         {/if}
         {#if openView?.teamGone}
           <p class="text-sm text-muted-foreground" data-testid="people-view-team-gone">
-            This view has a "Followed through a team" filter. You follow no one through that team, so that
-            filter matches no one.
+            This view has a "Followed through a team" filter. You follow no one through that team,
+            so that filter matches no one.
           </p>
         {/if}
-        <PeopleFilters filters={query.filters} groups={groupsQuery.current} onChange={filterBy} views={viewsControl}>
+        <PeopleFilters
+          filters={query.filters}
+          groups={groupsQuery.current}
+          onChange={filterBy}
+          views={viewsControl}
+        >
           {#snippet before()}
             <PeopleSearch value={query.search} onSearch={search} />
           {/snippet}
@@ -692,6 +701,13 @@
                   {/each}
                 </ToggleGroup.Root>
               {/if}
+              <PeopleSortMenu
+                sort={query.sort}
+                onSort={sortBy}
+                columns={shown.columns}
+                flaggedFirst={hasDefaultOrder({ ...query, sort: null })}
+                thresholds={reviewData?.thresholds}
+              />
               <PeopleColumnsMenu
                 {lens}
                 columns={shown.columns}
@@ -717,25 +733,25 @@
     <div class="space-y-6" aria-busy={stale ? "true" : undefined} data-testid="people-list">
       {#if loadError}
         <div class="space-y-2">
-          <p class="text-sm text-muted-foreground">
-            The list of people did not load.
-          </p>
-          <Button
-            variant="outline"
-            size="sm"
-            onclick={() => overviewQuery?.refresh()}
-          >
+          <p class="text-sm text-muted-foreground">The list of people did not load.</p>
+          <Button variant="outline" size="sm" onclick={() => overviewQuery?.refresh()}>
             Try again
           </Button>
         </div>
-      {:else if (!overviewQuery || overviewQuery.loading || rereadingGroups || rereadingViews) && !data}
+      {:else if
+        (!overviewQuery || overviewQuery.loading || rereadingGroups || rereadingViews) && !data
+      }
         <p class="text-sm text-muted-foreground">Loading…</p>
       {:else if data}
         {#if group && hiddenCount > 0 && !stale}
           <p class="text-sm text-muted-foreground"><HiddenInGroup count={hiddenCount} /></p>
         {/if}
         {#if people.length > 0 || !isEmptyQuery(query)}
-          <PeopleRuleStrip teams={data.ruleTeams ?? []} filters={query.filters} onFilter={filterBy} />
+          <PeopleRuleStrip
+            teams={data.ruleTeams ?? []}
+            filters={query.filters}
+            onFilter={filterBy}
+          />
         {/if}
         {#if people.length === 0 && stale}
           <!-- A kept answer with no one in it says nothing of the query being read. -->
@@ -774,20 +790,17 @@
         {:else}
           {#if review?.status === "failed"}
             <div class="flex flex-wrap items-center gap-3">
-              <p class="text-sm text-muted-foreground">
-                The statistics did not load.
-              </p>
-              <Button
-                variant="outline"
-                size="sm"
-                onclick={() => reviewQuery?.refresh()}
-              >
+              <p class="text-sm text-muted-foreground">The statistics did not load.</p>
+              <Button variant="outline" size="sm" onclick={() => reviewQuery?.refresh()}>
                 Try again
               </Button>
             </div>
           {/if}
           <div class="flex items-start gap-6" bind:clientWidth={contentWidth}>
-            <div class={["min-w-0 flex-1 transition-opacity", stale && "opacity-60"]} data-testid="people-rows">
+            <div
+              class={["min-w-0 flex-1 transition-opacity", stale && "opacity-60"]}
+              data-testid="people-rows"
+            >
               <PeopleRoster
                 bind:this={roster}
                 labelledby={headingId}
@@ -797,7 +810,6 @@
                 sort={query.sort}
                 onSort={sortBy}
                 split={tab.kind === "everyone" && hasDefaultOrder(query)}
-                flaggedFirst={hasDefaultOrder({ ...query, sort: null })}
                 selectedSlug={selected?.slug ?? null}
                 onSelect={select}
                 hrefFor={personLocation}
@@ -857,6 +869,7 @@
   groups={groupsQuery.current}
   onDeleting={(viewId) => (deletingView = viewId)}
   onDeleted={deleted}
+  thresholds={reviewData?.thresholds}
 />
 
 <Dialog.Root bind:open={naming}>
@@ -865,13 +878,14 @@
       <Dialog.Header>
         <Dialog.Title>Save as new view</Dialog.Title>
         <Dialog.Description>
-          The view keeps the search, the filters, the sort, the lens and the columns. Only you see your views.
+          The view keeps the search, the filters, the sort, the lens and the columns. Only you see
+          your views.
         </Dialog.Description>
       </Dialog.Header>
       {#if group}
         <p class="text-sm text-muted-foreground" data-testid="people-view-from-group">
-          A view starts from everyone you follow, not only this group. To keep to this group, add the
-          filter "In a group".
+          A view starts from everyone you follow, not only this group. To keep to this group, add
+          the filter "In a group".
         </p>
       {/if}
       <div class="space-y-1">
@@ -884,7 +898,9 @@
           bind:value={newName}
         />
         {#if nameError}
-          <p id="people-view-name-error" class="text-sm text-destructive" role="alert">{nameError}</p>
+          <p id="people-view-name-error" class="text-sm text-destructive" role="alert">
+            {nameError}
+          </p>
         {/if}
       </div>
       <Dialog.Footer>

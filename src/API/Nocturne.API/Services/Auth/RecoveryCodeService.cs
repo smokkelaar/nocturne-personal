@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.Cryptography.KeyDerivation;
 using Nocturne.Core.Contracts.Auth;
+using Nocturne.Infrastructure.Data;
+using Nocturne.Infrastructure.Data.Repositories;
 
 namespace Nocturne.API.Services.Auth;
 
@@ -28,21 +30,31 @@ public class RecoveryCodeService : IRecoveryCodeService
     private static readonly byte[] DummySalt = RandomNumberGenerator.GetBytes(SaltSize);
 
     private readonly IRecoveryCodeRepository _codes;
+    private readonly IPasskeyCredentialRepository _passkeys;
     private readonly Func<string, byte[], byte[]> _derive;
 
-    public RecoveryCodeService(IRecoveryCodeRepository codes)
-        : this(codes, Derive)
+    public RecoveryCodeService(IRecoveryCodeRepository codes, IPasskeyCredentialRepository passkeys)
+        : this(codes, passkeys, Derive)
     {
     }
 
-    internal RecoveryCodeService(IRecoveryCodeRepository codes, Func<string, byte[], byte[]> derive)
+    internal RecoveryCodeService(
+        IRecoveryCodeRepository codes, IPasskeyCredentialRepository passkeys, Func<string, byte[], byte[]> derive)
     {
         _codes = codes ?? throw new ArgumentNullException(nameof(codes));
+        _passkeys = passkeys ?? throw new ArgumentNullException(nameof(passkeys));
         _derive = derive;
     }
 
     /// <inheritdoc />
     public async Task<List<string>> GenerateCodesAsync(Guid subjectId)
+    {
+        var (codes, hashes) = NewCodes();
+        await _codes.ReplaceAsync(subjectId, hashes, DateTime.UtcNow, CancellationToken.None);
+        return codes;
+    }
+
+    private (List<string> Codes, List<string> Hashes) NewCodes()
     {
         var codes = new List<string>(CodeCount);
         var hashes = new List<string>(CodeCount);
@@ -54,19 +66,27 @@ public class RecoveryCodeService : IRecoveryCodeService
             hashes.Add(Hash(NormalizeCode(code)));
         }
 
-        await _codes.ReplaceAsync(subjectId, hashes, DateTime.UtcNow, CancellationToken.None);
-
-        return codes;
+        return (codes, hashes);
     }
 
     /// <inheritdoc />
-    public async Task<List<string>?> GenerateFirstCodesAsync(Guid subjectId) =>
-        await _codes.AnyAsync(subjectId, CancellationToken.None)
-            ? null
-            : await GenerateCodesAsync(subjectId);
+    public async Task<List<string>?> GenerateFirstCodesAsync(Guid subjectId)
+    {
+        if (await _codes.AnyAsync(subjectId, CancellationToken.None))
+            return null;
+
+        var (codes, hashes) = NewCodes();
+        return await _codes.StoreFirstAsync(subjectId, hashes, DateTime.UtcNow, CancellationToken.None) ? codes : null;
+    }
 
     /// <inheritdoc />
-    public async Task<bool> VerifyAndConsumeAsync(Guid? subjectId, string code)
+    public async Task<List<string>?> GenerateFirstCodesForSignInAsync(Guid subjectId, bool showsRecoveryCodes) =>
+        showsRecoveryCodes && await _passkeys.CountAsync(subjectId, CancellationToken.None) > 0
+            ? await GenerateFirstCodesAsync(subjectId)
+            : null;
+
+    /// <inheritdoc />
+    public async Task<bool> VerifyAndConsumeAsync(Guid? subjectId, string code, Func<Guid, Task<bool>>? spend = null)
     {
         var live = await _codes.GetLiveAsync(subjectId ?? Guid.Empty, CancellationToken.None);
 
@@ -85,17 +105,19 @@ public class RecoveryCodeService : IRecoveryCodeService
             }
         }
 
-        if (matchedId is null)
+        if (matchedId is not { } verified)
         {
             return false;
         }
 
-        return await _codes.TryConsumeAsync(matchedId.Value, DateTime.UtcNow, CancellationToken.None);
+        return spend is null
+            ? await _codes.TryConsumeAsync(verified, DateTime.UtcNow, CancellationToken.None)
+            : await spend(verified);
     }
 
     /// <inheritdoc />
-    public Task InvalidateAllAsync(Guid subjectId) =>
-        _codes.InvalidateLiveAsync(subjectId, DateTime.UtcNow, CancellationToken.None);
+    public Task InvalidateAllAsync(Guid subjectId, DbUnitOfWork? unit = null) =>
+        (unit is null ? _codes : new RecoveryCodeRepository(unit)).InvalidateLiveAsync(subjectId, DateTime.UtcNow, CancellationToken.None);
 
     /// <inheritdoc />
     public Task<int> GetRemainingCountAsync(Guid subjectId) =>

@@ -14,7 +14,7 @@
   import { describeSubmitError } from "#lib/forms/submit-error.js";
 
   const canManage = $derived(
-    satisfiesScope(page.data.effectivePermissions ?? [], "members.manage"),
+    satisfiesScope(page.data.effectivePermissions ?? [], "members.manage")
   );
 
   const settingsQuery = $derived(canManage ? getMembershipRequestSettings() : null);
@@ -36,10 +36,7 @@
     try {
       await setMembershipRequestSettings({ allowRequests: v });
     } catch (err) {
-      errorMessage = describeSubmitError(
-        err,
-        "Could not update membership requests. Try again."
-      );
+      errorMessage = describeSubmitError(err, "Could not update membership requests. Try again.");
     } finally {
       busy = false;
       pendingAllow = null;
@@ -60,9 +57,9 @@
       <div class="min-w-0 flex-1">
         <h2 class="text-lg font-semibold">Membership requests</h2>
         <p class="mt-0.5 max-w-prose text-sm text-muted-foreground">
-          Let anyone who reaches your profile ask to become a member. This works
-          when public access is on or off. Requests never grant access
-          automatically. Each request waits in your queue for approval.
+          Let anyone who reaches your profile ask to become a member. This works when public access
+          is on or off. Requests never grant access automatically. Each request waits in your queue
+          for approval.
         </p>
         {#if errorMessage}
           <p class="mt-2 text-sm text-destructive">{errorMessage}</p>
@@ -83,9 +80,7 @@
         <Info class="h-3.5 w-3.5 shrink-0" />
         <span>
           Approved requests join with the role you choose at review.
-          <strong class="font-medium text-foreground">
-            {pendingCount} pending right now.
-          </strong>
+          <strong class="font-medium text-foreground">{pendingCount} pending right now.</strong>
         </span>
       </div>
     {/if}

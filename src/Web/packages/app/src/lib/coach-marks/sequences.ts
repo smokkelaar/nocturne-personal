@@ -4,6 +4,9 @@ import type { LoopAnalysisPage } from "#lib/components/reports/loop-analysis/loo
 /** Set by the authenticated layout once the tenant has finished the onboarding core. */
 export const ONBOARDING_CORE_GATE = "onboarding-core";
 
+/** Set by the authenticated layout for a viewer who may read glucose. */
+export const GLUCOSE_READ_GATE = "glucose-read";
+
 /**
  * Who reads the app shell: an account holder, a guest link session, or the anonymous viewer of a
  * public share. Each tour is written for one of them and shown to no other.
@@ -32,11 +35,7 @@ export const sequences: Record<string, SequenceDefinition & { audience: CoachAud
     audience: "member",
     priority: 200,
     prerequisite: ONBOARDING_CORE_GATE,
-    steps: [
-      "quick-tour.current-bg",
-      "quick-tour.chart",
-      "quick-tour.widgets",
-    ],
+    steps: ["quick-tour.current-bg", "quick-tour.chart", "quick-tour.widgets"],
   },
   // Started by the legacy age conversion dialog once it closes, never organically: shown on its own,
   // it would open over that dialog as the new pill mounts, and show its settings steps to users with
@@ -124,10 +123,11 @@ export const sequences: Record<string, SequenceDefinition & { audience: CoachAud
     steps: ["guest-tour.access", "guest-tour.chart", "guest-tour.reports"],
   },
   // A public share has no account behind it and may be opened by anyone: the tour says only what
-  // the page shows.
+  // the page shows. Every step describes glucose readings, which a share need not include.
   "share-tour": {
     audience: "share",
     priority: 200,
+    prerequisite: GLUCOSE_READ_GATE,
     steps: ["share-tour.reading", "share-tour.chart"],
   },
 };
@@ -136,4 +136,7 @@ export const sequences: Record<string, SequenceDefinition & { audience: CoachAud
 export const loopAnalysisTour = (page: LoopAnalysisPage) => `loop-analysis-${page}`;
 
 /** What a replay on a Loop Analysis page shows: the shared header, then the page's own tour. */
-export const loopAnalysisReplay = (page: LoopAnalysisPage) => ["loop-analysis-pages", loopAnalysisTour(page)];
+export const loopAnalysisReplay = (page: LoopAnalysisPage) => [
+  "loop-analysis-pages",
+  loopAnalysisTour(page),
+];

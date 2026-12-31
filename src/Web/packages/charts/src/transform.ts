@@ -1,15 +1,16 @@
 import type { DashboardChartDataDto } from "./dto.js";
 import { resolveChartColor, getGlucoseColor } from "./colors.js";
 import { resolveChartThresholds } from "./thresholds.js";
+import { drawnBasal } from "./view/basal-presentation.js";
 
 /**
- * Transform the API's DashboardChartData into the shape consumed by chart
- * components. Converts mills timestamps to Date objects and resolves chart
- * colors to CSS variables. Glucose values are kept in mg/dL — unit conversion
- * to mmol/L is applied at the display layer (Y-axis labels, tooltips).
+ * Transform the API's DashboardChartData into the shape consumed by chart components. Converts
+ * mills timestamps to Date objects and resolves chart colors to CSS variables. Glucose values are
+ * kept in mg/dL; unit conversion to mmol/L is applied at the display layer (Y-axis labels,
+ * tooltips).
  *
- * This is the single source of truth for API → chart component transformation.
- * Used by both the remote function (client-side fetch) and SSR page load.
+ * This is the single source of truth for API → chart component transformation. Used by both the
+ * remote function (client-side fetch) and SSR page load.
  */
 export function transformChartData(data: DashboardChartDataDto) {
   const mapSpans = (spans: typeof data.pumpModeSpans) =>
@@ -26,21 +27,36 @@ export function transformChartData(data: DashboardChartDataDto) {
     }));
 
   const thresholds = resolveChartThresholds(data.thresholds);
+  const toGlucosePoint = (p: NonNullable<typeof data.glucoseData>[number]) => ({
+    time: new Date(p.time ?? 0),
+    sgv: p.sgv ?? 0,
+    direction: p.direction,
+    dataSource: p.dataSource,
+    startsRun: p.startsRun === true,
+    ...(p.outsideSensorRange ? { outsideSensorRange: p.outsideSensorRange } : {}),
+    color: getGlucoseColor(p.sgv ?? 0, thresholds),
+  });
 
   return {
     iobSeries: (data.iobSeries ?? []).map((p) => ({
       time: new Date(p.timestamp ?? 0),
       value: p.value ?? null,
+      ...(p.extendedBolusCountedWhole ? { extendedBolusCountedWhole: true } : {}),
     })),
     cobSeries: (data.cobSeries ?? []).map((p) => ({
       time: new Date(p.timestamp ?? 0),
       value: p.value ?? null,
     })),
-    basalSeries: (data.basalSeries ?? []).map((p) => ({
+    basalSeries: (data.basalSeries ?? []).map(drawnBasal).map((p) => ({
       timestamp: p.timestamp,
       rate: p.rate,
       scheduledRate: p.scheduledRate,
+      extendedBolusRate: p.extendedBolusRate,
       origin: p.origin,
+      countedByBolus: p.countedByBolus && {
+        insulin: p.countedByBolus.insulin ?? 0,
+        time: new Date(p.countedByBolus.time ?? 0),
+      },
       fillColor: resolveChartColor(p.fillColor ?? "insulin-basal"),
       strokeColor: resolveChartColor(p.strokeColor ?? "insulin-basal"),
     })),
@@ -48,15 +64,12 @@ export function transformChartData(data: DashboardChartDataDto) {
     maxIob: data.maxIob,
     minIob: data.minIob,
     maxCob: data.maxCob,
-    noInsulinActionTime: data.noInsulinActionTime === true,
+    iobMissingSettings: data.iobMissingSettings ?? [],
+    cobMissingSettings: data.cobMissingSettings ?? [],
 
-    glucoseData: (data.glucoseData ?? []).map((p) => ({
-      time: new Date(p.time ?? 0),
-      sgv: p.sgv ?? 0,
-      direction: p.direction,
-      dataSource: p.dataSource,
-      color: getGlucoseColor(p.sgv ?? 0, thresholds),
-    })),
+    glucoseData: (data.glucoseData ?? []).map(toGlucosePoint),
+    invalidGlucoseData: (data.invalidGlucoseData ?? []).map(toGlucosePoint),
+    glucoseGapLimitMinutes: data.glucoseGapLimitMinutes ?? 0,
     thresholds,
 
     bolusMarkers: (data.bolusMarkers ?? []).map((m) => ({
@@ -80,11 +93,24 @@ export function transformChartData(data: DashboardChartDataDto) {
       insulinName: m.insulinName,
     })),
 
+    fluidMarkers: (data.fluidMarkers ?? []).map((m) => ({
+      time: new Date(m.time ?? 0),
+      volumeMl: m.volumeMl ?? 0,
+    })),
+
     bgCheckMarkers: (data.bgCheckMarkers ?? []).map((m) => ({
       time: new Date(m.time ?? 0),
       glucose: m.glucose ?? 0,
       glucoseType: m.glucoseType,
       treatmentId: m.treatmentId,
+    })),
+
+    notes: (data.notes ?? []).map((n) => ({
+      id: n.id ?? "",
+      time: new Date(n.time ?? 0),
+      text: n.text ?? "",
+      author: n.author,
+      standsAlone: n.standsAlone === true,
     })),
 
     pumpModeSpans: mapSpans(data.pumpModeSpans),
@@ -99,8 +125,9 @@ export function transformChartData(data: DashboardChartDataDto) {
       reason: t.reason ?? null,
     })),
     activitySpans: mapSpans(data.activitySpans),
+    dataExclusionSpans: mapSpans(data.dataExclusionSpans),
     tempBasalSpans: mapSpans(data.tempBasalSpans),
-    basalDeliverySpans: (data.basalDeliverySpans ?? []).map((s) => ({
+    basalDeliverySpans: (data.basalDeliverySpans ?? []).map(drawnBasal).map((s) => ({
       ...s,
       startTime: new Date(s.startMills ?? 0),
       endTime: s.endMills != null ? new Date(s.endMills) : null,

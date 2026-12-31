@@ -1,16 +1,13 @@
 <script lang="ts">
-  import {
-    Card,
-    CardContent,
-    CardHeader,
-    CardTitle,
-  } from "#lib/components/ui/card/index.js";
+  import { Card, CardContent, CardHeader, CardTitle } from "#lib/components/ui/card/index.js";
   import * as Collapsible from "#lib/components/ui/collapsible/index.js";
   import { Badge } from "#lib/components/ui/badge/index.js";
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import ChevronRight from "@lucide/svelte/icons/chevron-right";
+  import { supplyCategoryLabel } from "./packing-labels.svelte";
   import SupplyItem from "./supply-item.svelte";
   import type { SupplyCategoryConfig } from "./packing-config";
+  import type { DeviceRenewalInterval } from "#lib/api/index.js";
   import type { Component } from "svelte";
   import { plural } from "#lib/utils/plural.js";
 
@@ -24,12 +21,18 @@
     icon: Component<{ class?: string }>;
     tripDays: number;
     avgTdd: number | null;
-    eventIntervals: Record<string, number>;
+    renewalIntervals: DeviceRenewalInterval[];
     itemStates: ItemState[];
   }
 
-  const { config, icon: Icon, tripDays, avgTdd, eventIntervals, itemStates = $bindable([]) }: Props =
-    $props();
+  const {
+    config,
+    icon: Icon,
+    tripDays,
+    avgTdd,
+    renewalIntervals,
+    itemStates = $bindable([]),
+  }: Props = $props();
 
   let expanded = $state(true);
 
@@ -38,13 +41,8 @@
   );
 
   function getHintInterval(item: SupplyCategoryConfig["items"][number]): number | null {
-    if (!item.hintEventTypes) return null;
-    for (const eventType of item.hintEventTypes) {
-      if (eventIntervals[eventType] != null) {
-        return eventIntervals[eventType];
-      }
-    }
-    return null;
+    if (!item.hintRenewal) return null;
+    return renewalIntervals.find((i) => i.renewal === item.hintRenewal)?.averageDays ?? null;
   }
 </script>
 
@@ -55,7 +53,7 @@
         <div class="flex items-center justify-between">
           <CardTitle class="flex items-center gap-2 text-sm font-semibold">
             <Icon class="h-4 w-4 text-muted-foreground" />
-            {config.label}
+            {supplyCategoryLabel(config.id)}
             {#if categoryTotal > 0}
               <Badge variant="secondary" class="tabular-nums">
                 {plural(categoryTotal, ["# item", "# items"])}

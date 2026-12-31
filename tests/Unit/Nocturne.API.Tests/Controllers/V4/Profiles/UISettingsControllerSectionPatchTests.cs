@@ -1,3 +1,4 @@
+using Nocturne.Core.Models;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -139,10 +140,23 @@ public class UISettingsControllerSectionPatchTests
         var database = NewDatabase();
         var controller = NewController(database);
 
-        var result = await controller.PatchFeatures(body);
+        var act = () => controller.PatchFeatures(body);
 
-        StatusOf(result.Result).Should().Be(StatusCodes.Status400BadRequest);
+        await act.Should().ThrowAsync<InputRefusedException>();
         (await Rows(database)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ALongUnknownPatchKey_IsQuotedCutToTheBoundInTheRefusal()
+    {
+        var controller = NewController();
+        var key = new string('k', 500);
+
+        var act = () => controller.PatchFeatures("{\"" + key + "\":{\"enabled\":true}}");
+
+        (await act.Should().ThrowAsync<InputRefusedException>()).Which.Message
+            .Should().Contain($"{new string('k', 61)}... is not a property of")
+            .And.NotContain(new string('k', 62));
     }
 
     [Fact]
@@ -150,10 +164,10 @@ public class UISettingsControllerSectionPatchTests
     {
         var controller = NewController();
 
-        var result = await controller.PatchNotifications(
+        var act = () => controller.PatchNotifications(
             """{"alarmConfiguration":{"profiles":[{"Id":"low"}]}}""");
 
-        StatusOf(result.Result).Should().Be(StatusCodes.Status400BadRequest);
+        await act.Should().ThrowAsync<InputRefusedException>();
     }
 
     [Fact]
@@ -182,8 +196,6 @@ public class UISettingsControllerSectionPatchTests
 
         await act.Should().ThrowAsync<Exception>();
     }
-
-    private static int? StatusOf(IActionResult? result) => (result as ObjectResult)?.StatusCode;
 
     /// <summary>The non-null JSON columns of the tenant's UI settings row, by property name.</summary>
     private static async Task<Dictionary<string, string?>> Rows(NocturneDbContext db)

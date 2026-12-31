@@ -1,6 +1,8 @@
 <script lang="ts">
   import { BolusType2 } from "../enums.js";
+  import { getChartContext } from "layerchart";
   import { getGlucoseChartContext } from "../context.svelte.js";
+  import { markerHover } from "../marker-hover.js";
   import {
     bolusMarkerPoints,
     BOLUS_LABEL_Y,
@@ -11,6 +13,7 @@
   import { formatDose, type TreatmentBubble } from "../view/nightscout-sizing.js";
 
   interface Props {
+    time: Date;
     xPos: number;
     yPos: number;
     insulin: number;
@@ -20,8 +23,8 @@
     treatmentId: string;
     onMarkerClick: (treatmentId: string) => void;
     /**
-     * Whether to draw the units label. The track turns it off where the text
-     * would collide with a neighbour's; the glyph itself always draws.
+     * Whether to draw the units label. The track turns it off where the text would collide with a
+     * neighbour's; the glyph itself always draws.
      */
     showLabel?: boolean;
     /** Laid out for paper: the label prints larger and in ink. */
@@ -38,6 +41,7 @@
   }
 
   let {
+    time,
     xPos,
     yPos,
     insulin,
@@ -60,9 +64,11 @@
   // override draws outlined *and* tall, where the two used to be exclusive
   // branches and the override silhouette won.
   const ctx = getGlucoseChartContext();
+  const chartCtx = getChartContext();
+  const hover = $derived(markerHover(chartCtx, ctx, time));
 
   const isAutomatic = $derived(
-    bolusType === BolusType2.AutomaticBolus || bolusType === BolusType2.Smb,
+    bolusType === BolusType2.AutomaticBolus || bolusType === BolusType2.Smb
   );
 
   const height = $derived(isOverride ? MARKER_HEIGHT_OVERRIDE : MARKER_HEIGHT);
@@ -74,12 +80,19 @@
 <g
   transform="translate({xPos}, {yPos})"
   onclick={() => onMarkerClick(treatmentId)}
+  onpointerenter={hover.onpointerenter}
+  onpointermove={hover.onpointermove}
   class="cursor-pointer"
 >
   {#if shape === "bubble" && bubble}
     {@const r = bubble.radius}
     {#if outlineCarbHalf}
-      <path d="M {-r} 0 A {r} {r} 0 0 1 {r} 0 Z" fill="none" class="stroke-carbs" stroke-width="1" />
+      <path
+        d="M {-r} 0 A {r} {r} 0 0 1 {r} 0 Z"
+        fill="none"
+        class="stroke-carbs"
+        stroke-width="1"
+      />
     {/if}
     <path d="M {r} 0 A {r} {r} 0 0 1 {-r} 0 Z" class="fill-insulin-bolus" />
     {#if showLabel}

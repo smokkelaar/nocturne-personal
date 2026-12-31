@@ -25,6 +25,13 @@ public static class ColumnLengths
         public const int EventType = 256;
     }
 
+    /// <summary>The columns of a physical device that identify it.</summary>
+    public static class Device
+    {
+        public const int Type = 128;
+        public const int Serial = 128;
+    }
+
     /// <summary>The string columns of an APS snapshot that a client sets.</summary>
     public static class ApsSnapshot
     {
@@ -47,6 +54,21 @@ public static class ColumnLengths
         public const int StartDate = 50;
     }
 
+    /// <summary>The string columns of a remote-control registration that a client sets.</summary>
+    public static class RemoteControlRegistration
+    {
+        public const int DeviceToken = 512;
+        public const int BundleIdentifier = 256;
+        public const int TeamId = 64;
+        public const int ScheduledSwitchesFingerprint = 256;
+    }
+
+    /// <summary>The string columns of a profile activation that a client sets.</summary>
+    public static class ProfileActivation
+    {
+        public const int EnteredBy = 256;
+    }
+
     /// <summary>The string columns of a sleep session.</summary>
     public static class SleepSession
     {
@@ -56,19 +78,38 @@ public static class ColumnLengths
         public const int OriginalId = 255;
     }
 
-    /// <summary>The string columns of a system event.</summary>
     /// <summary>The string column of a page view count.</summary>
     public static class PageViewCount
     {
         public const int RouteId = 200;
     }
 
+    /// <summary>The string columns of a system event.</summary>
     public static class SystemEvent
     {
         public const int Code = 100;
         public const int Description = 1000;
         public const int Source = 50;
         public const int OriginalId = 255;
+    }
+
+    /// <summary>The string columns of a settings document.</summary>
+    public static class Settings
+    {
+        public const int Key = 500;
+        public const int CreatedAt = 50;
+
+        /// <summary>The <c>app</c>, <c>device</c> and <c>entered_by</c> columns.</summary>
+        public const int Provenance = 200;
+    }
+
+    /// <summary>The string columns of an AID configuration.</summary>
+    public static class AidConfiguration
+    {
+        public const int Source = 32;
+
+        /// <summary>The version, plugin and pump columns, and the longest text a setting keeps.</summary>
+        public const int Name = 256;
     }
 
     /// <summary>The string columns of a food.</summary>
@@ -164,6 +205,12 @@ public static class ColumnLengths
         public const int Preset = 32;
     }
 
+    /// <summary>The string columns of an alert rule's channel.</summary>
+    public static class AlertRuleChannel
+    {
+        public const int Destination = 512;
+    }
+
     /// <summary>The string columns of an in-app notification.</summary>
     public static class InAppNotification
     {
@@ -201,6 +248,15 @@ public static class ColumnLengths
         public const int Notes = 4096;
     }
 
+    /// <summary>The string columns of a site placement.</summary>
+    public static class SitePlacement
+    {
+        public const int Kind = 32;
+        public const int BodySite = 64;
+        public const int Orientation = 32;
+        public const int RawText = 256;
+    }
+
     /// <summary>The string columns of a pump snapshot.</summary>
     public static class PumpSnapshot
     {
@@ -210,6 +266,7 @@ public static class ColumnLengths
         public const int PumpStatus = 64;
         public const int PumpMode = 64;
         public const int Clock = 64;
+        public const int ActiveProfileName = 256;
     }
 
     /// <summary>The string columns of a body weight sample.</summary>
@@ -245,8 +302,15 @@ public static class ColumnLengths
         public const int ConnectorSource = 50;
         public const int ExternalEntryId = 255;
         public const int ExternalFoodId = 255;
+        public const int FoodName = Food.Name;
         public const int MealName = 50;
         public const int ServingDescription = 100;
+
+        /// <summary>A nutrient's name in the jsonb nutrient list: no column, a bound so one entry cannot bloat the row.</summary>
+        public const int NutrientName = 64;
+
+        /// <summary>A nutrient's unit in the jsonb nutrient list.</summary>
+        public const int NutrientUnit = 16;
     }
 
     /// <summary>The string columns of a timezone timeline entry.</summary>
@@ -259,6 +323,13 @@ public static class ColumnLengths
     public static class AlertExcursion
     {
         public const int AcknowledgedBy = 256;
+        public const int AcknowledgedApp = 256;
+    }
+
+    /// <summary>The string columns of a member's mute of an alert excursion.</summary>
+    public static class AlertExcursionMute
+    {
+        public const int App = AlertExcursion.AcknowledgedApp;
     }
 
     /// <summary>The string columns of an alert delivery.</summary>
@@ -266,6 +337,8 @@ public static class ColumnLengths
     {
         public const int PlatformMessageId = 256;
         public const int PlatformThreadId = 256;
+        public const int LastError = 1000;
+        public const int FallbackReason = 32;
     }
 
     /// <summary>The string columns of a coach mark state.</summary>
@@ -280,24 +353,9 @@ public static class ColumnLengths
         public const int SetupStripDismissedRevision = 64;
     }
 
-    /// <summary>The string columns of a discrepancy analysis.</summary>
-    public static class DiscrepancyAnalysis
+    /// <summary>The string columns of a migration run.</summary>
+    public static class MigrationRun
     {
-        public const int TraceId = 128;
-        public const int RequestMethod = 10;
-        public const int RequestPath = 2048;
-        public const int Summary = 1000;
-        public const int SelectedResponseTarget = 50;
-        public const int SelectionReason = 500;
-        public const int ErrorMessage = 2000;
-    }
-
-    /// <summary>The string columns of a discrepancy detail.</summary>
-    public static class DiscrepancyDetail
-    {
-        public const int Field = 500;
-        public const int NightscoutValue = 2000;
-        public const int NocturneValue = 2000;
-        public const int Description = 1000;
+        public const int SourceDescription = 512;
     }
 }

@@ -84,8 +84,10 @@ internal sealed class ViewerFlagRules(
             held.Add(new HeldRule(rule, condition, team, people));
     }
 
-    /// <summary>The reason a rule gives for a judgement: a match, or too little data that matched; else none.</summary>
-    /// <param name="team">The team that holds the rule; null for the viewer's own.</param>
+    /// <summary>
+    /// The reason a rule gives for a judgement: a match, or too little data that matched; else none.
+    /// <paramref name="team"/> is the team that holds the rule; null for the viewer's own.
+    /// </summary>
     internal static TenantOverviewAttention? ReasonOf(
         FlagRule rule, TenantOverviewRuleTeam? team, FlagFactCondition condition, FlagJudgement judgement)
     {
@@ -94,6 +96,7 @@ internal sealed class ViewerFlagRules(
             return null;
 
         var range = condition.Fact.Range;
+        var edges = condition.Fact is { Band: { } band, OwnRange: false } ? FlagJudgement.EdgesOf(band, judgement.ConsensusRange) : null;
         return new TenantOverviewAttention(TenantOverviewAttentionKind.FlagRule, rule.Level)
         {
             Rule = new TenantOverviewRuleReason(
@@ -104,6 +107,7 @@ internal sealed class ViewerFlagRules(
                 rule.Field,
                 condition.Field.Label,
                 condition.Field.Unit,
+                condition.Glucose,
                 range == ReportRangeFamily.None ? null : EnumWireNames<ReportRangeFamily>.Of(range),
                 value,
                 rule.Comparison,
@@ -112,7 +116,8 @@ internal sealed class ViewerFlagRules(
                 judgement.Window is { } window ? DateTimeOffset.FromUnixTimeMilliseconds(window.From).UtcDateTime : null,
                 judgement.Window is { } until ? DateTimeOffset.FromUnixTimeMilliseconds(until.To).UtcDateTime : null,
                 judgement.Bound is { } bound ? new TenantOverviewRuleBound(bound.Low, bound.High, bound.VariesOverDay) : null,
-                tooLittle ? judgement.Coverage : null),
+                tooLittle ? judgement.Coverage : null,
+                edges is null ? null : new TenantOverviewRuleBand(edges.FromMgdl, edges.ToMgdl)),
         };
     }
 
@@ -135,10 +140,16 @@ internal sealed class ViewerFlagRules(
         TenantOverviewRuleReason reason) =>
         (reason.Dataset, reason.Field, reason.Days, reason.Comparison, reason.RuleValue);
 
-    /// <param name="People">The sites the rule applies to; null for the viewer's own rule, which applies to everyone.</param>
+    /// <summary>
+    /// A rule to judge people by, and the sites it applies to. <paramref name="Team"/> and <paramref name="People"/> are
+    /// null for the viewer's own rule, which applies to everyone.
+    /// </summary>
     private sealed record HeldRule(FlagRule Rule, FlagFactCondition Condition, TenantOverviewRuleTeam? Team, IReadOnlySet<Guid>? People);
 
-    /// <param name="filters">The condition of each fact filter, in order; null for one whose fact no longer checks.</param>
+    /// <summary>
+    /// One read's rules and filters. <paramref name="filters"/> has the condition of each fact filter, in order; null for
+    /// one whose fact no longer checks.
+    /// </summary>
     private sealed class Run(
         IReadOnlyList<HeldRule> held,
         IReadOnlyList<FlagFactCondition?> filters,
@@ -162,7 +173,8 @@ internal sealed class ViewerFlagRules(
             OnBoardFigures? onBoard,
             CancellationToken ct,
             IReadOnlyList<Goal>? goals = null,
-            DateOnly? today = null)
+            DateOnly? today = null,
+            decimal? glucoseRate = null)
         {
             var inForce = goals is null
                 ? null
@@ -180,7 +192,7 @@ internal sealed class ViewerFlagRules(
                 return new ViewerJudgement([], checkable) { Goals = inForce?.Of(new FlagPersonJudging(FlagPersonState.Judged, []), today) };
 
             var judged = await judging.JudgeAsync(
-                person, personScope, new FlagLiveReads(latest, activeTrackers, pump, onBoard), [.. ruled, .. filtered], ct, own);
+                person, personScope, new FlagLiveReads(latest, activeTrackers, pump, onBoard, glucoseRate), [.. ruled, .. filtered], ct, own);
             var stated = inForce?.Of(judged, today);
             if (judged.State != FlagPersonState.Judged)
                 return new ViewerJudgement([], filters.Count == 0) { Goals = stated };

@@ -116,6 +116,8 @@ public class InAppNotificationRepository : IInAppNotificationRepository
         {
             await db.LockForTransactionAsync(
                 SourceLockClass, $"{db.TenantId}|{notification.UserId}|{notification.Type}|{notification.SourceId}", token);
+            if (!await NoticeNamedSubjects.HoldAsync(db, notification, token))
+                return null;
             if (await db.InAppNotifications.AnyAsync(
                     n => n.UserId == notification.UserId
                          && n.Type == notification.Type
@@ -144,6 +146,9 @@ public class InAppNotificationRepository : IInAppNotificationRepository
         CancellationToken cancellationToken = default
     )
     {
+        foreach (var notification in notifications)
+            NotificationSubjectNaming.RequireTypeNamesNoOne(notification.Type);
+
         await using var db = await _contexts.CreateAsync(cancellationToken);
         await db.ExecuteInTransactionAsync(async token =>
         {
@@ -224,13 +229,15 @@ public class InAppNotificationRepository : IInAppNotificationRepository
     /// <inheritdoc />
     public virtual async Task<IReadOnlyList<InAppNotification>> MarkAllAsReadAsync(
         string userId,
+        IReadOnlyCollection<string> excludedTypes,
         CancellationToken cancellationToken = default
     )
     {
+        var excluded = excludedTypes.ToArray();
         await using var db = await _contexts.CreateAsync(cancellationToken);
         var unread = await db
             .InAppNotifications
-            .Where(n => n.UserId == userId && !n.IsArchived && n.ReadAt == null)
+            .Where(n => n.UserId == userId && !n.IsArchived && n.ReadAt == null && !excluded.Contains(n.Type))
             .ToListAsync(cancellationToken);
 
         if (unread.Count == 0)
@@ -252,6 +259,19 @@ public class InAppNotificationRepository : IInAppNotificationRepository
         await using var db = await _contexts.CreateAsync(cancellationToken);
         var rows = await db.InAppNotifications
             .Where(n => n.UserId == userId && n.Source == source && !n.IsArchived)
+            .OrderBy(n => n.CreatedAt)
+            .ThenBy(n => n.Id)
+            .ToListAsync(cancellationToken);
+        return [.. rows.Select(InAppNotificationMapper.ToDomain)];
+    }
+
+    /// <inheritdoc />
+    public virtual async Task<IReadOnlyList<InAppNotification>> GetEveryonesActiveBySourceAsync(
+        string source, CancellationToken cancellationToken = default)
+    {
+        await using var db = await _contexts.CreateAsync(cancellationToken);
+        var rows = await db.InAppNotifications
+            .Where(n => n.Source == source && !n.IsArchived)
             .OrderBy(n => n.CreatedAt)
             .ThenBy(n => n.Id)
             .ToListAsync(cancellationToken);

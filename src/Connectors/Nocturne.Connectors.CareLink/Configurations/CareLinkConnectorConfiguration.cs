@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Nocturne.Connectors.Core.Extensions;
 using Nocturne.Connectors.Core.Models;
 using Nocturne.Core.Constants;
@@ -9,6 +10,7 @@ namespace Nocturne.Connectors.CareLink.Configurations;
     nameof(ConnectSource.CareLink), DataSources.CareLinkConnector, "carelink",
     ConnectorCategory.Pump, "Connect to Medtronic CareLink",
     "Medtronic CareLink",
+    Manufacturer = "medtronic", Relay = false, LegacyDataSourceIds = [DataSources.MiniMedConnector],
     SupportsHistoricalSync = false,
     SupportsManualSync = true,
     SupportedDataTypes = [SyncDataType.Glucose, SyncDataType.DeviceStatus, SyncDataType.Boluses, SyncDataType.CarbIntake, SyncDataType.TempBasals, SyncDataType.StateSpans, SyncDataType.DeviceEvents],
@@ -33,6 +35,17 @@ public class CareLinkConnectorConfiguration : BaseConnectorConfiguration
 
     [ConnectorProperty(ConnectorPropertyKey.RefreshToken, Secret = true)]
     public string? RefreshToken { get; init; }
+
+    /// <summary>
+    /// The username <see cref="RefreshToken"/> belongs to, stored with it by <see cref="CareLinkSignInSecrets"/>.
+    /// </summary>
+    [ConnectorProperty(ConnectorPropertyKey.RefreshTokenUsername, Hidden = true, Secret = true)]
+    public string? RefreshTokenUsername { get; init; }
+
+    /// <inheritdoc />
+    [JsonIgnore]
+    public override bool HoldsTokenOfAnotherUsername =>
+        !string.IsNullOrEmpty(RefreshToken) && string.IsNullOrEmpty(CareLinkSignInSecrets.RefreshTokenFor(this));
 
     [ConnectorProperty(ConnectorPropertyKey.Server, AllowedValues = ["EU", "US"])]
     public string Server { get; init; } = "EU";

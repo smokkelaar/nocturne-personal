@@ -25,7 +25,9 @@ public class Entry : ProcessableDocumentBase
     /// </summary>
     [JsonPropertyName("_id")]
     [JsonConverter(typeof(ObjectIdJsonConverter))]
-    public override string? Id { get; set; }
+    public override string? Id { get => _id; set => _id = LegacyIdCase.Stored(value); }
+
+    private string? _id;
 
     /// <summary>
     /// Time in milliseconds since the Unix epoch
@@ -67,7 +69,7 @@ public class Entry : ProcessableDocumentBase
     /// Nightscout entries use "date" as their primary timestamp; "mills" is not always present.
     /// </summary>
     [JsonPropertyName("date")]
-    [JsonConverter(typeof(FlexibleLongConverter))]
+    [JsonConverter(typeof(FlexibleMillsConverter))]
     public long DateMills
     {
         // Nightscout emits "date" and "mills" with the same value on every entry it returns, and
@@ -90,7 +92,7 @@ public class Entry : ProcessableDocumentBase
             // If date is not set but we have mills, calculate it
             if (_date == null && _mills > 0)
             {
-                return _mills.ToUtcDateTime();
+                return RepresentableInstant.Of(_mills);
             }
             // If date is not set but we have dateString, parse it
             if (_date == null && UploaderTimestamp.TryParse(_dateString, out var parsedDate))
@@ -106,6 +108,7 @@ public class Entry : ProcessableDocumentBase
     /// If not set but Date or Mills is available, will be calculated
     /// </summary>
     [JsonPropertyName("dateString")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? DateString
     {
         get
@@ -116,9 +119,9 @@ public class Entry : ProcessableDocumentBase
                 return IsoTimestamp.Format(_date.Value);
             }
             // If dateString is not set but we have mills, format it
-            if (string.IsNullOrEmpty(_dateString) && _mills > 0)
+            if (string.IsNullOrEmpty(_dateString) && _mills > 0 && RepresentableInstant.Of(_mills) is { } at)
             {
-                return IsoTimestamp.Format(DateTimeOffset.FromUnixTimeMilliseconds(_mills));
+                return IsoTimestamp.Format(at);
             }
             return _dateString;
         }
@@ -183,7 +186,14 @@ public class Entry : ProcessableDocumentBase
     public double? TrendRate { get; set; }
 
     [JsonPropertyName("isCalibration")]
-    public bool IsCalibration { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IsCalibration { get; set; }
+
+    /// <summary>The sensor glucose in mg/dL that AAPS paired a calibration with, its <c>mbg</c> being the meter's.</summary>
+    [JsonPropertyName("sensorMgdlAtPairing")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(FlexibleNullableDoubleConverter))]
+    public double? SensorMgdlAtPairing { get; set; }
 
     /// <summary>
     /// Direction as a strongly-typed enum value
@@ -195,14 +205,20 @@ public class Entry : ProcessableDocumentBase
     /// Entry type (e.g., "sgv", "cal", "mbg")
     /// </summary>
     [JsonPropertyName("type")]
-    [Sanitizable]
-    public string Type { get; set; } = "sgv";
+    [JsonConverter(typeof(StringOrMissingConverter))]
+    public string Type
+    {
+        get => _type;
+        set => _type = value ?? "sgv";
+    }
+    private string _type = "sgv";
 
     [JsonPropertyName("device")]
-    [Sanitizable]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? Device { get; set; }
 
     [JsonPropertyName("notes")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? Notes { get; set; }
 
     /// <summary>
@@ -218,6 +234,7 @@ public class Entry : ProcessableDocumentBase
     /// System time when the entry was processed.
     /// </summary>
     [JsonPropertyName("sysTime")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? SysTime { get; set; }
 
     /// <summary>
@@ -266,6 +283,14 @@ public class Entry : ProcessableDocumentBase
     [JsonConverter(typeof(FlexibleStringConverter))]
     public string? SensorStatus { get; set; }
 
+    /// <summary>
+    /// The <see cref="V4.SensorGlucose.OutsideSensorRange"/> of an <c>sgv</c>. Not a Nightscout field; an
+    /// <c>sgv</c> carries it like any other key.
+    /// </summary>
+    [JsonPropertyName("outsideSensorRange")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
+    public string? OutsideSensorRange { get; set; }
+
     [JsonPropertyName("slope")]
     public double? Slope { get; set; }
 
@@ -294,23 +319,34 @@ public class Entry : ProcessableDocumentBase
     /// Use constants from <see cref="Core.Constants.DataSources"/> for consistent values.
     /// </summary>
     /// <example>
-    /// Common values: "demo-service", "dexcom-connector", "manual", "mongodb-import"
+    /// Common values: "demo-service", "dexcom-connector", "manual", "mongodb-import", "nightscout-api-import"
     /// </example>
     [JsonPropertyName("data_source")]
     [NocturneOnly]
     public string? DataSource { get; set; }
+
+    /// <summary>
+    /// The id of the stored record, by which the server orders readings of one time. <see cref="Id"/>
+    /// can be the uploader's, which gives no order. It cannot be read from JSON, so no upload sets it.
+    /// </summary>
+    [JsonPropertyName("recordId")]
+    [NocturneOnly]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? RecordId { get; internal set; }
 
     [JsonPropertyName("meta")]
     [NocturneOnly]
     public Dictionary<string, object>? Meta { get; set; }
 
     [JsonPropertyName("app")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? App { get; set; }
 
     /// <summary>
     /// Glucose units (e.g., "mg/dl", "mmol"). V3 compatibility field.
     /// </summary>
     [JsonPropertyName("units")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? Units { get; set; }
 
     /// <summary>
@@ -371,7 +407,14 @@ public class Entry : ProcessableDocumentBase
     /// Subject identifier. V3 compatibility field.
     /// </summary>
     [JsonPropertyName("subject")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? Subject { get; set; }
+
+    /// <summary>
+    /// Why an uploaded entry was not stored, which only the v1 reply to its upload serves; null for every other entry.
+    /// </summary>
+    [JsonIgnore]
+    public string? Refusal { get; set; }
 
     /// <summary>
     /// Catches unknown JSON fields during v1/v3 deserialization so they survive round-trip

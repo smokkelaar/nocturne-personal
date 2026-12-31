@@ -1,18 +1,22 @@
 <script lang="ts">
-  import { formatInsulinToCarbRatio } from "#lib/utils/formatting.js";
+  import { getRecordZone } from "#lib/hooks/record-zone.svelte.js";
+  import { rangeSideOf, shownGlucose } from "#lib/utils/shown-glucose.svelte.js";
+  import { missingSettingLabels } from "#lib/utils/missing-therapy-setting.svelte.js";
+  import type { GlucoseThresholds, MissingTherapySetting } from "@nocturne/charts/core";
+  import { formatInsulinToCarbRatio, bgText, typedPercent } from "#lib/utils/formatting.js";
   import * as Dialog from "#lib/components/ui/dialog/index.js";
   import { Badge } from "#lib/components/ui/badge/index.js";
   import { Item } from "#lib/components/ui/item/index.js";
   import Syringe from "@lucide/svelte/icons/syringe";
   import {
-    bg,
     bgLabel,
     formatCarbDisplay,
     formatInsulinDisplay,
-    formatLocale,
+    formatShortDate,
     time,
   } from "#lib/utils/formatting.js";
-  import { getDataSourceDisplayName } from "#lib/utils/data-source-display.js";
+  import { extendedPartInBasalText } from "#lib/utils/extended-bolus-text.svelte.js";
+  import { getDataSourceDisplayName } from "#lib/utils/data-source-display.svelte.js";
   import { entrySummary } from "#lib/utils/entry-summary.svelte.js";
   import type { BolusCalculation } from "#lib/api/index.js";
   import type { MealPeriod } from "@nocturne/charts/core";
@@ -35,6 +39,8 @@
     bolusInsulin?: number;
     bolusType?: string;
     bolusDataSource?: string;
+    /** The basal area shows when the extended part of the bolus was given. */
+    extendedPartInBasal?: boolean;
     carbGrams?: number;
     carbLabel?: string;
     carbMealPeriod?: MealPeriod;
@@ -42,12 +48,21 @@
     entry?: EntryRecord | null;
     correlatedRecords?: EntryRecord[];
     iob?: number;
-    noInsulinActionTime?: boolean;
+    iobMissingSettings?: readonly MissingTherapySetting[];
     cob?: number;
+    cobMissingSettings?: readonly MissingTherapySetting[];
     glucoseValue?: number;
-    glucoseData: { time: Date; sgv: number; color: string }[];
-    highThreshold: number;
-    lowThreshold: number;
+    /** The side of the sensor's range the reading was past, so the value is a stand-in. */
+    outsideSensorRange?: string;
+    glucoseData: {
+      time: Date;
+      sgv: number;
+      color: string;
+      startsRun?: boolean;
+      outsideSensorRange?: string;
+    }[];
+    /** Null while the person's are not known. */
+    thresholds: GlucoseThresholds | null;
     hasGlucoseContext: boolean;
     hasDeliveryContext: boolean;
     onClose: () => void;
@@ -62,6 +77,7 @@
     bolusInsulin,
     bolusType,
     bolusDataSource,
+    extendedPartInBasal = false,
     carbGrams,
     carbLabel,
     carbMealPeriod,
@@ -69,12 +85,13 @@
     entry: _entry,
     correlatedRecords,
     iob,
-    noInsulinActionTime = false,
+    iobMissingSettings = [],
     cob,
+    cobMissingSettings = [],
     glucoseValue,
+    outsideSensorRange,
     glucoseData,
-    highThreshold,
-    lowThreshold,
+    thresholds,
     hasGlucoseContext,
     hasDeliveryContext,
     onClose,
@@ -84,21 +101,21 @@
     glucoseUnits,
   }: Props = $props();
 
+  const zone = getRecordZone();
+
   const bolusSourceName = $derived(getDataSourceDisplayName(bolusDataSource));
   const carbName = $derived(carbMarkerName({ label: carbLabel, mealPeriod: carbMealPeriod }));
   const carbSourceName = $derived(getDataSourceDisplayName(carbDataSource));
   // Show a single "Source" row if both come from the same source, otherwise per-treatment sources
   const unifiedSourceName = $derived(
-    bolusSourceName && carbSourceName && bolusSourceName === carbSourceName
-      ? bolusSourceName
-      : null,
+    bolusSourceName && carbSourceName && bolusSourceName === carbSourceName ? bolusSourceName : null
   );
 
   let bolusCalc: BolusCalculation | null = $state(null);
 
   const aps = useApsPrediction(
     () => open,
-    () => timestamp,
+    () => timestamp
   );
 
   // Build the treatment header summary
@@ -121,8 +138,7 @@
     if (bolusInsulin != null && carbGrams != null) {
       return `${formatInsulinDisplay(bolusInsulin)}U + ${formatCarbDisplay(carbGrams)}g`;
     }
-    if (bolusInsulin != null)
-      return `${formatInsulinDisplay(bolusInsulin)}U bolus`;
+    if (bolusInsulin != null) return `${formatInsulinDisplay(bolusInsulin)}U bolus`;
     if (carbGrams != null) return `${formatCarbDisplay(carbGrams)}g carbs`;
     return undefined;
   });
@@ -140,7 +156,6 @@
         return "secondary" as const;
     }
   });
-
 
   // Fetch the bolus calculation behind the treatment on open
   $effect(() => {
@@ -180,37 +195,55 @@
         {/if}
       </Dialog.Title>
       <Dialog.Description>
-        {time(timestamp, { seconds: true })}
+        {time(timestamp, { seconds: true, timeZone: zone.current })}
         &mdash;
-        {timestamp.toLocaleDateString(formatLocale(), {
-          month: "short",
-          day: "numeric",
-        })}
+        {formatShortDate(timestamp, false, zone.current)}
         {#if treatmentSummary}
           <span class="block text-xs mt-1">{treatmentSummary}</span>
+        {/if}
+        {#if extendedPartInBasal}
+          <span class="block text-xs mt-1">{extendedPartInBasalText()}</span>
         {/if}
       </Dialog.Description>
     </Dialog.Header>
 
     <!-- Context row: IOB, COB, glucose, source -->
-    {#if iob != null || noInsulinActionTime || cob != null || glucoseValue != null || bolusSourceName || carbSourceName}
+    {#if
+      iob != null ||
+      iobMissingSettings.length > 0 ||
+      cob != null ||
+      cobMissingSettings.length > 0 ||
+      glucoseValue != null ||
+      bolusSourceName ||
+      carbSourceName
+    }
       <div class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm py-3">
         {#if glucoseValue != null}
           <span class="text-muted-foreground">BG at time</span>
-          <span class="font-medium">{bg(glucoseValue, glucoseUnits)} {bgLabel(glucoseUnits)}</span>
+          <span class="font-medium">
+            {shownGlucose(glucoseValue, rangeSideOf(outsideSensorRange), glucoseUnits)}
+            {#if !rangeSideOf(outsideSensorRange)}
+              {bgLabel(glucoseUnits)}
+            {/if}
+          </span>
         {/if}
 
         {#if iob != null}
           <span class="text-muted-foreground">IOB</span>
           <span class="font-medium">{iob.toFixed(1)} U</span>
-        {:else if noInsulinActionTime}
+        {:else if iobMissingSettings.length > 0}
           <span class="text-muted-foreground">IOB</span>
-          <span class="font-medium">No insulin action time</span>
+          <span class="font-medium">{missingSettingLabels(iobMissingSettings)}</span>
         {/if}
 
         {#if cob != null && cob > 0}
           <span class="text-muted-foreground">COB</span>
           <span class="font-medium">{cob.toFixed(0)} g</span>
+        {:else if cob == null && cobMissingSettings.length > 0}
+          <span class="text-muted-foreground">COB</span>
+          <span class="font-medium">
+            {missingSettingLabels(cobMissingSettings)}
+          </span>
         {/if}
 
         {#if unifiedSourceName}
@@ -239,7 +272,8 @@
           {#if bolusCalc.bloodGlucoseInput != null}
             <span class="text-muted-foreground">BG input</span>
             <span class="font-medium">
-              {bg(bolusCalc.bloodGlucoseInput, glucoseUnits)} {bgLabel(glucoseUnits)}
+              {bgText(bolusCalc.bloodGlucoseInput, glucoseUnits)}
+              {bgLabel(glucoseUnits)}
               {#if bolusCalc.bloodGlucoseInputSource}
                 <span class="text-xs text-muted-foreground">
                   ({bolusCalc.bloodGlucoseInputSource})
@@ -261,6 +295,19 @@
           {#if bolusCalc.insulinRecommendation != null}
             <span class="text-muted-foreground">Recommended</span>
             <span class="font-medium">{bolusCalc.insulinRecommendation.toFixed(2)} U</span>
+          {:else}
+            {#if bolusCalc.insulinRecommendationForCarbs != null}
+              <span class="text-muted-foreground">Recommended for carbs</span>
+              <span class="font-medium">
+                {bolusCalc.insulinRecommendationForCarbs.toFixed(2)} U
+              </span>
+            {/if}
+            {#if bolusCalc.insulinRecommendationForCorrection != null}
+              <span class="text-muted-foreground">Recommended for correction</span>
+              <span class="font-medium">
+                {bolusCalc.insulinRecommendationForCorrection.toFixed(2)} U
+              </span>
+            {/if}
           {/if}
 
           {#if bolusCalc.insulinProgrammed != null}
@@ -284,7 +331,9 @@
 
           {#if bolusCalc.splitNow != null && bolusCalc.splitExt != null}
             <span class="text-muted-foreground">Split bolus</span>
-            <span class="font-medium">{bolusCalc.splitNow}% now / {bolusCalc.splitExt}% ext</span>
+            <span class="font-medium">
+              {typedPercent(bolusCalc.splitNow)} now / {typedPercent(bolusCalc.splitExt)} ext
+            </span>
           {/if}
 
           {#if bolusCalc.preBolus != null && bolusCalc.preBolus > 0}
@@ -300,8 +349,7 @@
       {glucoseData}
       centerTime={timestamp}
       predictionData={aps.predictionData}
-      {highThreshold}
-      {lowThreshold}
+      {thresholds}
       beforeMs={15 * 60 * 1000}
       afterMs={3 * 60 * 60 * 1000}
       label={chartLabel}
@@ -322,9 +370,7 @@
                   {entrySummary(record)}
                 </div>
                 <div class="text-xs text-muted-foreground">
-                  {record.data.mills
-                    ? time(record.data.mills)
-                    : ""}
+                  {record.data.mills ? time(record.data.mills, { timeZone: zone.current }) : ""}
                 </div>
               </div>
               <Badge variant={category.badge}>

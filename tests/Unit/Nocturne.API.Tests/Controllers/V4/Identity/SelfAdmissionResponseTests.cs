@@ -10,6 +10,7 @@ using Nocturne.API.Services.Identity;
 using Nocturne.Core.Contracts.Identity;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Models.Authorization;
+using Nocturne.Core.Models.Identity;
 using Nocturne.Tests.Shared.Infrastructure;
 using Xunit;
 
@@ -62,7 +63,7 @@ public sealed class SelfAdmissionResponseTests
         requests
             .Setup(s => s.ApproveRequestAsync(
                 It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<List<Guid>>(), It.IsAny<Guid>(),
-                It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<DateTime?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+                It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<DateTime?>(), It.IsAny<CallerStanding?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(outcome);
         var http = Http([Scope.MembersManage]);
         new RequestMembership(
@@ -85,6 +86,16 @@ public sealed class SelfAdmissionResponseTests
         var result = await AcceptAsync(new AcceptMemberInviteResult(false, SelfAdmission.OwnInviteCode, SelfAdmission.OwnInviteDetail));
 
         ShouldBeCoded(result, StatusCodes.Status403Forbidden, SelfAdmission.OwnInviteCode);
+    }
+
+    [Theory]
+    [InlineData(IMemberInviteService.MakerMayNotGiveCode)]
+    [InlineData(IMemberInviteService.RemovedSinceCode)]
+    public async Task Accepting_an_invite_that_gives_nothing_answers_400_with_its_code(string code)
+    {
+        var result = await AcceptAsync(new AcceptMemberInviteResult(false, code, "refused"));
+
+        ShouldBeCoded(result, StatusCodes.Status400BadRequest, code);
     }
 
     [Fact]
@@ -119,7 +130,7 @@ public sealed class SelfAdmissionResponseTests
     public async Task The_platform_administrator_removing_a_member_with_only_a_teams_access_gets_409_with_its_code()
     {
         var tenants = new Mock<ITenantService>();
-        tenants.Setup(t => t.RemoveMemberAsync(_tenantId, _subjectId, It.IsAny<CancellationToken>()))
+        tenants.Setup(t => t.RemoveMemberAsync(_tenantId, _subjectId, It.IsAny<Func<TenantMemberRecord, bool>?>(), It.IsAny<CallerStanding?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new MemberRemovalResult(false, MemberAccessFromTeam.Detail) { AccessFromTeam = true });
         var http = new DefaultHttpContext();
         http.Items["AuthContext"] = new AuthContext { IsAuthenticated = true, IsPlatformAdmin = true, AuthType = AuthType.InstanceKey };

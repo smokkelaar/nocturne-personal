@@ -8,6 +8,7 @@ using Nocturne.API.Reports.Goals;
 using Nocturne.API.Services.Caching;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Contracts.Reports;
+using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models.Authorization;
 using Nocturne.Core.Models.Goals;
 using Nocturne.Infrastructure.Data.Extensions;
@@ -78,6 +79,7 @@ public class GoalsController(
     IGoalCatalogue catalogue,
     IGoalJudge judge,
     ITenantMembershipRepository members,
+    IPatientRecordRepository patientRecords,
     ITenantAccessor tenant,
     TimeProvider time) : ControllerBase
 {
@@ -86,6 +88,7 @@ public class GoalsController(
     internal const string PredecessorReplacedCode = "goal_predecessor_replaced";
     internal const string PredecessorProposedCode = "goal_predecessor_proposed";
     internal const string WrongStateCode = "goal_wrong_state";
+    internal const string TooManyProposalsCode = "goal_too_many_proposals";
 
     /// <summary>The person's goals, oldest first, each with its record, its steps and its progress for the caller.</summary>
     /// <param name="progress">
@@ -114,8 +117,9 @@ public class GoalsController(
     }
 
     /// <summary>
-    /// The consensus preset sets, each naming its source, and every period fact a goal may name, each field permitted or
-    /// not by the caller's scopes, with the scopes it needs and its goal in force. Reads the goals, and no figure.
+    /// The consensus preset sets, each naming its source, those for the person's target group apart from the rest, and
+    /// every period fact a goal may name, each field permitted or not by the caller's scopes, with the scopes it needs,
+    /// its goal in force and its place. Reads the goals and the target group, and no figure.
     /// </summary>
     [HttpGet("facts")]
     [RequireScope(Scope.ReportsRead)]
@@ -124,8 +128,10 @@ public class GoalsController(
     public async Task<ActionResult<GoalFactsResponse>> GetGoalFacts(CancellationToken ct)
     {
         var all = await goals.GetAllAsync(ct);
+        var (presets, otherGroups) = GoalPresetSet.ForGroup(catalogue.Presets, await patientRecords.GetChosenTargetGroupAsync(ct));
         return Ok(new GoalFactsResponse(
-            catalogue.Presets,
+            presets,
+            otherGroups,
             [.. catalogue.FactsFor(HttpContext.GetGrantedScopes()).Select(fact => GoalFact.Of(fact, all))],
             HttpContext.IsCallerHistoryClamped()));
     }
@@ -137,6 +143,7 @@ public class GoalsController(
     /// <param name="days">The last N days the figure covers, 1 to 90.</param>
     /// <param name="dataset">The dataset of the fact, as the goal facts list names it.</param>
     /// <param name="field">The fact: a period fact of the dataset.</param>
+    /// <param name="ct">Stops the read.</param>
     [HttpGet("figure")]
     [RequireScope(Scope.ReportsRead)]
     [RemoteQuery]
@@ -278,6 +285,10 @@ public class GoalsController(
         GoalChange.WrongState => this.ProblemWithCode(
             WrongStateCode,
             "The goal is not in a state that allows this.",
+            StatusCodes.Status409Conflict),
+        GoalChange.TooManyProposals => this.ProblemWithCode(
+            TooManyProposalsCode,
+            $"You already have {GoalLimits.MaxOpenProposals} proposals that wait for an owner. An owner must answer one first.",
             StatusCodes.Status409Conflict),
         GoalChange.OtherFact => this.BadRequestValidationProblem(new Dictionary<string, string[]>
         {

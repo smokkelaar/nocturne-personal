@@ -81,7 +81,9 @@ public static class ObservedBasalNeed
         SettingsEvidenceRule.InsulinUncovered,
         SettingsEvidenceRule.IobUnknown,
         SettingsEvidenceRule.IobSourceChanged,
+        SettingsEvidenceRule.NoSensitivity,
         SettingsEvidenceRule.MissingGlucose,
+        SettingsEvidenceRule.PastSensorRange,
     ];
 
     private const int BlocksPerDay = 24 / BlockHours;
@@ -139,7 +141,7 @@ public static class ObservedBasalNeed
         var (acted, rejected) = context.InsulinActed(start, end);
         if (acted is not { } insulin)
             return (null, rejected);
-        if (context.Series.GlucoseAt(start) is not { } startGlucose || context.Series.GlucoseAt(end) is not { } endGlucose)
+        if (GlucoseDrop.Over(context.Series, start, end) is not { } drop)
             return (null, SettingsEvidenceRule.MissingGlucose);
 
         var hours = (end - start) / (double)LocalSlotBinning.HourMs;
@@ -148,12 +150,16 @@ public static class ObservedBasalNeed
         var isfDependent = false;
         for (var t = start; t < end; t += EventWindow.SlotMs, samples++)
         {
-            var (value, dependent) = conversion.At(context, t);
+            if (conversion.At(context, t) is not { } converted)
+                return (null, SettingsEvidenceRule.NoSensitivity);
+            var (value, dependent) = converted;
             isfSum += value;
             isfDependent |= dependent;
         }
+        if (drop.IsEstimate)
+            return (null, SettingsEvidenceRule.PastSensorRange);
         var isf = isfSum / samples;
-        var change = endGlucose - startGlucose;
+        var change = drop.End.Mgdl - drop.Start.Mgdl;
         var scheduled = context.ScheduledUnits(start, end) * LocalSlotBinning.HourMs / net.CoveredMs;
         var correction = net.AlgorithmTemp * LocalSlotBinning.HourMs / net.CoveredMs + net.AutomaticBolus / hours;
         var carried = insulin.Acted / hours - correction;
@@ -227,10 +233,14 @@ public static class ObservedBasalNeed
                 days.Select(d => SettingsEvidenceCalculator.Share(d.Carried, d.Need)));
             if (carriedMaterial)
                 reasons.Add(SettingsEvidenceConfidenceReason.CarriedInsulinMaterial);
+            // Any night, not a material share: the need is a mean, which one night that fell to LOW can move far.
+            var leftOutPastSensorRange = tally[SettingsEvidenceRule.PastSensorRange] > 0;
+            if (leftOutPastSensorRange)
+                reasons.Add(SettingsEvidenceConfidenceReason.LeftOutPastSensorRange);
             var needs = days.Select(d => d.Need).ToList();
             SettingsEvidenceCalculator.Rate(
                 result, needs.Average(), needs, higherMeansMoreInsulin: true,
-                materialBorrowed: driftMaterial || carriedMaterial, reasons);
+                materialBorrowed: driftMaterial || carriedMaterial || leftOutPastSensorRange, reasons);
         }
 
         if (context.ListEpisodes)

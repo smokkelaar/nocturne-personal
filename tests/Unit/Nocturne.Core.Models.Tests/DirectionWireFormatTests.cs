@@ -67,26 +67,6 @@ public class DirectionWireFormatTests
         DirectionExtensions.Parse(value).Should().Be(Direction.NONE);
     }
 
-    [Fact]
-    public void ParseToTrendNumber_UnknownAndEmptyValuesReportNotComputable()
-    {
-        DirectionExtensions.ParseToTrendNumber(null).Should().Be(8);
-        DirectionExtensions.ParseToTrendNumber("").Should().Be(8);
-        DirectionExtensions.ParseToTrendNumber("sideways").Should().Be(8);
-    }
-
-    [Theory]
-    [InlineData("NOT COMPUTABLE", 8)]
-    [InlineData("NotComputable", 8)]
-    [InlineData("RATE OUT OF RANGE", 9)]
-    [InlineData("RateOutOfRange", 9)]
-    [InlineData("NONE", 0)]
-    [InlineData("Flat", 4)]
-    public void ParseToTrendNumber_AcceptsBothSpellings(string value, int expected)
-    {
-        DirectionExtensions.ParseToTrendNumber(value).Should().Be(expected);
-    }
-
     [Theory]
     [InlineData(1, Direction.DoubleUp)]
     [InlineData(2, Direction.SingleUp)]
@@ -125,18 +105,19 @@ public class DirectionWireFormatTests
     [InlineData(GlucoseDirection.DoubleDown, Direction.DoubleDown)]
     [InlineData(GlucoseDirection.NotComputable, Direction.NotComputable)]
     [InlineData(GlucoseDirection.RateOutOfRange, Direction.RateOutOfRange)]
+    [InlineData(GlucoseDirection.TripleUp, Direction.TripleUp)]
+    [InlineData(GlucoseDirection.TripleDown, Direction.TripleDown)]
+    [InlineData(GlucoseDirection.CgmError, Direction.CgmError)]
     public void ToDirection_MapsEveryV4Value(GlucoseDirection direction, Direction expected)
     {
         direction.ToDirection().Should().Be(expected);
     }
 
-    [Theory]
-    [InlineData(Direction.TripleUp)]
-    [InlineData(Direction.TripleDown)]
-    [InlineData(Direction.CgmError)]
-    public void ToGlucoseDirection_IsNullForValuesV4DoesNotModel(Direction direction)
+    [Fact]
+    public void EveryLegacyDirection_HasAV4ValueThatMapsBackToIt()
     {
-        direction.ToGlucoseDirection().Should().BeNull();
+        foreach (var direction in Enum.GetValues<Direction>())
+            direction.ToGlucoseDirection()!.Value.ToDirection().Should().Be(direction);
     }
 
     [Fact]
@@ -162,5 +143,27 @@ public class DirectionWireFormatTests
 
         entry.Direction.Should().Be("NOT COMPUTABLE");
         entry.DirectionEnum.Should().Be(Direction.NotComputable);
+    }
+}
+
+public class DirectionFromRateTests
+{
+    [Theory]
+    [InlineData("3.01", Direction.DoubleUp)]
+    [InlineData("3", Direction.SingleUp)]
+    [InlineData("2.01", Direction.SingleUp)]
+    [InlineData("2", Direction.FortyFiveUp)]
+    [InlineData("1.01", Direction.FortyFiveUp)]
+    [InlineData("1", Direction.Flat)]
+    [InlineData("0", Direction.Flat)]
+    [InlineData("-1", Direction.Flat)]
+    [InlineData("-1.01", Direction.FortyFiveDown)]
+    [InlineData("-2", Direction.FortyFiveDown)]
+    [InlineData("-2.01", Direction.SingleDown)]
+    [InlineData("-3", Direction.SingleDown)]
+    [InlineData("-3.01", Direction.DoubleDown)]
+    public void TheArrowEdgesAreStrictAndTheSameEitherWay(string rate, Direction expected)
+    {
+        DirectionExtensions.FromRate(decimal.Parse(rate, System.Globalization.CultureInfo.InvariantCulture)).Should().Be(expected);
     }
 }

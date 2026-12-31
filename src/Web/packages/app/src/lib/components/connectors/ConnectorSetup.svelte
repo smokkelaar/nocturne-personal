@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { Snippet } from "svelte";
+  import { createMessageState } from "#lib/hooks/message-state.svelte.js";
+  import { untrack, type Snippet } from "svelte";
   import type { AvailableConnector } from "@nocturne/api-client";
   import {
     getAllConnectorStatus,
@@ -8,7 +9,10 @@
     getEffectiveConfiguration as getConnectorEffectiveConfig,
     setActive as setConnectorActive,
   } from "#lib/api/generated/configurations.generated.remote.js";
-  import { normalizeConnectorJsonSchema, type JsonSchema } from "#lib/utils/connector-json-schema.js";
+  import {
+    normalizeConnectorJsonSchema,
+    type JsonSchema,
+  } from "#lib/utils/connector-json-schema.js";
   import {
     saveConfiguration,
     saveSecrets,
@@ -19,11 +23,19 @@
     getConnectorDataSummary,
   } from "#lib/api/generated/services.generated.remote.js";
   import { getMyPermissions } from "#lib/api/generated/myPermissions.generated.remote.js";
-  import { canChangeTenantSettings } from "#lib/authorization/tenant-settings.js";
   import { canSetUpConnectors } from "#lib/authorization/connector-setup.js";
+  import { satisfiesScope } from "#lib/authorization/scopes.js";
   import { describeSubmitError, errorFields } from "#lib/forms/submit-error.js";
+  import {
+    addressesToApprove,
+    addressHost,
+    privateAddressMessages,
+  } from "#lib/connectors/private-address.svelte.js";
+  import { ConfirmDialog } from "#lib/components/ui/confirm-dialog/index.js";
   import { confirmIdentity } from "#lib/components/auth/confirm-identity.svelte.js";
-  import SuccessBanner from "#lib/forms/SuccessBanner.svelte";
+  import SignInGate from "#lib/components/auth/SignInGate.svelte";
+  import { isHandedOffSession } from "#lib/components/auth/handed-off-session.js";
+  import MessageBanner from "#lib/forms/MessageBanner.svelte";
   import {
     Card,
     CardContent,
@@ -48,8 +60,12 @@
   import { accessEndDate } from "#lib/components/members/access-end.js";
   import ConnectorSelectionGrid from "#lib/components/connectors/ConnectorSelectionGrid.svelte";
   import { EmptyState } from "#lib/components/shared/index.js";
+  import MyLifeEndingNotice from "#lib/components/connectors/MyLifeEndingNotice.svelte";
+  import TidepoolFingerSticksNotice from "#lib/components/connectors/TidepoolFingerSticksNotice.svelte";
   import ConnectorDangerZone from "#lib/components/connectors/ConnectorDangerZone.svelte";
   import HistoryReach from "#lib/components/connectors/HistoryReach.svelte";
+  import { resolve } from "$app/paths";
+  import * as Alert from "#lib/components/ui/alert/index.js";
   import { retainQuery } from "#lib/api/retain-query.svelte.js";
 
   interface Props {
@@ -61,7 +77,10 @@
     onCancel?: () => void;
     /** Show enable/disable toggle. Default: false for setup, true when connectorId set */
     showToggle?: boolean;
-    /** Show the configuration form. False for a connector that has nothing to configure. Default: true */
+    /**
+     * Show the configuration form. False for a connector that has nothing to configure. Default:
+     * true
+     */
     showConfiguration?: boolean;
     /** Show danger zone (delete config/data). Default: false */
     showDangerZone?: boolean;
@@ -69,16 +88,19 @@
     showCapabilities?: boolean;
     /** Default: "save-and-finish" when picking from the grid, "save-only" when a connector is given */
     primaryAction?: "save-and-finish" | "save-only";
-    /** Whether to show .env variable name hints in the config form. False for non-platform-admin users. */
+    /**
+     * Whether to show .env variable name hints in the config form. False for non-platform-admin
+     * users.
+     */
     showEnvVarHints?: boolean;
+    /** See the `historyCardId` of the mylife notice. */
+    historyCardId?: string | null;
     /** See the config form's `saveLabel`. */
     saveLabel?: string;
     /** `setup` is the form inside a setup or migration step. See the config form's `variant`. */
     variant?: "settings" | "setup";
     /** Extra UI after config form */
-    extras?: Snippet<
-      [{ connector: AvailableConnector; isActive: boolean; isSaving: boolean }]
-    >;
+    extras?: Snippet<[{ connector: AvailableConnector; isActive: boolean; isSaving: boolean }]>;
   }
 
   let {
@@ -91,6 +113,7 @@
     showCapabilities = false,
     primaryAction = connectorId ? "save-only" : "save-and-finish",
     showEnvVarHints = true,
+    historyCardId,
     saveLabel,
     variant = "settings",
     extras,
@@ -107,25 +130,21 @@
   // Asked here rather than read from the layout: the setup wizard signs the owner in without a
   // navigation, so the layout's grant is the anonymous one until the next page load.
   const permissionsQuery = getMyPermissions();
-  const canManage = $derived(
-    canChangeTenantSettings(
-      permissionsQuery.current?.scopes,
-      permissionsQuery.current?.refusedAsDemoSubject
-    )
-  );
   const canSetUp = $derived(
     canSetUpConnectors(
       permissionsQuery.current?.scopes,
       permissionsQuery.current?.refusedAsDemoSubject
     )
   );
+  const canChangeTherapy = $derived(
+    permissionsQuery.current?.refusedAsDemoSubject !== true &&
+      satisfiesScope(permissionsQuery.current?.scopes ?? [], "therapy.readwrite")
+  );
 
   // --- Reactive queries ---
   const servicesOverviewQuery = getServicesOverview();
   const schemaQuery = $derived(activeId ? getConnectorSchema(activeId) : null);
-  const configQuery = $derived(
-    activeId && canSetUp ? getConnectorConfiguration(activeId) : null
-  );
+  const configQuery = $derived(activeId && canSetUp ? getConnectorConfiguration(activeId) : null);
   const effectiveConfigQuery = $derived(
     activeId && canSetUp ? getConnectorEffectiveConfig(activeId) : null
   );
@@ -144,9 +163,9 @@
 
   const connectorInfo = $derived(
     activeId && servicesOverview
-      ? servicesOverview.availableConnectors?.find(
+      ? (servicesOverview.availableConnectors?.find(
           (c) => c.id?.toLowerCase() === activeId!.toLowerCase()
-        ) ?? null
+        ) ?? null)
       : null
   );
 
@@ -157,7 +176,10 @@
   );
 
   const existingConfig = $derived(configQuery?.current ?? null);
-  /** The API answers 404 when nothing is stored for the connector. A query's error is the error body. */
+  /**
+   * The API answers 404 when nothing is stored for the connector. A query's error is the error
+   * body.
+   */
   const configNotStored = $derived(configQuery?.error?.status === 404);
   const configSettled = $derived(
     !!configQuery && !configQuery.loading && (!configQuery.error || configNotStored)
@@ -181,9 +203,7 @@
   const connectorStatus = $derived.by(() => {
     const statuses = statusQuery?.current;
     if (!statuses || !activeId) return null;
-    return statuses.find(
-      (s) => s.connectorName?.toLowerCase() === activeId!.toLowerCase()
-    ) ?? null;
+    return statuses.find((s) => s.connectorName?.toLowerCase() === activeId!.toLowerCase()) ?? null;
   });
 
   // --- User-editable state ---
@@ -192,30 +212,71 @@
 
   // CareLink uses a browser-based sign-in (manual-paste OAuth) instead of a stored password.
   const isCareLink = $derived(connectorInfo?.id?.toLowerCase() === "carelink");
+  const isMyLife = $derived(connectorInfo?.id?.toLowerCase() === "mylife");
+  const isTidepool = $derived(connectorInfo?.id?.toLowerCase() === "tidepool");
+
+  /** Whether the last CareLink sign-in put another username in the form. */
+  let careLinkNameReplaced = $state(false);
+  /** Whether a CareLink sign-in waits for the save that completes the setup. */
+  let careLinkSignedIn = $state(false);
+  let configForm = $state<ReturnType<typeof ConnectorConfigForm>>();
 
   function onCareLinkConnected(info: {
     server: "EU" | "US";
     username?: string | null;
     country?: string | null;
+    typed?: boolean;
   }) {
-    // The region is not a preference here — it is the CareLink cloud the stored tokens belong to,
-    // and the server has already recorded it. Leaving a stale value in the form would let a save
-    // put it back, pointing every data request at a host that rejects those tokens.
-    configuration = { ...configuration, server: info.server };
-    // Auto-fill identity the sign-in discovered, without clobbering anything already set.
-    if (info.username && !configuration.username) {
-      configuration = { ...configuration, username: info.username };
-    }
-    if (info.country && !configuration.countryCode) {
-      configuration = { ...configuration, countryCode: info.country.toLowerCase() };
-    }
+    const entered = String(configuration.username ?? "").trim();
+    careLinkNameReplaced =
+      !info.typed &&
+      !!info.username &&
+      !!entered &&
+      entered.toLowerCase() !== info.username.toLowerCase();
+
+    const account: Record<string, unknown> = { server: info.server };
+    if (info.username) account.username = info.username;
+    if (info.country) account.countryCode = info.country.toLowerCase();
+    takeCareLinkAccount(account);
   }
+
+  /**
+   * Shows an account that the server has stored beside its token. An older value left in the form
+   * would be saved over it, and the token would not be used.
+   */
+  function takeCareLinkAccount(account: Record<string, unknown>) {
+    careLinkSignedIn = true;
+    if (configForm) configForm.takeStored(account);
+    else configuration = { ...configuration, ...account };
+  }
+
+  function forgetCareLinkSignIn() {
+    careLinkNameReplaced = false;
+    careLinkSignedIn = false;
+  }
+
+  /** The stored CareLink account the form last took. */
+  let takenAccount: string | undefined;
+
+  // The desktop app stores the account it signed in without this page, so a refreshed configuration
+  // can name another account than the form does.
+  $effect(() => {
+    if (!isCareLink || seededConnectorId !== activeId) return;
+    const { server, username, countryCode } = storedConfiguration;
+    const account = JSON.stringify([server, username, countryCode]);
+    if (takenAccount !== undefined && takenAccount !== account && username) {
+      untrack(() => {
+        const shown = [configuration.server, configuration.username, configuration.countryCode];
+        if (JSON.stringify(shown) !== account)
+          takeCareLinkAccount({ server, username, countryCode });
+      });
+    }
+    takenAccount = account;
+  });
 
   // --- UI state ---
   let isSaving = $state(false);
-  let saveMessage = $state<{ type: "success" | "error"; text: string; wash?: boolean } | null>(
-    null
-  );
+  const message = createMessageState({ clearAfterMs: 5000 });
 
   // --- Loading / error derived from queries ---
   const isLoading = $derived.by(() => {
@@ -228,21 +289,40 @@
 
   const error = $derived.by(() => {
     if (servicesOverviewQuery.error) return "Failed to load available connectors";
-    if (activeId && !servicesOverviewQuery.loading && connectorInfo === null) return `Connector "${activeId}" not found`;
+    if (activeId && !servicesOverviewQuery.loading && connectorInfo === null)
+      return `Connector "${activeId}" not found`;
     if (schemaQuery?.error) return "Failed to load connector configuration";
-    if (configFailed && seededConnectorId !== activeId) return "Failed to load connector configuration";
+    if (configFailed && seededConnectorId !== activeId)
+      return "Failed to load connector configuration";
     return null;
   });
 
   // --- Derived ---
   const displayName = $derived(connectorInfo?.name || connectorId || "");
-  const hasExistingConfig = $derived(
-    !!existingConfig || !!connectorStatus?.hasDatabaseConfig
-  );
-  const isActive = $derived(
-    existingConfig?.isActive ?? connectorStatus?.isEnabled ?? false
-  );
+  const hasExistingConfig = $derived(!!existingConfig || !!connectorStatus?.hasDatabaseConfig);
+  const isActive = $derived(existingConfig?.isActive ?? connectorStatus?.isEnabled ?? false);
   const hasSecrets = $derived(connectorStatus?.hasSecrets ?? false);
+  const handedOffAdoptsSecret = $derived(
+    isHandedOffSession() && connectorCapabilities?.adoptsSecret === true
+  );
+  /**
+   * A connector that adopts a saved API secret as a credential, which a handed-off session may not
+   * make. A capability or status still loading shows a skeleton; a failed one is unknown, so the
+   * form stays and the server's refusal is the backstop.
+   */
+  const needsSignInForSecret = $derived(
+    handedOffAdoptsSecret && statusQuery?.current !== undefined && !hasSecrets
+  );
+  /**
+   * Loading with no answer yet: a query that reloads keeps its answer, and a failed one waits for
+   * nothing.
+   */
+  const unanswered = (query: { current?: unknown; loading: boolean } | null) =>
+    query?.current === undefined && query?.loading === true;
+  const waitingForStatus = $derived(
+    isHandedOffSession() &&
+      (unanswered(capabilitiesQuery) || (handedOffAdoptsSecret && unanswered(statusQuery)))
+  );
   const hasRuntimeConfig = $derived(
     schema && schema.properties && Object.keys(schema.properties).length > 0
   );
@@ -265,6 +345,7 @@
       configuration = getDefaultsFromSchema(s);
     }
     secrets = {};
+    forgetCareLinkSignIn();
     seededConnectorId = id;
   });
 
@@ -287,18 +368,59 @@
 
   let fieldErrors = $state<Record<string, string[]>>({});
 
-  // --- Configuration save ---
-  async function handleSave(config: Record<string, unknown>, newSecrets: Record<string, string>) {
-    if (!connectorInfo?.id) return;
+  // --- Approval of private addresses ---
+  /** The addresses the dialog asks about, which the server named, and what waits for the answer. */
+  let approval = $state<{ origins: string[]; answer: (approved: boolean) => void } | null>(null);
 
-    saveMessage = null;
+  function askApproval(origins: string[]): Promise<boolean> {
+    return new Promise((resolve) => {
+      approval = { origins, answer: resolve };
+    });
+  }
+
+  function answerApproval(approved: boolean) {
+    const asked = approval;
+    approval = null;
+    asked?.answer(approved);
+  }
+
+  /** Saves, and asks once when the server wants an address approved. False when the answer is no. */
+  async function saveWithApproval(
+    connectorName: string,
+    request: Record<string, unknown>
+  ): Promise<boolean> {
+    try {
+      await saveConfiguration({ connectorName, request });
+    } catch (e) {
+      const origins = addressesToApprove(e);
+      if (!origins) throw e;
+      if (!(await askApproval(origins))) return false;
+      await saveConfiguration({ connectorName, request, approvedOrigins: origins });
+    }
+    return true;
+  }
+
+  // --- Configuration save ---
+  async function handleSave(
+    config: Record<string, unknown>,
+    newSecrets: Record<string, string>
+  ): Promise<boolean> {
+    if (!connectorInfo?.id) {
+      fieldErrors = {};
+      message.error(
+        "Nocturne did not save the connector. It has not loaded this connector yet. Your changes are still in this form."
+      );
+      return false;
+    }
+
+    message.clear();
     fieldErrors = {};
 
     try {
-      await saveConfiguration({
-        connectorName: connectorInfo.id,
-        request: config,
-      });
+      if (!(await saveWithApproval(connectorInfo.id, config))) {
+        message.error("Nocturne did not save the connector. Your changes are still in this form.");
+        return false;
+      }
 
       if (Object.keys(newSecrets).length > 0) {
         const saved = await saveSecrets({
@@ -321,20 +443,20 @@
 
       // Secrets are write-only — drop the entered values once they're stored.
       secrets = {};
-      saveMessage = { type: "success", text: "Configuration saved" };
+      forgetCareLinkSignIn();
+      message.success("Configuration saved", { wash: true });
 
       if (primaryAction === "save-and-finish") onComplete?.();
     } catch (e) {
       confirmIdentity.askAfterRefusal(e);
       fieldErrors = errorFields(e) ?? {};
-      saveMessage = {
-        type: "error",
-        text: describeSubmitError(e, "Failed to save configuration"),
-      };
+      message.error(
+        describeSubmitError(e, "Failed to save configuration", privateAddressMessages())
+      );
       throw e;
     }
 
-    clearMessageAfterDelay();
+    return true;
   }
 
   // --- Toggle ---
@@ -342,35 +464,21 @@
     if (!connectorInfo?.id) return;
 
     isSaving = true;
-    saveMessage = null;
+    message.clear();
     try {
       await setConnectorActive({
         connectorName: connectorInfo.id,
         request: { isActive: active },
       });
-      saveMessage = {
-        type: "success",
-        text: active ? "Connector enabled" : "Connector disabled",
-        wash: active,
-      };
+      message.success(active ? "Connector enabled" : "Connector disabled", { wash: active });
     } catch (e) {
-      saveMessage = {
-        type: "error",
-        text: describeSubmitError(e, "Failed to update connector state"),
-      };
+      message.error(describeSubmitError(e, "Failed to update connector state"));
     }
 
     isSaving = false;
-    clearMessageAfterDelay();
   }
 
   // --- Utility ---
-  function clearMessageAfterDelay() {
-    setTimeout(() => {
-      saveMessage = null;
-    }, 5000);
-  }
-
   function resetToSelection() {
     step = "selection";
     manuallySelectedId = undefined;
@@ -378,9 +486,30 @@
     seededConnectorId = undefined;
     configuration = {};
     secrets = {};
-    saveMessage = null;
+    forgetCareLinkSignIn();
+    message.clear();
   }
 </script>
+
+<ConfirmDialog
+  open={approval !== null}
+  onOpenChange={(open) => {
+    if (!open) answerApproval(false);
+  }}
+  title="Allow a private address?"
+  confirmLabel="Allow and save"
+  onConfirm={() => answerApproval(true)}
+>
+  {#snippet description()}
+    This connector uses an address on the private network of the server. Allow it only if you know
+    this address.
+  {/snippet}
+  <ul class="space-y-1" data-testid="private-addresses">
+    {#each approval?.origins ?? [] as origin (origin)}
+      <li class="break-all font-mono text-sm">{addressHost(origin)}</li>
+    {/each}
+  </ul>
+</ConfirmDialog>
 
 <!-- SELECTION STEP -->
 {#if step === "selection"}
@@ -392,7 +521,7 @@
     {onCancel}
   />
 
-<!-- CONFIGURING STEP -->
+  <!-- CONFIGURING STEP -->
 {:else if step === "configuring"}
   {#if isLoading}
     <SettingsPageSkeleton cardCount={2} />
@@ -412,9 +541,9 @@
       <div class="flex items-start justify-between gap-4">
         <div class="min-w-0">
           <h2
-            class={variant === "setup"
-              ? "text-lg font-semibold"
-              : "text-2xl font-bold tracking-tight"}
+            class={
+              variant === "setup" ? "text-lg font-semibold" : "text-2xl font-bold tracking-tight"
+            }
           >
             {displayName}
           </h2>
@@ -429,16 +558,29 @@
         {/if}
       </div>
 
-      <!-- Save Message -->
-      {#if saveMessage?.type === "error"}
-        <Card variant="destructive">
-          <CardContent class="flex items-center gap-3 py-3">
-            <AlertCircle class="h-5 w-5 text-destructive" />
-            <p class="text-sm">{saveMessage.text}</p>
-          </CardContent>
-        </Card>
-      {:else if saveMessage}
-        <SuccessBanner wash={saveMessage.wash}>{saveMessage.text}</SuccessBanner>
+      {#if isMyLife}
+        <MyLifeEndingNotice {historyCardId} />
+      {:else if isTidepool}
+        <TidepoolFingerSticksNotice />
+      {/if}
+
+      <MessageBanner message={message.current} />
+
+      {#if connectorCapabilities?.noProfileCame}
+        <Alert.Root data-testid="connector-no-profile">
+          <Info class="h-4 w-4" />
+          <Alert.Title>No profile came from {displayName}</Alert.Title>
+          {#if canChangeTherapy}
+            <Alert.Description>
+              <p>
+                Nocturne has no basal rates, carb ratios or targets. You can enter them in
+                <a href={resolve("/(authenticated)/settings/profile")} class="underline">
+                  Profiles
+                </a>.
+              </p>
+            </Alert.Description>
+          {/if}
+        </Alert.Root>
       {/if}
 
       <!-- Enable/Disable Toggle -->
@@ -461,19 +603,18 @@
       {/if}
 
       <!-- CareLink browser-based sign-in -->
-      {#if isCareLink && canManage}
-        <CareLinkConnectPanel onConnected={onCareLinkConnected} />
-      {:else if isCareLink && canSetUp}
-        <ReadOnlyNotice data-testid="carelink-read-only">
-          Only members who can manage this site's settings can sign in to CareLink.
-        </ReadOnlyNotice>
+      {#if isCareLink && canSetUp}
+        <CareLinkConnectPanel
+          onConnected={onCareLinkConnected}
+          onReturn={() => void configQuery?.refresh().catch(() => {})}
+        />
       {/if}
 
       <!-- Configuration Form -->
       {#if !canSetUp}
         <ReadOnlyNotice data-testid="connector-read-only">
-          Only members who can set up this site's data sources can configure or
-          enable this connector.
+          Only members who can set up this site's data sources can configure or enable this
+          connector.
         </ReadOnlyNotice>
       {:else if showConfiguration && hasRuntimeConfig}
         {#if connectorCapabilities?.savedSecretMakesNoCredential}
@@ -487,15 +628,23 @@
             </span>
           </p>
         {/if}
+        {#if careLinkNameReplaced}
+          <p
+            class="flex items-start gap-2 text-sm text-muted-foreground"
+            data-testid="carelink-name-replaced"
+            role="status"
+          >
+            <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <span>CareLink gave this username. It replaces the name that you entered.</span>
+          </p>
+        {/if}
         {#if secretInUseStopsAt}
           <p
             class="flex items-start gap-2 text-sm text-muted-foreground"
             data-testid="connector-secret-in-use"
           >
             <Clock class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <span>
-              This secret is already in use. It stops on {secretInUseStopsAt}.
-            </span>
+            <span>This secret is already in use. It stops on {secretInUseStopsAt}.</span>
           </p>
         {:else if savedSecretStopsAt}
           <p
@@ -503,24 +652,31 @@
             data-testid="connector-secret-stops"
           >
             <Clock class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <span>
-              Your access ends on {savedSecretStopsAt}. This credential stops then.
-            </span>
+            <span>Your access ends on {savedSecretStopsAt}. This credential stops then.</span>
           </p>
         {/if}
-        {#if seededConnectorId === activeId}
+        {#if needsSignInForSecret}
+          <SignInGate reason="Sign in again to connect {displayName}." />
+        {:else if waitingForStatus}
+          <SettingsPageSkeleton cardCount={1} />
+        {:else if seededConnectorId === activeId}
           <ConnectorConfigForm
+            bind:this={configForm}
+            connectorId={activeId}
             {schema}
             bind:configuration
             bind:secrets
             {effectiveConfig}
             {hasSecrets}
+            storedSecrets={connectorStatus?.storedSecrets ?? []}
             {showEnvVarHints}
             {saveLabel}
             lockedKeys={existingConfig?.lockedKeys ?? []}
+            unreadableAddresses={existingConfig?.unreadableAddresses ?? []}
             {storedConfiguration}
             {fieldErrors}
             {variant}
+            needsSave={careLinkSignedIn && primaryAction === "save-and-finish"}
             onSave={handleSave}
           />
         {:else}
@@ -531,9 +687,11 @@
           art="plug"
           variant="card"
           title="No runtime configuration available"
-          body={connectorInfo?.documentationUrl
-            ? "This connector does not support runtime configuration. Check the documentation for environment variable configuration."
-            : "This connector does not support runtime configuration. Configure via environment variables on the server."}
+          body={
+            connectorInfo?.documentationUrl
+              ? "This connector does not support runtime configuration. Check the documentation for environment variable configuration."
+              : "This connector does not support runtime configuration. Configure via environment variables on the server."
+          }
         />
       {/if}
 
@@ -551,17 +709,16 @@
         <Card>
           <CardHeader>
             <CardTitle>Sync capabilities</CardTitle>
-            <CardDescription>
-              What this connector supports for manual sync
-            </CardDescription>
+            <CardDescription>What this connector supports for manual sync</CardDescription>
           </CardHeader>
           <CardContent class="space-y-3">
             <div class="flex items-center justify-between gap-4">
-              <span class="shrink-0 text-sm text-muted-foreground"
-                >Supported data types</span
-              >
+              <span class="shrink-0 text-sm text-muted-foreground">Supported data types</span>
               <div class="flex flex-wrap gap-1 justify-end">
-                {#if connectorCapabilities.supportedDataTypes && connectorCapabilities.supportedDataTypes.length > 0}
+                {#if
+                  connectorCapabilities.supportedDataTypes &&
+                  connectorCapabilities.supportedDataTypes.length > 0
+                }
                   {#each connectorCapabilities.supportedDataTypes as dataType (dataType)}
                     <Badge variant="outline">
                       {dataType}
@@ -573,17 +730,11 @@
               </div>
             </div>
             <div class="flex items-center justify-between gap-4">
-              <span class="text-sm text-muted-foreground"
-                >Historical sync</span
-              >
+              <span class="text-sm text-muted-foreground">Historical sync</span>
               <Badge
-                variant={connectorCapabilities.supportsHistoricalSync
-                  ? "default"
-                  : "secondary"}
+                variant={connectorCapabilities.supportsHistoricalSync ? "default" : "secondary"}
               >
-                {connectorCapabilities.supportsHistoricalSync
-                  ? "Supported"
-                  : "Not supported"}
+                {connectorCapabilities.supportsHistoricalSync ? "Supported" : "Not supported"}
               </Badge>
             </div>
             {#if connectorCapabilities.supportsHistoricalSync}
@@ -593,14 +744,8 @@
             {/if}
             <div class="flex items-center justify-between gap-4">
               <span class="text-sm text-muted-foreground">Manual sync</span>
-              <Badge
-                variant={connectorCapabilities.supportsManualSync
-                  ? "default"
-                  : "secondary"}
-              >
-                {connectorCapabilities.supportsManualSync
-                  ? "Enabled"
-                  : "Disabled"}
+              <Badge variant={connectorCapabilities.supportsManualSync ? "default" : "secondary"}>
+                {connectorCapabilities.supportsManualSync ? "Enabled" : "Disabled"}
               </Badge>
             </div>
           </CardContent>
@@ -638,7 +783,7 @@
       {#if showDangerZone && connectorInfo?.id}
         <ConnectorDangerZone
           connectorId={connectorInfo.id}
-          displayName={displayName}
+          {displayName}
           {hasExistingConfig}
           hasData={hasData ?? false}
           {dataSummary}
@@ -650,12 +795,9 @@
       <!-- Navigation for wizard flow -->
       {#if !connectorId}
         <div class="flex justify-start pt-2">
-          <Button variant="ghost" onclick={resetToSelection}>
-            Back to connectors
-          </Button>
+          <Button variant="ghost" onclick={resetToSelection}>Back to connectors</Button>
         </div>
       {/if}
     </div>
   {/if}
 {/if}
-

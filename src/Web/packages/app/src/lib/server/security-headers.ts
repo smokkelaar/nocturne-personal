@@ -4,6 +4,22 @@
  */
 const FRAMEABLE_PATH = /^\/clock\/[^/]+\/?$/;
 
+/**
+ * Whether any site may show this page in a frame. Such a page must not ask for a decision about the
+ * account, because the site around it chooses what the person believes they click.
+ */
+export function isFrameableByAnySite({
+  isShareHost,
+  isWrappedHost = false,
+  pathname,
+}: {
+  isShareHost: boolean;
+  isWrappedHost?: boolean;
+  pathname: string;
+}): boolean {
+  return !isWrappedHost && (isShareHost || FRAMEABLE_PATH.test(pathname));
+}
+
 const SCHEME = /^[a-z][a-z0-9+.-]*$/i;
 const HOST = /^[a-z0-9*.-]+$/i;
 const PORT = /^(\d+|\*)$/;
@@ -38,6 +54,9 @@ export function parseFrameAncestors(raw: string | undefined): string[] {
  * The wrapped host sends no referrer either, so a referral link's site never sees the token, and
  * asks not to be indexed or archived. It is not framed, and sends no report-only policy, whose only
  * effect is a violation report: its pages send the app no report of any kind.
+ *
+ * A response that names no cache of its own is for the caller's cache alone, whatever extension its
+ * path ends with.
  */
 export function applySecurityHeaders(
   headers: Headers,
@@ -46,9 +65,10 @@ export function applySecurityHeaders(
     isWrappedHost = false,
     pathname,
     frameAncestors = [],
-  }: { isShareHost: boolean; isWrappedHost?: boolean; pathname: string; frameAncestors?: string[] },
+  }: { isShareHost: boolean; isWrappedHost?: boolean; pathname: string; frameAncestors?: string[] }
 ): void {
   headers.set("X-Content-Type-Options", "nosniff");
+  if (!headers.has("Cache-Control")) headers.set("Cache-Control", "private, no-cache");
 
   if (isWrappedHost) {
     headers.set("Referrer-Policy", "no-referrer");
@@ -67,7 +87,7 @@ export function applySecurityHeaders(
 
   // A proxied API response arrives with the API's own X-Frame-Options; framing is decided here.
   headers.delete("X-Frame-Options");
-  if (isShareHost || FRAMEABLE_PATH.test(pathname)) {
+  if (isFrameableByAnySite({ isShareHost, pathname })) {
     return;
   }
   if (frameAncestors.length > 0) {

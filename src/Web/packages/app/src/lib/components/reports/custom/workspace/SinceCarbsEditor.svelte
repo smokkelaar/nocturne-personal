@@ -66,14 +66,12 @@
       {/snippet}
     </Collapsible.Trigger>
     <Collapsible.Content class="pt-2">
-      <p class="mb-2 text-xs text-muted-foreground">
-        Minutes from the last carbs to the event
-      </p>
+      <p class="mb-2 text-xs text-muted-foreground">Minutes from the last carbs to the event</p>
       <MealSizeEditor
         {id}
         min={value.min}
         max={value.max}
-        unit="min"
+        unit={/* @wc-include */ "min"}
         lowest={1}
         {highest}
         {onchange}

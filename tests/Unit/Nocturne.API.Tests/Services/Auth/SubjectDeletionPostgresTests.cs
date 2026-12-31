@@ -1,10 +1,9 @@
 using FluentAssertions;
-using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
-using Nocturne.API.Services.Audit;
 using Nocturne.API.Services.Auth;
+using Nocturne.API.Services.Identity;
 using Nocturne.API.Services.Wrapped;
 using Nocturne.API.Tests.Services.Wrapped;
 using Nocturne.Connectors.Core.Utilities;
@@ -21,6 +20,7 @@ using Nocturne.Infrastructure.Data.Interceptors;
 using Nocturne.Infrastructure.Data.Mappers;
 using Nocturne.Infrastructure.Data.Repositories;
 using Nocturne.Infrastructure.Data.Security;
+using Nocturne.Infrastructure.Data.Services;
 using Nocturne.Tests.Shared.Infrastructure;
 using Npgsql;
 using Xunit;
@@ -70,7 +70,7 @@ public class SubjectDeletionPostgresTests(SubjectDeletionPostgresTests.Database 
         await members.SeedRolesAsync(tenant, Ct);
         var ownerRole = (await members.FindRoleIdBySlugAsync(tenant, RoleSeeds.Owner, Ct))!.Value;
         var caretakerRole = (await members.FindRoleIdBySlugAsync(tenant, RoleSeeds.Caretaker, Ct))!.Value;
-        var owner = await new SubjectRepository(Contexts(tenant), AccountLinkRoutes.Off)
+        var owner = await new SubjectRepository(Contexts(tenant), AccountLinkRoutes.Off, time: TimeProvider.System)
             .CreateAsync(new NewSubject($"{slug}-owner"), Ct);
         (await members.AddMemberAsync(new NewTenantMember(tenant, owner, [ownerRole]) { How = MembershipJoinHow.Direct, By = null }, Ct))
             .Should().BeTrue();
@@ -79,7 +79,7 @@ public class SubjectDeletionPostgresTests(SubjectDeletionPostgresTests.Database 
 
     private async Task<Guid> SeedMakerAsync(string slug, params Site[] sites)
     {
-        var maker = await new SubjectRepository(Contexts(Guid.Empty), AccountLinkRoutes.Off)
+        var maker = await new SubjectRepository(Contexts(Guid.Empty), AccountLinkRoutes.Off, time: TimeProvider.System)
             .CreateAsync(new NewSubject($"{slug}-maker"), Ct);
         foreach (var site in sites)
         {
@@ -131,7 +131,7 @@ public class SubjectDeletionPostgresTests(SubjectDeletionPostgresTests.Database 
         (await GuestLinks(site).ValidateSessionAsync(guestLink, Ct)).Should().NotBeNull("the link is live before the delete");
         _sessions.Set(site.Tenant, guestLink, await GuestLinks(site).ValidateSessionAsync(guestLink, Ct));
 
-        var invite = await new MemberInviteRepository(Contexts(site.Tenant)).CreateAsync(
+        var invite = await Contexts(site.Tenant).StoreMemberInviteAsync(
             new NewMemberInvite(
                 site.Tenant, maker, HashUtils.Sha256Hex($"token-{Guid.NewGuid():N}"), [site.CaretakerRole], null, null, false,
                 UtcNow.AddDays(7), null, UtcNow, null),
@@ -153,24 +153,24 @@ public class SubjectDeletionPostgresTests(SubjectDeletionPostgresTests.Database 
     {
         var contexts = Contexts(site.Tenant);
         return new GuestLinkService(
-            contexts, new OAuthGrantRepository(contexts), _sessions, new GrantRevocationService(_sessions, new MemoryCache(new MemoryCacheOptions())),
-            TimeProvider.System, NullLogger<GuestLinkService>.Instance);
+            contexts, new OAuthGrantRepository(contexts), new TenantMembershipRepository(contexts, AccountLinkRoutes.Off), _sessions, new GrantRevocationService(_sessions, new MemoryCache(new MemoryCacheOptions())),
+            TimeProvider.System,
+            NullLogger<GuestLinkService>.Instance);
     }
 
-    private SubjectDeletion Deletion(IMemoryCache? routes = null)
+    private SubjectDeletion Deletion(
+        IMemoryCache? routes = null, INocturneDbContextFactory? unit = null, SiteNotices? sites = null)
     {
         var contexts = Contexts(Guid.Empty);
         return new SubjectDeletion(
-            contexts,
-            new SubjectRepository(contexts, AccountLinkRoutes.Off),
+            unit ?? contexts,
+            new SubjectRepository(contexts, AccountLinkRoutes.Off, time: TimeProvider.System),
             AccountLinkRoutes.Off,
             new GrantRevocationService(_sessions, routes ?? new MemoryCache(new MemoryCacheOptions())),
-            new AuthAuditService(
-                contexts, new HttpContextAccessor { HttpContext = new DefaultHttpContext() }, new AuditContext(),
-                NullLogger<AuthAuditService>.Instance),
+            new NoProviderGrants(),
             TimeProvider.System,
             InertTeamStaff.Announcer(),
-            InertTeamStaff.Sites(),
+            sites ?? InertTeamStaff.Sites(),
             NullLogger<SubjectDeletion>.Instance);
     }
 
@@ -256,6 +256,23 @@ public class SubjectDeletionPostgresTests(SubjectDeletionPostgresTests.Database 
     }
 
     [Theory]
+    [InlineData(nameof(ApprovalStatus.Pending), true)]
+    [InlineData(nameof(ApprovalStatus.Approved), false)]
+    public async Task ADeletionOfAWaitingRequestDeletesOnlyWhileItWaits(string status, bool deleted)
+    {
+        var site = await SeedSiteAsync("only-pending");
+        var maker = await SeedMakerAsync("only-pending", site);
+        await using (var db = Context(site.Tenant))
+            await db.Subjects.Where(s => s.Id == maker).ExecuteUpdateAsync(s => s.SetProperty(x => x.ApprovalStatus, status));
+
+        var change = (await Deletion().DeletePendingAsync(maker, Ct)).Change;
+
+        change.Should().BeOfType(deleted ? typeof(SubjectChange.Changed) : typeof(SubjectChange.NotFound));
+        await using var read = Context(site.Tenant);
+        (await read.Subjects.AnyAsync(s => s.Id == maker)).Should().Be(!deleted);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ADeletionRefusedForTheLastManagerOfATeamStopsAndRemovesNothing(bool evenLastOwner)
@@ -286,6 +303,42 @@ public class SubjectDeletionPostgresTests(SubjectDeletionPostgresTests.Database 
         await ShouldStopNothingAsync(site, maker, made, import);
         (await new TenantMembershipRepository(Contexts(site.Tenant), AccountLinkRoutes.Off).FindMemberAsync(site.Tenant, maker, Ct))
             .Should().NotBeNull("a refused delete removes no membership");
+    }
+
+    [Fact]
+    public async Task ADeletionThatLandedAndThrewStillDropsTheSessionsItStopped()
+    {
+        var site = await SeedSiteAsync("landed");
+        var maker = await SeedMakerAsync("landed", site);
+        var made = await MakeAsync(site, maker);
+        var toTheirData = Guid.CreateVersion7();
+        await using (var db = Context(site.Tenant))
+        {
+            db.OAuthGrants.Add(new OAuthGrantEntity
+            {
+                Id = toTheirData,
+                TenantId = site.Tenant,
+                SubjectId = maker,
+                CreatedBySubjectId = site.Owner,
+                GrantType = OAuthGrantTypes.Guest,
+                Scopes = [Scope.GlucoseRead],
+                TokenHash = toTheirData.ToString("N"),
+                ExpiresAt = UtcNow.AddDays(7),
+                ActivatedAt = UtcNow.AddHours(-1),
+            });
+            await db.SaveChangesAsync();
+        }
+
+        _sessions.Set(site.Tenant, toTheirData, null);
+        var fault = TransactionFaultOptions.LandedCommitThrows();
+        var unit = new SuppliedContextFactory(() => TestContexts.Context(database.AppConnectionString, Guid.Empty, [fault]));
+
+        var delete = () => Deletion(unit: unit).DeleteAsync(maker, evenLastOwner: false, Ct);
+
+        await delete.Should().ThrowAsync<IOException>();
+        fault.Fired.Should().BeTrue();
+        _sessions.TryGet(site.Tenant, made.GuestLink, out _).Should().BeFalse();
+        _sessions.TryGet(site.Tenant, toTheirData, out _).Should().BeFalse("the delete removes the grants of the subject by cascade");
     }
 
     /// <summary>
@@ -510,6 +563,104 @@ public class SubjectDeletionPostgresTests(SubjectDeletionPostgresTests.Database 
         (await after.WrappedLinkRoutes.AnyAsync(r => r.LinkId == made)).Should().BeFalse();
         (await after.WrappedLinkRoutes.AnyAsync(r => r.LinkId == kept)).Should().BeTrue();
         (await after.WrappedLinks.SingleAsync(l => l.Id == revoked)).RevokedBySubjectId.Should().BeNull();
+    }
+
+    /// <summary>
+    /// The commit lands and then reports failure, as a lost acknowledgement does. The delete is judged by
+    /// whether its transaction committed, so it is not replayed into a not-found answer, and what follows
+    /// a commit runs once: the sessions of what the person made are evicted, the deletion is audited and
+    /// the notices it removed are broadcast.
+    /// </summary>
+    [Fact]
+    public async Task ADeletionWhoseCommitLandedButReportedFailureStillEvictsAuditsAndBroadcastsOnce()
+    {
+        var site = await SeedSiteAsync("lost-ack");
+        var maker = await SeedMakerAsync("lost-ack", site);
+        var made = await MakeAsync(site, maker);
+        var notice = await SeedNoticeNamingAsync(site, maker);
+        var told = new List<(Guid Tenant, string UserId, Guid NoticeId)>();
+        var fault = new FirstTransactionFault(TransactionFault.AfterCommit);
+        var lossy = new SuppliedContextFactory(() => TestContexts.Context(
+            database.AppConnectionString, Guid.Empty, [fault], o => o.ExecutionStrategy(d => new RetryOnTransientFault(d))));
+
+        var outcome = await Deletion(
+            unit: lossy,
+            sites: new SiteNotices(
+                new TenantRepository(Contexts(Guid.Empty)),
+                SubjectDeletionTests.Hubs((tenant, userId, removed) => told.Add((tenant, userId, removed.Id))))).DeleteAsync(maker, evenLastOwner: false, Ct);
+
+        fault.Fired.Should().BeTrue();
+        outcome.Change.Should().BeOfType<SubjectChange.Changed>();
+        await using var after = Context(Guid.Empty);
+        (await after.Subjects.AsNoTracking().AnyAsync(s => s.Id == maker)).Should().BeFalse();
+        _sessions.TryGet(site.Tenant, made.GuestLink, out _).Should().BeFalse("the cached session is evicted");
+        (await after.AuthAuditLog.AsNoTracking()
+                .CountAsync(a => a.EventType == AuthAuditEventType.SubjectDeleted && a.TargetSubjectId == maker))
+            .Should().Be(1);
+        told.Should().Equal((site.Tenant, site.Owner.ToString(), notice));
+    }
+
+    [Fact]
+    public async Task ADeletionWhoseAuditRowIsRefused_DeletesNothingAndStopsNothing()
+    {
+        var site = await SeedSiteAsync("row-refused");
+        var maker = await SeedMakerAsync("row-refused", site);
+        var made = await MakeAsync(site, maker);
+
+        await using (await RowRefusal.OfSubjectDeletedAsync(database.MigratorConnectionString, maker))
+        {
+            var delete = () => Deletion().DeleteAsync(maker, evenLastOwner: false, Ct);
+
+            await delete.Should().ThrowAsync<DbUpdateException>();
+        }
+
+        await using var after = Context(Guid.Empty);
+        (await after.Subjects.AsNoTracking().AnyAsync(s => s.Id == maker)).Should().BeTrue();
+        (await GrantAsync(site, made.GuestLink)).RevokedAt.Should().BeNull();
+        (await GuestLinks(site).ValidateSessionAsync(made.GuestLink, Ct)).Should().NotBeNull();
+    }
+
+    /// <summary>A commit that rolled back is replayed, not taken as landed: the delete happens once, by the replay.</summary>
+    [Fact]
+    public async Task ADeletionWhoseCommitRolledBackIsReplayedAndStillEvictsAndAudits()
+    {
+        var site = await SeedSiteAsync("rolled-back");
+        var maker = await SeedMakerAsync("rolled-back", site);
+        var made = await MakeAsync(site, maker);
+        var fault = new FirstTransactionFault(TransactionFault.BeforeCommit);
+        var lossy = new SuppliedContextFactory(() => TestContexts.Context(
+            database.AppConnectionString, Guid.Empty, [fault], o => o.ExecutionStrategy(d => new RetryOnTransientFault(d))));
+
+        var outcome = await Deletion(unit: lossy).DeleteAsync(maker, evenLastOwner: false, Ct);
+
+        fault.Fired.Should().BeTrue();
+        outcome.Change.Should().BeOfType<SubjectChange.Changed>();
+        await using var after = Context(Guid.Empty);
+        (await after.Subjects.AsNoTracking().AnyAsync(s => s.Id == maker)).Should().BeFalse("the replay deleted the subject");
+        _sessions.TryGet(site.Tenant, made.GuestLink, out _).Should().BeFalse();
+        (await after.AuthAuditLog.AsNoTracking()
+                .CountAsync(a => a.EventType == AuthAuditEventType.SubjectDeleted && a.TargetSubjectId == maker))
+            .Should().Be(1);
+    }
+
+    /// <summary>A membership request by <paramref name="requester"/> and the owner's notice of it.</summary>
+    private async Task<Guid> SeedNoticeNamingAsync(Site site, Guid requester)
+    {
+        var request = Guid.CreateVersion7();
+        var notice = Guid.CreateVersion7();
+        await using var db = Context(site.Tenant);
+        db.MembershipRequests.Add(new MembershipRequestEntity { Id = request, TenantId = site.Tenant, SubjectId = requester });
+        db.InAppNotifications.Add(new InAppNotificationEntity
+        {
+            Id = notice,
+            TenantId = site.Tenant,
+            UserId = site.Owner.ToString(),
+            Type = InAppNotificationType.MembershipRequested.ToWireString(),
+            Title = "Request",
+            SourceId = request.ToString(),
+        });
+        await db.SaveChangesAsync();
+        return notice;
     }
 
     [Fact]

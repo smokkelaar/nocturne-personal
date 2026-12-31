@@ -1,13 +1,14 @@
+using Nocturne.Core.Models.Configuration;
+
 namespace Nocturne.Core.Models.V4;
 
 /// <summary>
 /// Aggregated status of the transition from the legacy Nightscout v1/v3 API to V4.
 /// Returned by the admin transition-status endpoint to help operators decide when it is safe
-/// to disconnect the legacy write-back proxy.
+/// to disconnect the legacy Nightscout site.
 /// </summary>
 /// <seealso cref="MigrationStatusInfo"/>
 /// <seealso cref="WriteBackHealthInfo"/>
-/// <seealso cref="CompatibilityInfo"/>
 /// <seealso cref="DisconnectRecommendation"/>
 public class NightscoutTransitionStatus
 {
@@ -17,42 +18,14 @@ public class NightscoutTransitionStatus
     public MigrationStatusInfo Migration { get; set; } = new();
 
     /// <summary>
-    /// Health metrics for the legacy write-back proxy over the last 24 hours.
+    /// Health of the write-back to the legacy Nightscout site.
     /// </summary>
     public WriteBackHealthInfo WriteBack { get; set; } = new();
 
     /// <summary>
-    /// Compatibility comparison results between the legacy and V4 APIs (null if not yet computed).
-    /// </summary>
-    public CompatibilityInfo? Compatibility { get; set; }
-
-    /// <summary>
-    /// Operator recommendation for whether it is safe to disable the legacy proxy.
+    /// Operator recommendation for whether it is safe to disconnect the legacy Nightscout site.
     /// </summary>
     public DisconnectRecommendation Recommendation { get; set; } = new();
-}
-
-/// <summary>
-/// Compatibility score derived by comparing responses from the legacy and V4 APIs.
-/// </summary>
-public class CompatibilityInfo
-{
-    /// <summary>
-    /// Whether the legacy write-back proxy is currently enabled.
-    /// </summary>
-    public bool ProxyEnabled { get; set; }
-
-    /// <summary>
-    /// Percentage (0–1) of API response fields that matched between legacy and V4 (null if not computed).
-    /// </summary>
-    public double? CompatibilityScore { get; set; }
-
-    public int TotalComparisons { get; set; }
-
-    /// <summary>
-    /// Number of fields that differed between legacy and V4 responses.
-    /// </summary>
-    public int Discrepancies { get; set; }
 }
 
 /// <summary>
@@ -77,38 +50,26 @@ public class MigrationStatusInfo
 }
 
 /// <summary>
-/// Health metrics for the legacy Nightscout write-back proxy over a rolling 24-hour window.
+/// Health of the write-back to the legacy Nightscout site.
 /// </summary>
 public class WriteBackHealthInfo
 {
-    /// <summary>
-    /// Total write-back requests made to the legacy API in the last 24 hours.
-    /// </summary>
-    public int RequestsLast24h { get; set; }
+    /// <summary>Whether the connector runs with write-back turned on. Nothing is sent when it does not.</summary>
+    public bool Enabled { get; set; }
 
     /// <summary>
-    /// Successful write-back requests in the last 24 hours.
-    /// </summary>
-    public int SuccessesLast24h { get; set; }
-
-    /// <summary>
-    /// Failed write-back requests in the last 24 hours.
-    /// </summary>
-    public int FailuresLast24h { get; set; }
-
-    /// <summary>
-    /// Whether the circuit breaker is currently open (proxy is pausing requests due to repeated failures).
+    /// Whether the write-back circuit breaker is currently open (write-back is stopped after repeated failures).
     /// </summary>
     public bool CircuitBreakerOpen { get; set; }
 
     /// <summary>
-    /// Timestamp of the most recent successful write-back (null if none in the window).
+    /// Why write-back sends nothing because the source refused its credential (null when it is not paused).
     /// </summary>
-    public DateTimeOffset? LastSuccessTime { get; set; }
+    public ConnectorWriteBackPause? Pause { get; set; }
 }
 
 /// <summary>
-/// Recommendation on whether it is safe to disconnect the legacy Nightscout write-back proxy.
+/// Recommendation on whether it is safe to disconnect the legacy Nightscout site.
 /// </summary>
 public class DisconnectRecommendation
 {
@@ -118,10 +79,10 @@ public class DisconnectRecommendation
     public string Status { get; set; } = "not-ready";
 
     /// <summary>
-    /// Human-readable reasons why the proxy cannot yet be safely disconnected.
+    /// Reasons the site cannot yet be safely disconnected.
     /// Empty when <see cref="Status"/> is <c>"safe"</c>.
     /// </summary>
-    public List<string> Blockers { get; set; } = [];
+    public List<DisconnectBlocker> Blockers { get; set; } = [];
 
     /// <summary>
     /// How many more days of stability are required before a safe disconnect can be recommended (null if already safe).

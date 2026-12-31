@@ -12,6 +12,9 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
+  import { readReport } from "@nocturne/charts/core";
+  import { runPeriods } from "#lib/components/reports/custom/run-periods.js";
+  import { isHandedOffSession } from "#lib/components/auth/handed-off-session.js";
   import SignInGate from "#lib/components/auth/SignInGate.svelte";
   import { toast } from "svelte-sonner";
   import {
@@ -20,13 +23,21 @@
     getCustomReportCatalogue,
     updateCustomReport,
   } from "#lib/api/generated/customReports.generated.remote.js";
+  import ExcludedTimeNotice from "#lib/components/reports/ExcludedTimeNotice.svelte";
   import CustomReportRun from "#lib/components/reports/custom/CustomReportRun.svelte";
   import CustomReportQuery from "#lib/components/reports/custom/CustomReportQuery.svelte";
   import SpecErrorList from "#lib/components/reports/custom/SpecErrorList.svelte";
   import DateSpanField from "#lib/components/reports/custom/workspace/DateSpanField.svelte";
-  import { clearDraft, draftOwner, moveDraftVersion } from "#lib/components/reports/custom/workspace/report-draft.svelte.js";
+  import {
+    clearDraft,
+    draftOwner,
+    moveDraftVersion,
+  } from "#lib/components/reports/custom/workspace/report-draft.svelte.js";
   import RangeChoices from "#lib/components/reports/custom/workspace/RangeChoices.svelte";
-  import { CUSTOM_RANGE, viewerRange } from "#lib/components/reports/custom/workspace/viewer-range.svelte.js";
+  import {
+    CUSTOM_RANGE,
+    viewerRange,
+  } from "#lib/components/reports/custom/workspace/viewer-range.svelte.js";
   import type { DateSpan } from "#lib/components/reports/custom/workspace/workspace.svelte.js";
   import { Button } from "#lib/components/ui/button/index.js";
   import { ConfirmDialog } from "#lib/components/ui/confirm-dialog/index.js";
@@ -61,7 +72,7 @@
   const specErrors = $derived(report?.errors ?? []);
   /** A member limited to the last 24 hours cannot change or copy a report; the API refuses both. */
   const clamped = $derived(page.data.limitTo24Hours === true);
-  const handedOff = $derived(page.data.isHandedOffSession === true);
+  const handedOff = $derived(isHandedOffSession());
   const canEdit = $derived(report?.canEdit === true && !clamped && !handedOff);
 
   let renaming = $state(false);
@@ -69,15 +80,19 @@
   let busy = $state(false);
   let actionError = $state<string | null>(null);
   let confirmingDelete = $state(false);
-  /** The range the viewer runs the report over, by preset id, or null for the range it was saved with. */
+  /**
+   * The range the viewer runs the report over, by preset id, or null for the range it was saved
+   * with.
+   */
   let rangeChoice = $state<string | null>(null);
   /** The two dates the viewer picked, shown while `rangeChoice` is the custom range. */
   let span = $state<DateSpan | null>(null);
   let nameField = $state<HTMLInputElement | null>(null);
 
   /**
-   * The patient's zone, which the two dates a viewer picks are read in. A caller refused the zone reads
-   * it as unset (UTC), as the other reports do; while it loads, or when it fails, two dates do not run.
+   * The patient's zone, which the two dates a viewer picks are read in. A caller refused the zone
+   * reads it as unset (UTC), as the other reports do; while it loads, or when it fails, two dates
+   * do not run.
    */
   const timeZone = getPatientTimezone();
   const zoneRefused = $derived(errorStatus(timeZone.error) === 403);
@@ -87,7 +102,13 @@
   const waitingForZone = $derived(datesPicked && !zoneReady);
   const range = $derived(
     report && catalogue.current
-      ? viewerRange(catalogue.current, report.spec, waitingForZone ? null : rangeChoice, span, timeZone.current?.timezone ?? null)
+      ? viewerRange(
+          catalogue.current,
+          report.spec,
+          waitingForZone ? null : rangeChoice,
+          span,
+          timeZone.current?.timezone ?? null
+        )
       : null
   );
 
@@ -125,7 +146,10 @@
       confirmIdentity.askAfterRefusal(err);
       if (errorStatus(err) === 409 && errorCode(err) === CHANGED) {
         const now = await fresh(getCustomReport(id)).catch(() => null);
-        renameConflict = { name: now?.name ?? report.name ?? "", changedAt: now?.updatedAt ?? null };
+        renameConflict = {
+          name: now?.name ?? report.name ?? "",
+          changedAt: now?.updatedAt ?? null,
+        };
       } else actionError = describeSubmitError(err, "Could not rename the report. Try again.");
     } finally {
       busy = false;
@@ -171,7 +195,14 @@
       <form class="flex flex-col gap-2 @lg:flex-row @lg:items-end" onsubmit={rename}>
         <div class="flex flex-1 flex-col gap-1.5">
           <Label for="custom-report-name">Name</Label>
-          <Input id="custom-report-name" bind:ref={nameField} bind:value={name} maxlength={catalogue.current?.maxNameLength ?? 120} required autocomplete="off" />
+          <Input
+            id="custom-report-name"
+            bind:ref={nameField}
+            bind:value={name}
+            maxlength={catalogue.current?.maxNameLength ?? 120}
+            required
+            autocomplete="off"
+          />
         </div>
         <div class="flex gap-2">
           <Button type="submit" disabled={busy || name.trim() === ""}>Save</Button>
@@ -179,21 +210,33 @@
         </div>
       </form>
       {#if renameConflict}
-        <div class="space-y-3 rounded-lg border border-warning/40 bg-warning/5 p-4" role="alert" data-testid="rename-conflict">
-          <p class="text-sm font-medium">Nocturne did not rename the report. It changed somewhere else after you opened it.</p>
+        <div
+          class="space-y-3 rounded-lg border border-warning/40 bg-warning/5 p-4"
+          role="alert"
+          data-testid="rename-conflict"
+        >
+          <p class="text-sm font-medium">
+            Nocturne did not rename the report. It changed somewhere else after you opened it.
+          </p>
           <p class="text-sm">
             {#if renameConflict.changedAt}
-              The report was saved again on {formatMediumDateTime(renameConflict.changedAt)}. Its name is now "{renameConflict.name}".
+              The report was saved again on {formatMediumDateTime(renameConflict.changedAt)}. Its
+              name is now "{renameConflict.name}".
             {:else}
               Its name is now "{renameConflict.name}".
             {/if}
           </p>
           <div class="flex flex-wrap gap-2">
-            <Button variant="outline" size="touch-sm" disabled={busy} onclick={() => (confirmingReplace = true)}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onclick={() => (confirmingReplace = true)}
+            >
               <Pencil aria-hidden="true" />
               Rename it
             </Button>
-            <Button variant="outline" size="touch-sm" disabled={busy} onclick={cancelRename}>
+            <Button variant="outline" size="sm" disabled={busy} onclick={cancelRename}>
               <RotateCcw aria-hidden="true" />
               Keep the name "{renameConflict.name}"
             </Button>
@@ -201,7 +244,10 @@
         </div>
       {/if}
     {:else}
-      <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2" data-testid="report-toolbar">
+      <div
+        class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2"
+        data-testid="report-toolbar"
+      >
         {#if range && specErrors.length === 0}
           <div class="flex flex-wrap items-start gap-2">
             <RangeChoices
@@ -232,7 +278,11 @@
               Edit
             </Button>
           {:else if !clamped && !handedOff}
-            <Button size="sm" variant="outline" href={resolve("/(authenticated)/reports/custom/[id]/edit", { id })}>
+            <Button
+              size="sm"
+              variant="outline"
+              href={resolve("/(authenticated)/reports/custom/[id]/edit", { id })}
+            >
               <CopyPlus aria-hidden="true" />
               Edit a copy
             </Button>
@@ -240,7 +290,13 @@
           <DropdownMenu.Root>
             <DropdownMenu.Trigger>
               {#snippet child({ props }: { props: Record<string, unknown> })}
-                <Button {...props} variant="outline" size="sm" aria-label="More actions" data-testid="report-actions">
+                <Button
+                  {...props}
+                  variant="outline"
+                  size="icon-sm"
+                  aria-label="More actions"
+                  data-testid="report-actions"
+                >
                   <Ellipsis aria-hidden="true" />
                 </Button>
               {/snippet}
@@ -253,19 +309,23 @@
                 nameField?.focus();
               }}
             >
-              <DropdownMenu.Item class="max-sm:min-h-11" onSelect={copyLink}>
+              <DropdownMenu.Item class="pointer-coarse:min-h-11" onSelect={copyLink}>
                 <Link aria-hidden="true" />
                 Copy link
               </DropdownMenu.Item>
               {#if canEdit}
-                <DropdownMenu.Item class="max-sm:min-h-11" onSelect={startRename}>
+                <DropdownMenu.Item class="pointer-coarse:min-h-11" onSelect={startRename}>
                   <Pencil aria-hidden="true" />
                   Rename
                 </DropdownMenu.Item>
               {/if}
               {#if report.canEdit && !handedOff}
                 <DropdownMenu.Separator />
-                <DropdownMenu.Item class="max-sm:min-h-11" variant="destructive" onSelect={() => (confirmingDelete = true)}>
+                <DropdownMenu.Item
+                  class="pointer-coarse:min-h-11"
+                  variant="destructive"
+                  onSelect={() => (confirmingDelete = true)}
+                >
                   <Trash2 aria-hidden="true" />
                   Delete
                 </DropdownMenu.Item>
@@ -283,15 +343,20 @@
     {/if}
     {#if datesPicked && zoneFailed}
       <div class="flex flex-wrap items-center gap-3 text-sm" role="alert" data-testid="zone-failed">
-        <p>Nocturne could not read the patient's time zone, so it cannot show the dates you chose. The report shows its saved range.</p>
-        <Button variant="outline" size="touch-sm" onclick={() => void timeZone.refresh()}>
+        <p>
+          Nocturne could not read the patient's time zone, so it cannot show the dates you chose.
+          The report shows its saved range.
+        </p>
+        <Button variant="outline" size="sm" onclick={() => void timeZone.refresh()}>
           <RotateCcw aria-hidden="true" />
           Try again
         </Button>
       </div>
     {/if}
     {#if range?.spanReason}
-      <p class="text-xs text-muted-foreground" role="status" data-testid="span-reason">{range.spanReason}</p>
+      <p class="text-xs text-muted-foreground" role="status" data-testid="span-reason">
+        {range.spanReason}
+      </p>
     {/if}
     {#if range?.note}
       <p class="text-xs text-muted-foreground" data-testid="range-note">{range.note}</p>
@@ -300,11 +365,19 @@
     {#if specErrors.length > 0}
       <SpecErrorList errors={specErrors} spec={report.spec} />
     {:else if waitingForZone && !zoneFailed}
-      <p class="text-sm text-muted-foreground" role="status" data-testid="zone-loading">Reading the patient's time zone for the dates you chose.</p>
+      <p class="text-sm text-muted-foreground" role="status" data-testid="zone-loading">
+        Reading the patient's time zone for the dates you chose.
+      </p>
     {:else}
-      {#key `${id}|${range?.value ?? ""}|${range?.value === CUSTOM_RANGE && span ? `${span.from}/${span.to}` : ""}`}
+      {#key
+        `${id}|${range?.value ?? ""}|${range?.value === CUSTOM_RANGE && span ? `${span.from}/${span.to}` : ""}`
+      }
         <CustomReportQuery request={{ spec: range?.spec ?? report.spec }}>
           {#snippet children(run)}
+            {@const periods = runPeriods(readReport(run.result))}
+            {#if periods.length > 0}
+              <ExcludedTimeNotice {periods} class="mb-4" />
+            {/if}
             <CustomReportRun {run} pageHeading={report.name} />
           {/snippet}
         </CustomReportQuery>
@@ -326,7 +399,8 @@
   }}
 >
   {#snippet description()}
-    The name "{name.trim()}" replaces the name "{renameConflict?.name}" saved somewhere else. Nothing else in the report changes.
+    The name "{name.trim()}" replaces the name "{renameConflict?.name}" saved somewhere else.
+    Nothing else in the report changes.
   {/snippet}
 </ConfirmDialog>
 

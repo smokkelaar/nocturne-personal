@@ -6,9 +6,7 @@ import Preview from "./ColorFocusPreview.test-harness.svelte";
 
 const background = (id: string) => {
   const context = document.createElement("canvas").getContext("2d")!;
-  context.fillStyle = getComputedStyle(
-    page.getByTestId(id).element()
-  ).backgroundColor;
+  context.fillStyle = getComputedStyle(page.getByTestId(id).element()).backgroundColor;
   context.fillRect(0, 0, 1, 1);
   return [...context.getImageData(0, 0, 1, 1).data];
 };
@@ -22,11 +20,9 @@ describe("very low average glucose colors", () => {
       await page.viewport(640, 580);
       try {
         root.className = theme;
-        render(Preview);
+        await render(Preview);
         await expect
-          .element(
-            page.getByRole("img", { name: /Average glucose color scale from/ })
-          )
+          .element(page.getByRole("img", { name: /Average glucose color scale from/ }))
           .toBeVisible();
         const light = background("sample-40");
         expect(light).toEqual(background("sample-54"));

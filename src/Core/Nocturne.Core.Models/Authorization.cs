@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 
 namespace Nocturne.Core.Models;
 
@@ -171,9 +172,9 @@ public class Role
     public string? Id { get; set; }
 
     /// <summary>
-    /// MongoDB internal ID (for compatibility)
+    /// <see cref="Id"/> under the only name Nightscout's clients read and send it by.
     /// </summary>
-    public string? _id { get; set; }
+    public string? _id { get => Id; set => Id ??= value; }
 
     [Required]
     public string Name { get; set; } = string.Empty;
@@ -205,16 +206,20 @@ public class Subject
     public string? Id { get; set; }
 
     /// <summary>
-    /// MongoDB internal ID (for compatibility)
+    /// <see cref="Id"/> under the only name Nightscout's clients read and send it by.
     /// </summary>
-    public string? _id { get; set; }
+    public string? _id { get => Id; set => Id ??= value; }
 
     [Required]
     public string Name { get; set; } = string.Empty;
 
     public List<string> Roles { get; set; } = new();
 
-    public string AccessToken { get; set; } = string.Empty;
+    /// <summary>
+    /// Left out, never empty, when there is no token to show: LoopFollow takes an empty text for the token.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AccessToken { get; set; }
 
     public string? Notes { get; set; }
 

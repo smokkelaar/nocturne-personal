@@ -1,23 +1,18 @@
 <script lang="ts">
-  import {
-    FALLBACK_LOGO,
-    monochromeLogos,
-    resolveLogoName,
-    resolveLogoSrc,
-  } from "./logo-src";
+  import { FALLBACK_LOGO, monochromeLogos, resolveLogoName, resolveLogoSrc } from "./logo-src";
+  import { imageSettled } from "#lib/utils/image-settled.js";
 
   interface Props {
     /**
-     * Icon identifier string (e.g., "dexcom", "xdrip", "loop") or filename with
-     * extension (e.g., "mylogo.png")
+     * Icon identifier string (e.g., "dexcom", "xdrip", "loop") or filename with extension (e.g.,
+     * "mylogo.png")
      */
     icon: string | undefined;
     /** CSS class applied to the <img> element */
     class?: string;
     /**
-     * When true, swap the dark/light logo variants so that the light logo
-     * shows in light mode and the dark logo shows in dark mode (opposite of
-     * the default sidebar behaviour).
+     * When true, swap the dark/light logo variants so that the light logo shows in light mode and
+     * the dark logo shows in dark mode (opposite of the default sidebar behaviour).
      */
     invertMode?: boolean;
   }
@@ -58,10 +53,8 @@
   <img
     src={displaySrc}
     alt=""
-    class="object-cover rounded-[inherit] {isMonochrome
-      ? 'dark:invert'
-      : ''} {className}"
+    class="object-cover rounded-[inherit] {isMonochrome ? 'dark:invert' : ''} {className}"
     draggable="false"
-    onerror={() => (failedSrc = src)}
+    {@attach imageSettled({ failed: () => (failedSrc = src) })}
   />
 {/if}

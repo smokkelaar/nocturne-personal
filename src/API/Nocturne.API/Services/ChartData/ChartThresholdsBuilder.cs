@@ -13,9 +13,8 @@ namespace Nocturne.API.Services.ChartData;
 /// glycemic band, not the patient's personal target, so a narrow target (e.g. 95-95) does not
 /// collapse the "In Range" band onto a single value. The personal target is read from the active
 /// profile at the requested time and carried separately as <see cref="ChartThresholdsDto.TargetLow"/>/
-/// <see cref="ChartThresholdsDto.TargetHigh"/> for a distinct reference line; they are null when there
-/// is no profile or no target range schedule gives a range, never a default. The axis ceiling is
-/// <see cref="GlucoseYMaxCap"/>; chart data replaces it with one derived from its series.
+/// <see cref="ChartThresholdsDto.TargetHigh"/> for a distinct reference line; they are null when no
+/// target range schedule gives a range, never a default.
 /// </remarks>
 internal static class ChartThresholdsBuilder
 {
@@ -24,31 +23,20 @@ internal static class ChartThresholdsBuilder
     private const double High = GlucoseConstants.TargetTopMgdl;
     private const double VeryHigh = 250;
 
-    /// <summary>
-    /// The glucose axis ceiling in mg/dL: the upper bound of the one derived from a series, and
-    /// the ceiling carried where there is no series to derive it from.
-    /// </summary>
-    internal const double GlucoseYMaxCap = 400;
-
-    internal static ChartThresholdsDto ReferenceBands() => new()
+    public static ChartThresholdsDto ReferenceBands() => new()
     {
         VeryLow = VeryLow,
         Low = Low,
         High = High,
         VeryHigh = VeryHigh,
-        GlucoseYMax = GlucoseYMaxCap,
     };
 
     public static async Task<ChartThresholdsDto> BuildAsync(
         ITargetRangeResolver targetRangeResolver,
-        bool hasProfile,
         long atMills,
         CancellationToken cancellationToken)
     {
         var thresholds = ReferenceBands();
-
-        if (!hasProfile)
-            return thresholds;
 
         var target = await targetRangeResolver.FindBGTargetRangeAsync(atMills, ct: cancellationToken);
         return thresholds with { TargetLow = target?.Low, TargetHigh = target?.High };

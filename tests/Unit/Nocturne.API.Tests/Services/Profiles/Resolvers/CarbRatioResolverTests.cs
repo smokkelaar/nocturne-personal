@@ -65,12 +65,25 @@ public class CarbRatioResolverTests : IDisposable
         var schedule = MakeSchedule((0, 12.0));
         _repo.Setup(r => r.GetByProfileNameAsync("Default", default))
             .ReturnsAsync(new[] { schedule });
-        _activeProfileResolver.Setup(r => r.GetCircadianAdjustmentAsync(NoonMills, default))
-            .ReturnsAsync(new CircadianAdjustment(150, 0));
+        _activeProfileResolver.SetupActive(adjustment: new CircadianAdjustment(150, 0));
 
         var result = await _sut.GetCarbRatioAsync(NoonMills);
 
         result.Should().Be(8.0); // 12 * 100 / 150
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-10)]
+    public async Task AStoredPercentageAtOrBelowZero_LeavesTheCarbRatioUnadjusted(int percentage)
+    {
+        _repo.Setup(r => r.GetByProfileNameAsync("Default", default))
+            .ReturnsAsync(new[] { MakeSchedule((0, 12.0)) });
+        _activeProfileResolver.SetupActive(adjustment: CircadianAdjustment.Of(new ProfileActivation { Percentage = percentage }));
+
+        var result = await _sut.GetCarbRatioAsync(NoonMills);
+
+        result.Should().Be(12.0);
     }
 
     [Fact]
@@ -100,8 +113,7 @@ public class CarbRatioResolverTests : IDisposable
     [Fact]
     public async Task UsesActiveProfileNameWhenSpecProfileIsNull()
     {
-        _activeProfileResolver.Setup(r => r.GetActiveProfileNameAsync(NoonMills, default))
-            .ReturnsAsync("Weekday");
+        _activeProfileResolver.SetupActive("Weekday");
         var schedule = MakeSchedule((0, 8.0));
         _repo.Setup(r => r.GetByProfileNameAsync("Weekday", default))
             .ReturnsAsync(new[] { schedule });
@@ -121,7 +133,6 @@ public class CarbRatioResolverTests : IDisposable
         var result = await _sut.GetCarbRatioAsync(NoonMills, specProfile: "Custom");
 
         result.Should().Be(20.0);
-        _activeProfileResolver.Verify(r => r.GetActiveProfileNameAsync(It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Theory]

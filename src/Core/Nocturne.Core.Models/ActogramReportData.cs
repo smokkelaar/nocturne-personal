@@ -14,13 +14,19 @@ public class ActogramReportData
     /// <summary>Glucose readings within the requested window.</summary>
     public List<GlucosePointDto> Glucose { get; set; } = new();
 
+    /// <summary>The highest reading of <see cref="Glucose"/> in mg/dL; null when the window holds none.</summary>
+    public double? GlucoseMax => GlucosePointDto.Highest(Glucose);
+
     /// <summary>Glucose threshold configuration derived from the active profile.</summary>
     public ChartThresholdsDto Thresholds { get; set; } = new();
 
     /// <summary>Heart rate samples within the requested window.</summary>
     public List<HeartRatePointDto> HeartRates { get; set; } = new();
 
-    /// <summary>Step count samples within the requested window.</summary>
+    /// <summary>
+    /// Step counts within the requested window that say when the steps were taken. A total for a whole day is only in
+    /// <see cref="StepDayTotals"/>, and its day in <see cref="DaysWithUntimedSteps"/>.
+    /// </summary>
     public List<StepBubbleDto> StepCounts { get; set; } = new();
 
     /// <summary>
@@ -34,6 +40,12 @@ public class ActogramReportData
     /// without samples are 0.
     /// </summary>
     public Dictionary<string, int> StepDayTotals { get; set; } = new();
+
+    /// <summary>
+    /// The <see cref="ActogramDay.Date"/> of each day, oldest first, whose <see cref="StepDayTotals"/> holds steps that a
+    /// source sent as one total for the day. They have no time, so <see cref="StepCounts"/> leaves them out.
+    /// </summary>
+    public List<string> DaysWithUntimedSteps { get; set; } = new();
 
     /// <summary>
     /// Why <see cref="Days"/> are UTC days: the tenant time zone did not resolve.
@@ -50,7 +62,7 @@ public class ActogramReportData
     public ActogramHeartRateSummary? HeartRateSummary { get; set; }
 
     /// <summary>
-    /// <see cref="StepCounts"/> summarised over the summary range; null when the caller may not read
+    /// Every step of the summary range, with or without a time; null when the caller may not read
     /// step counts.
     /// </summary>
     public ActogramStepSummary? StepSummary { get; set; }

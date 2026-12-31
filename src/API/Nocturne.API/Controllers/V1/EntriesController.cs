@@ -7,8 +7,8 @@ using Nocturne.API.Configuration;
 using Nocturne.API.Authorization;
 using Nocturne.Core.Models.Authorization;
 using Nocturne.API.Extensions;
+using Nocturne.API.Filters;
 using Nocturne.API.Helpers;
-using Nocturne.API.Services.Legacy;
 using Nocturne.Core.Contracts.Legacy;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Extensions;
@@ -73,7 +73,7 @@ public class EntriesController : ControllerBase
     [NightscoutEndpoint("/api/v1/entries/current")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [ProducesResponseType(typeof(Entry[]), 200)]
-    [ProducesResponseType(typeof(Entry[]), 304)] // Not Modified response
+    [ProducesResponseType(304)]
     [RequireScope(Scope.GlucoseRead)]
     [ErrorEnvelope]
     public async Task<ActionResult<Entry[]>> GetCurrentEntry(
@@ -83,7 +83,7 @@ public class EntriesController : ControllerBase
         var currentEntry = await _entryService.GetCurrentEntryAsync(cancellationToken);
 
         Entry[] current = currentEntry is null ? [] : [currentEntry];
-        if (NotModifiedSince(current) is { } notModified)
+        if (this.NotModifiedSinceNewest(current) is { } notModified)
         {
             return notModified;
         }
@@ -118,9 +118,10 @@ public class EntriesController : ControllerBase
     /// <c>find[...]</c>, with the path type replacing any <c>find[type]</c> condition.
     /// </remarks>
     [HttpGet("{spec}")]
+    [LegacyQuery("entries", SortsEntriesList = true)]
     [NightscoutEndpoint("/api/v1/entries/{spec}")]
     [ProducesResponseType(typeof(Entry[]), 200)]
-    [ProducesResponseType(typeof(Entry[]), 304)] // Not Modified response
+    [ProducesResponseType(304)]
     [RequireScope(Scope.GlucoseRead)]
     [ErrorEnvelope]
     public async Task<ActionResult<Entry[]>> GetEntry(
@@ -146,7 +147,7 @@ public class EntriesController : ControllerBase
         {
             var entry = await _entryService.GetEntryByIdAsync(spec, cancellationToken);
             Entry[] found = entry is null ? [] : [entry];
-            if (NotModifiedSince(found) is { } idNotModified)
+            if (this.NotModifiedSinceNewest(found) is { } idNotModified)
             {
                 return idNotModified;
             }
@@ -175,7 +176,7 @@ public class EntriesController : ControllerBase
             return EntriesResult([]);
         }
 
-        if (NotModifiedSince(entriesArray) is { } notModified)
+        if (this.NotModifiedSinceNewest(entriesArray) is { } notModified)
         {
             return notModified;
         }
@@ -207,10 +208,11 @@ public class EntriesController : ControllerBase
     /// poll with a 304, so revalidating callers pay no body.
     /// </remarks>
     [HttpGet]
+    [LegacyQuery("entries", SortsEntriesList = true)]
     [NightscoutEndpoint("/api/v1/entries")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [ProducesResponseType(typeof(Entry[]), 200)]
-    [ProducesResponseType(typeof(Entry[]), 304)] // Not Modified response
+    [ProducesResponseType(304)]
     [RequireScope(Scope.GlucoseRead)]
     [ErrorEnvelope]
     public async Task<ActionResult> GetEntries(
@@ -240,7 +242,7 @@ public class EntriesController : ControllerBase
             cancellationToken
         );
 
-        if (NotModifiedSince(entriesArray) is { } notModified)
+        if (this.NotModifiedSinceNewest(entriesArray) is { } notModified)
         {
             return notModified;
         }
@@ -265,17 +267,11 @@ public class EntriesController : ControllerBase
         CancellationToken cancellationToken
     )
     {
-        count = LegacyReadLimits.ZeroAsAbsent(count);
-        if (count is < 0)
-        {
-            return [];
-        }
-
         // The raw query string keeps every find[...] parameter, which model binding would collapse.
         var queryString = (HttpContext?.Request?.QueryString.ToString() ?? string.Empty).TrimStart('?');
         if (type is not null)
         {
-            queryString = WithoutFindType(queryString);
+            queryString = LegacyFindQueryString.WithoutType(queryString);
         }
 
         var findQuery =
@@ -286,11 +282,14 @@ public class EntriesController : ControllerBase
         if (string.IsNullOrEmpty(dateString))
         {
             findQuery = LegacyFindDateWindow.Apply(
-                findQuery, _timeProvider.GetUtcNow(), "date", windowUnfiltered: true);
+                findQuery, _timeProvider.GetUtcNow(), "date", windowUnfiltered: true, boundNewest: true);
         }
 
-        // ReverseResults stays false (newest-first): legacy Nightscout ignores the cache-busting
-        // "rr" query parameter, so a nonzero "rr" value must never flip the sort order.
+        // Only sort chooses the order: legacy Nightscout ignores the cache-busting "rr" query
+        // parameter, so a nonzero "rr" value must never flip it.
+        var sort = LegacyReadSort.AppliesToEntriesList(HttpContext?.Request)
+            ? LegacyReadSort.Of(HttpContext?.Request, "entries")
+            : LegacyReadSort.Default;
         var entries = await _entryService.QueryEntriesAsync(
             new EntryQuery
             {
@@ -298,64 +297,12 @@ public class EntriesController : ControllerBase
                 Count = LegacyReadLimits.ClampCount(count ?? 10),
                 Find = findQuery,
                 DateString = dateString,
+                SortField = sort.Field,
+                ReverseResults = !sort.Descending,
             },
             cancellationToken
         );
-        return entries.ToArray();
-    }
-
-    /// <summary>
-    /// Drops every <c>find[type]...</c> parameter: Nightscout's <c>prepReqModel</c> replaces
-    /// <c>find.type</c> wholesale with the path model, operators included.
-    /// </summary>
-    private static string WithoutFindType(string queryString) =>
-        string.Join(
-            '&',
-            queryString
-                .Split('&', StringSplitOptions.RemoveEmptyEntries)
-                .Where(pair =>
-                    !Uri.UnescapeDataString(pair.Split('=', 2)[0])
-                        .StartsWith("find[type]", StringComparison.Ordinal)
-                )
-        );
-
-    /// <summary>
-    /// Stamps <c>Last-Modified</c> from the newest entry and answers a satisfied
-    /// <c>If-Modified-Since</c> with a 304. An empty result is never a 304, as in Nightscout's
-    /// <c>format_entries</c>.
-    /// </summary>
-    /// <returns>The 304 result, or <see langword="null"/> when the body should be sent.</returns>
-    private ActionResult? NotModifiedSince(Entry[] entries)
-    {
-        var lastModified =
-            entries.Length > 0
-                ? DateTimeOffset.FromUnixTimeMilliseconds(entries[0].Mills)
-                : DateTimeOffset.UtcNow;
-        Response.Headers["Last-Modified"] = lastModified.ToString("R", CultureInfo.InvariantCulture);
-
-        if (
-            entries.Length > 0
-            && Request.Headers.IfModifiedSince.Count > 0
-            && DateTimeOffset.TryParse(Request.Headers.IfModifiedSince.First(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var ifModifiedSince)
-            && lastModified <= ifModifiedSince
-        )
-        {
-            _logger.LogDebug(
-                "Entries not modified since {IfModifiedSince}, returning 304",
-                ifModifiedSince
-            );
-            return StatusCode(
-                304,
-                new
-                {
-                    status = 304,
-                    message = "Not modified",
-                    type = "internal",
-                }
-            );
-        }
-
-        return null;
+        return sort == LegacyReadSort.Default ? entries.ToArray() : entries.NewestFirst();
     }
 
     /// <summary>
@@ -366,6 +313,7 @@ public class EntriesController : ControllerBase
     /// <param name="cancellationToken">Cancellation token for async operations</param>
     /// <returns>Created entries with assigned IDs</returns>
     [HttpPost]
+    [AcceptsFormBody]
     [Authorize]
     [RequireScope(Scope.GlucoseReadWrite)]
     [NightscoutEndpoint("/api/v1/entries")]
@@ -396,8 +344,8 @@ public class EntriesController : ControllerBase
             // written: a refused entry is still echoed, and the echo has to be a well-formed v1
             // object. Doing this before the refusal check cannot change which entries are refused
             // — NormalizeEntry only defaults an empty type to "sgv", which HasMeaningfulData
-            // treats the same as empty, and only fills dateString when mills > 0, which already
-            // made the entry meaningful.
+            // treats the same as empty, only fills dateString when mills > 0, which already
+            // made the entry meaningful, and sets utcOffset, which HasMeaningfulData does not read.
             foreach (var entry in entriesToCreate)
             {
                 NormalizeEntry(entry);
@@ -425,12 +373,14 @@ public class EntriesController : ControllerBase
 
             var validEntries = acceptedIndices.ConvertAll(i => entriesToCreate[i]);
 
-            // Process entries for sanitization and timestamp conversion
-            var processedEntries = _documentProcessingService.ProcessDocuments(validEntries);
-            var processedArray = processedEntries.ToArray();
+            // UpsertUploadAsync purifies what it stores; the timestamps are resolved here.
+            foreach (var entry in validEntries)
+            {
+                _documentProcessingService.ProcessTimestamp(entry);
+            }
 
             var upload = await _entryService.UpsertUploadAsync(
-                processedArray,
+                validEntries,
                 Request?.Headers.UserAgent.ToString(),
                 cancellationToken
             );
@@ -452,6 +402,37 @@ public class EntriesController : ControllerBase
                 }
             );
         }
+    }
+
+    /// <summary>
+    /// Show the entries of an upload as they are read, and store nothing
+    /// </summary>
+    /// <param name="entryData">Entry data to preview (can be single entry or array)</param>
+    /// <returns>The entries, in the order they were sent</returns>
+    [HttpPost("preview")]
+    [Authorize]
+    [RequireScope(Scope.GlucoseReadWrite)]
+    [NightscoutEndpoint("/api/v1/entries/preview")]
+    [ProducesResponseType(typeof(Entry[]), 200)]
+    [ProducesResponseType(typeof(object), 400)]
+    [ErrorEnvelope]
+    public ActionResult<Entry[]> PreviewEntries([FromBody] JsonElement entryData)
+    {
+        List<Entry>? entries;
+        try
+        {
+            entries = NightscoutJsonBody.ReadObjects<Entry>(entryData);
+        }
+        catch (JsonException ex)
+        {
+            return BadRequest(new { status = 400, message = "Invalid JSON format", type = "client", error = ex.Message });
+        }
+
+        if (entries is null)
+            return BadRequest(new { status = 400, message = "Invalid entry data format", type = "client" });
+
+        _documentProcessingService.PurifyDocuments(entries);
+        return Ok(entries.ToArray().ToV1Responses());
     }
 
     /// <summary>
@@ -515,7 +496,7 @@ public class EntriesController : ControllerBase
 
         if (entryData is JsonElement jsonElement)
         {
-            if (NightscoutJsonBody.ReadObjects<Entry>(jsonElement) is not { } read)
+            if (NightscoutUploadBody.ReadObjects<Entry>(jsonElement) is not { } read)
                 return false;
 
             entries.AddRange(read);
@@ -539,7 +520,7 @@ public class EntriesController : ControllerBase
             {
                 var jsonString = JsonSerializer.Serialize(entryData);
                 var element = JsonSerializer.Deserialize<JsonElement>(jsonString);
-                if (NightscoutJsonBody.ReadObjects<Entry>(element) is not { } read)
+                if (NightscoutUploadBody.ReadObjects<Entry>(element) is not { } read)
                     return false;
 
                 entries.AddRange(read);
@@ -564,17 +545,14 @@ public class EntriesController : ControllerBase
         if (entry.Mgdl > 0)
             return true;
 
-        // Meaningful timestamp
+        // NIGHTSCOUT-COMPAT: Nightscout stores an entry whose only data is a time at or before the
+        // epoch, or a dateString that does not parse, at the time of the upload. Mills reads the date
+        // and the dateString too, and neither gives a reading's time.
         if (entry.Mills > 0)
-            return true;
-        if (entry.Date.HasValue)
-            return true;
-        if (!string.IsNullOrEmpty(entry.DateString)
-            && entry.DateString != "1970-01-01T00:00:00.000Z")
             return true;
 
         // Non-sgv types with just a type specified (like calibrations)
-        if (!string.IsNullOrEmpty(entry.Type) && entry.Type != "sgv")
+        if (!string.IsNullOrEmpty(entry.Type) && !string.Equals(entry.Type, "sgv", StringComparison.OrdinalIgnoreCase))
             return true;
 
         return false;
@@ -582,7 +560,7 @@ public class EntriesController : ControllerBase
 
     /// <summary>
     /// Fills in derived entry fields before persistence: a generated id, a date string from mills,
-    /// and a default "sgv" type. Mills itself is not derived here — <see cref="Entry.Mills"/> is the
+    /// the utcOffset a dateString names, and a default "sgv" type. Mills itself is not derived here — <see cref="Entry.Mills"/> is the
     /// source of truth and already computes from the <c>date</c>/<c>dateString</c> fields as UTC, so
     /// the controller must not re-derive it (re-deriving it inconsistently was a latent bug).
     /// </summary>
@@ -594,9 +572,22 @@ public class EntriesController : ControllerBase
         }
 
         // Materialize dateString from mills if the client didn't send one
-        if (string.IsNullOrEmpty(entry.DateString) && entry.Mills > 0)
+        if (string.IsNullOrEmpty(entry.DateString) && entry.Mills > 0 && RepresentableInstant.Of(entry.Mills) is { } at)
         {
-            entry.DateString = IsoTimestamp.Format(DateTimeOffset.FromUnixTimeMilliseconds(entry.Mills));
+            entry.DateString = IsoTimestamp.Format(at);
+        }
+
+        // A dateString that names an offset sets utcOffset, as on Nightscout 15.0.9's v1 write; v3
+        // and the socket keep the client's. NIGHTSCOUT-COMPAT: 15.0.9 overwrites utcOffset on every
+        // v1 entry write, with the server's offset when the dateString names none or is absent. A
+        // client's utcOffset is the uploader's own and the server's says nothing about the reading,
+        // so a client utcOffset is kept in those cases.
+        if (
+            UploaderTimestamp.TryParse(entry.DateString, out var named, out var zone)
+            && zone == TimestampZone.Offset
+        )
+        {
+            entry.UtcOffset = (int)named.Offset.TotalMinutes;
         }
 
         // Default type to "sgv" if not specified
@@ -614,6 +605,7 @@ public class EntriesController : ControllerBase
     /// <param name="cancellationToken">Cancellation token for async operations</param>
     /// <returns>Updated entry</returns>
     [HttpPut("{id}")]
+    [AcceptsFormBody]
     [Authorize]
     [RequireScope(Scope.GlucoseReadWrite)]
     [NightscoutEndpoint("/api/v1/entries/{id}")]
@@ -656,6 +648,7 @@ public class EntriesController : ControllerBase
 
         // Ensure the ID in the data matches the URL parameter
         entryData.Id = id;
+        _documentProcessingService.PurifyDocument(entryData);
 
         var updatedEntry = await _entryService.UpdateEntryAsync(
             id,
@@ -692,6 +685,7 @@ public class EntriesController : ControllerBase
     /// A type spec is the bulk delete with the path type replacing any <c>find[type]</c>.
     /// </remarks>
     [HttpDelete("{id}")]
+    [LegacyQuery("entries")]
     [Authorize]
     [RequireScope(Scope.GlucoseReadWrite)]
     [ScopeDecidedBy(typeof(LegacyDeleteStatus), nameof(LegacyDeleteStatus.AnyId))]
@@ -754,6 +748,7 @@ public class EntriesController : ControllerBase
     /// <param name="cancellationToken">Cancellation token for async operations</param>
     /// <returns>The <see cref="LegacyDeleteStatus"/> body</returns>
     [HttpDelete]
+    [LegacyQuery("entries")]
     [Authorize]
     [RequireScope(Scope.FullAccess)]
     [NightscoutEndpoint("/api/v1/entries")]
@@ -782,7 +777,7 @@ public class EntriesController : ControllerBase
     )
     {
         var find = LegacyFindQueryString.Resolve(HttpContext?.Request, null);
-        var withoutType = find is null ? null : WithoutFindType(find);
+        var withoutType = find is null ? null : LegacyFindQueryString.WithoutType(find);
         var typedFind =
             type == LegacyDeleteStatus.AnyId ? withoutType : $"{withoutType}&find[type]={type}";
 

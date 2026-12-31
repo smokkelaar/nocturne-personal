@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
 import { page as pageState } from "$app/state";
-import { remoteCommand } from "#lib/test-stubs/remote-resource.js";
+import { remoteCommand, remoteQuery } from "#lib/test-stubs/remote-resource.js";
 import type { TeamStaffInviteDetails } from "@nocturne/api-client";
 
 const mocks = vi.hoisted(() => ({
@@ -11,21 +11,17 @@ const mocks = vi.hoisted(() => ({
   goto: vi.fn(),
 }));
 
-const live = $state({ info: undefined as TeamStaffInviteDetails | undefined, error: undefined as unknown });
+const live = $state({
+  info: undefined as TeamStaffInviteDetails | undefined,
+  error: undefined as unknown,
+});
 
 vi.mock("#lib/api/generated/teams.generated.remote.js", () => ({
   getStaffInviteInfo: (token: string) => {
     mocks.getStaffInviteInfo(token);
-    return {
-      get current() {
-        return live.error === undefined ? live.info : undefined;
-      },
-      get error() {
-        return live.error;
-      },
-      loading: false,
-      ready: true,
-    };
+    return remoteQuery(() => (live.error === undefined ? live.info : undefined), {
+      error: () => live.error,
+    });
   },
   acceptStaffInvite: (arg: unknown) => remoteCommand(mocks.acceptStaffInvite)(arg),
 }));
@@ -62,7 +58,11 @@ describe("team staff join page", () => {
       teamId,
       teamName: "Clinic",
       createdByName: "Sam",
-      narrowing: { roleCeilingSlug: "viewer", limitTo24Hours: true, endsAt: "2099-02-01T00:00:00Z" },
+      narrowing: {
+        roleCeilingSlug: "viewer",
+        limitTo24Hours: true,
+        endsAt: "2099-02-01T00:00:00Z",
+      },
       alreadyMember: false,
       suggestableRoles: roles,
     };
@@ -73,24 +73,28 @@ describe("team staff join page", () => {
   });
 
   it("names the team, who made the link and what joining gives", async () => {
-    render(JoinStaffPage);
+    await render(JoinStaffPage);
 
     await expect.element(page.getByText("Sam", { exact: true })).toBeVisible();
     await expect.element(page.getByText("Clinic", { exact: true })).toBeVisible();
-    await expect.element(page.getByText("invited you to be staff of", { exact: false })).toBeVisible();
+    await expect
+      .element(page.getByText("invited you to be staff of", { exact: false }))
+      .toBeVisible();
     const access = page.getByText("No more than the role Viewer", { exact: false });
     await expect.element(access).toBeVisible();
-    await expect.element(access).toHaveTextContent("Only the last 24 hours");
-    await expect.element(access).toHaveTextContent("Access ends");
+    await expect.element(access).toMatchTextContent("Only the last 24 hours");
+    await expect.element(access).toMatchTextContent("Access ends");
     await expect
       .element(
         page.getByText(
-          "As staff, you see the sites that the team has access to and that let you in. You cannot manage the team.",
-        ),
+          "As staff, you see the sites that the team has access to and that let you in. You cannot manage the team."
+        )
       )
       .toBeVisible();
     await expect
-      .element(page.getByText("At some sites, an owner must approve you before you can see the site."))
+      .element(
+        page.getByText("At some sites, an owner must approve you before you can see the site.")
+      )
       .toBeVisible();
     await expect.element(acceptButton()).toBeVisible();
     expect(mocks.getStaffInviteInfo).toHaveBeenCalledWith("abc");
@@ -98,7 +102,7 @@ describe("team staff join page", () => {
 
   it("says the staff member gets everything the team has when the link sets no ceiling", async () => {
     live.info = { ...live.info!, narrowing: { limitTo24Hours: false } };
-    render(JoinStaffPage);
+    await render(JoinStaffPage);
 
     await expect.element(page.getByText("Everything the team has", { exact: false })).toBeVisible();
     expect(page.getByText("Only the last 24 hours", { exact: false }).elements()).toHaveLength(0);
@@ -107,7 +111,7 @@ describe("team staff join page", () => {
 
   it("accepts with the token from the link and opens the team", async () => {
     mocks.acceptStaffInvite.mockResolvedValue({ teamId });
-    render(JoinStaffPage);
+    await render(JoinStaffPage);
 
     await acceptButton().click();
 
@@ -122,7 +126,7 @@ describe("team staff join page", () => {
       await new Promise<void>((resolve) => (finish = resolve));
       return { teamId };
     });
-    render(JoinStaffPage);
+    await render(JoinStaffPage);
 
     await acceptButton().click();
     await vi.waitFor(() => expect(mocks.acceptStaffInvite).toHaveBeenCalled());
@@ -141,21 +145,28 @@ describe("team staff join page", () => {
       "team_staff_invite_end_passed",
       "The end date that this invite gives has passed. Ask a manager of the team for a new link.",
     ],
-    ["has expired", "team_invite_expired", "This invite link has expired. Ask a manager of the team for a new link."],
-  ])("words a refused accept for a link that %s and does not leave the page", async (_case, code, sentence) => {
-    mocks.acceptStaffInvite.mockRejectedValue(refused(400, code));
-    render(JoinStaffPage);
+    [
+      "has expired",
+      "team_invite_expired",
+      "This invite link has expired. Ask a manager of the team for a new link.",
+    ],
+  ])(
+    "words a refused accept for a link that %s and does not leave the page",
+    async (_case, code, sentence) => {
+      mocks.acceptStaffInvite.mockRejectedValue(refused(400, code));
+      await render(JoinStaffPage);
 
-    await acceptButton().click();
+      await acceptButton().click();
 
-    await expect.element(page.getByText(sentence)).toBeVisible();
-    expect(page.getByText("English detail").elements()).toHaveLength(0);
-    expect(mocks.goto).not.toHaveBeenCalled();
-  });
+      await expect.element(page.getByText(sentence)).toBeVisible();
+      expect(page.getByText("English detail").elements()).toHaveLength(0);
+      expect(mocks.goto).not.toHaveBeenCalled();
+    }
+  );
 
   it("says a member is already in the team and links to it with no accept control", async () => {
     live.info = { ...live.info!, alreadyMember: true };
-    render(JoinStaffPage);
+    await render(JoinStaffPage);
 
     await expect.element(page.getByText("You are already a member", { exact: true })).toBeVisible();
     await expect
@@ -165,9 +176,21 @@ describe("team staff join page", () => {
   });
 
   it.each([
-    ["has expired", "team_invite_expired", "This invite link has expired. Ask a manager of the team for a new link."],
-    ["was revoked", "team_invite_revoked", "A manager revoked this invite link. Ask a manager of the team for a new link."],
-    ["is used up", "team_invite_used_up", "This invite link has no uses left. Ask a manager of the team for a new link."],
+    [
+      "has expired",
+      "team_invite_expired",
+      "This invite link has expired. Ask a manager of the team for a new link.",
+    ],
+    [
+      "was revoked",
+      "team_invite_revoked",
+      "A manager revoked this invite link. Ask a manager of the team for a new link.",
+    ],
+    [
+      "is used up",
+      "team_invite_used_up",
+      "This invite link has no uses left. Ask a manager of the team for a new link.",
+    ],
     [
       "has a maker who left",
       "team_invite_no_longer_valid",
@@ -178,27 +201,32 @@ describe("team staff join page", () => {
       "team_staff_invite_end_passed",
       "The end date that this invite gives has passed. Ask a manager of the team for a new link.",
     ],
-  ])("words a link that %s from its code, with no accept control", async (_case, code, sentence) => {
-    live.error = refused(400, code);
-    render(JoinStaffPage);
+  ])(
+    "words a link that %s from its code, with no accept control",
+    async (_case, code, sentence) => {
+      live.error = refused(400, code);
+      await render(JoinStaffPage);
 
-    await expect.element(page.getByText("Invite unavailable")).toBeVisible();
-    await expect.element(page.getByText(sentence)).toBeVisible();
-    expect(page.getByText("English detail").elements()).toHaveLength(0);
-    expect(acceptButton().elements()).toHaveLength(0);
-  });
+      await expect.element(page.getByText("Invite unavailable")).toBeVisible();
+      await expect.element(page.getByText(sentence)).toBeVisible();
+      expect(page.getByText("English detail").elements()).toHaveLength(0);
+      expect(acceptButton().elements()).toHaveLength(0);
+    }
+  );
 
   it("says a link the API does not know is not valid", async () => {
     live.error = refused(404);
-    render(JoinStaffPage);
+    await render(JoinStaffPage);
 
-    await expect.element(page.getByText("This invite link is not valid.", { exact: false })).toBeVisible();
+    await expect
+      .element(page.getByText("This invite link is not valid.", { exact: false }))
+      .toBeVisible();
     expect(acceptButton().elements()).toHaveLength(0);
   });
 
   it("does not call a refused sign-in a bad link", async () => {
     live.error = refused(403);
-    render(JoinStaffPage);
+    await render(JoinStaffPage);
 
     await expect.element(page.getByText("Your sign-in cannot join a team.")).toBeVisible();
     expect(acceptButton().elements()).toHaveLength(0);
@@ -206,14 +234,16 @@ describe("team staff join page", () => {
 
   it("keeps the sign-in-again sentence for a session that started from a sign-in link", async () => {
     live.error = refused(403, "sign_in_required");
-    render(JoinStaffPage);
+    await render(JoinStaffPage);
 
-    await expect.element(page.getByText("Sign in again to do this.", { exact: false })).toBeVisible();
+    await expect
+      .element(page.getByText("Sign in again to do this.", { exact: false }))
+      .toBeVisible();
   });
 
   it("shows one sentence, and asks the API for nothing, for the demo visitor", async () => {
     pageState.data = { refusedAsDemoSubject: true };
-    render(JoinStaffPage);
+    await render(JoinStaffPage);
 
     await expect.element(page.getByText("Teams are not available in the demo.")).toBeVisible();
     expect(mocks.getStaffInviteInfo).not.toHaveBeenCalled();
@@ -221,9 +251,11 @@ describe("team staff join page", () => {
 
   it("says so, and asks for nothing, when the link has no token", async () => {
     openLink("");
-    render(JoinStaffPage);
+    await render(JoinStaffPage);
 
-    await expect.element(page.getByText("This link has no invite token.", { exact: false })).toBeVisible();
+    await expect
+      .element(page.getByText("This link has no invite token.", { exact: false }))
+      .toBeVisible();
     expect(mocks.getStaffInviteInfo).not.toHaveBeenCalled();
   });
 });

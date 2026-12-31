@@ -1,3 +1,4 @@
+using Nocturne.API.Tests.TestDoubles;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
@@ -55,19 +56,21 @@ public class ConnectorConfigurationAllowedNumbersTests : IDisposable
         _dbContext.SaveChanges();
 
         _service = new ConnectorConfigurationService(
-            new ConnectorConfigurationRepository(_dbContext.AsFactory()),
-            new SubjectRepository(_dbContext.AsFactory(), AccountLinkRoutes.Off),
+            new ConnectorConfigurationRepository(_dbContext.AsFactory(), time: TimeProvider.System),
+            new SubjectRepository(_dbContext.AsFactory(), AccountLinkRoutes.Off, time: TimeProvider.System),
             new OAuthGrantRepository(_dbContext.AsFactory()),
             Mock.Of<ISecretEncryptionService>(),
             Mock.Of<ISignalRBroadcastService>(),
-            Mock.Of<IAuditContext>(),
+            new TestAuditActor(),
             new ConfigurationBuilder().Build(),
+            FixedOnlySite.Yes,
+            NoPrivateOrigins.Instance,
             Mock.Of<IHostEnvironment>(),
             Enumerable.Empty<IConnectorCacheInvalidator>(),
             TimeProvider.System,
             NullLogger<ConnectorConfigurationService>.Instance);
 
-        _controller = new ConfigurationController(_service, NullLogger<ConfigurationController>.Instance)
+        _controller = new ConfigurationController(_service, _service, NullLogger<ConfigurationController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() },
         };
@@ -133,7 +136,7 @@ public class ConnectorConfigurationAllowedNumbersTests : IDisposable
 
         var unchanged = await _controller.SaveConfiguration(
             Nightscout,
-            JsonDocument.Parse("""{"url":"https://other.example","syncIntervalMinutes":15}"""),
+            JsonDocument.Parse("""{"url":"https://other.example","syncIntervalMinutes":15}"""), approvedOrigins: null,
             CancellationToken.None);
         var changed = await SaveAsync(20);
 
@@ -146,7 +149,7 @@ public class ConnectorConfigurationAllowedNumbersTests : IDisposable
     {
         var save = () => _controller.SaveConfiguration(
             Nightscout,
-            JsonDocument.Parse("""{"url":"https://mysite.example","syncIntervalMinutes":"60"}"""),
+            JsonDocument.Parse("""{"url":"https://mysite.example","syncIntervalMinutes":"60"}"""), approvedOrigins: null,
             CancellationToken.None);
 
         await save.Should().NotThrowAsync();
@@ -161,6 +164,6 @@ public class ConnectorConfigurationAllowedNumbersTests : IDisposable
     private Task<ActionResult<ConnectorConfigurationResponse>> SaveAsync(int minutes) =>
         _controller.SaveConfiguration(
             Nightscout,
-            JsonDocument.Parse($$"""{"url":"https://mysite.example","syncIntervalMinutes":{{minutes}}}"""),
+            JsonDocument.Parse($$"""{"url":"https://mysite.example","syncIntervalMinutes":{{minutes}}}"""), approvedOrigins: null,
             CancellationToken.None);
 }

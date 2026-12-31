@@ -2,8 +2,8 @@ import { DATA_SOURCES } from "./connectors";
 import { AVAILABLE_REPORT_COUNT } from "./reports";
 
 /**
- * The four headline features. The landing page and /features both render this
- * list, so the copy lives here once.
+ * The four headline features. The landing page and /features both render this list, so the copy
+ * lives here once.
  */
 export interface Pillar {
   n: number;
@@ -19,8 +19,8 @@ export const PILLARS: readonly Pillar[] = [
     n: 1,
     title: "The reports your clinic asks for.",
     body:
-      "Executive Summary. Glucose Profile (AGP). Glucose Distribution. Day in Review. Week to Week. " +
-      "Insulin Delivery. Site Change Impact. Sleep. " +
+      "Executive summary. Glucose profile (AGP). Glucose distribution. Day in review. Week to week. " +
+      "Insulin delivery. Site change impact. Sleep. " +
       `${AVAILABLE_REPORT_COUNT} reports, on the dashboard the day you install.`,
     bullets: [
       `${AVAILABLE_REPORT_COUNT} built-in reports, from AGP to pump battery`,
@@ -47,7 +47,7 @@ export const PILLARS: readonly Pillar[] = [
     title: "Tell Nocturne what to do.",
     body:
       "Build alarms that fit your life. \"When I'm under 70 for ten minutes, message my partner on Telegram " +
-      "and turn the bedroom lights on through Home Assistant.\" Point-and-click rules, no scripts required.",
+      'and turn the bedroom lights on through Home Assistant." Point-and-click rules, no scripts required.',
     bullets: [
       "When-this-then-that rules with thresholds, durations, and trends",
       "Deliver by push, email, Discord, Slack, Telegram, WhatsApp, Home Assistant, or a webhook",

@@ -99,7 +99,7 @@ public partial class StatisticsControllerTests
         var delivery = await InsulinDeliveryOverAsync(TotalsDay, 1);
 
         delivery.TotalBasal.Should().Be(22);
-        delivery.IsBasalEstimated.Should().BeFalse();
+        delivery.IsBasalEstimated.Should().BeTrue("no record tells what the basal of the first hour was");
     }
 
     [Fact]
@@ -189,10 +189,10 @@ public partial class StatisticsControllerTests
                 It.IsAny<int>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<IReadOnlyCollection<SensorGlucose>>(),
                 It.IsAny<IReadOnlyCollection<Bolus>>(), It.IsAny<IReadOnlyCollection<Bolus>>(), It.IsAny<IReadOnlyCollection<TempBasal>>(),
                 It.IsAny<PumpSuspensions>(), It.IsAny<IReadOnlyCollection<BasalInjection>>(), It.IsAny<IReadOnlyCollection<CarbIntake>>(),
-                It.IsAny<IReadOnlyCollection<DeviceEvent>>(), It.IsAny<long>(), It.IsAny<TimeZoneInfo?>()))
+                It.IsAny<IReadOnlyCollection<DeviceEvent>>(), It.IsAny<DiabetesPopulation>(), It.IsAny<long>(), It.IsAny<TimeZoneInfo?>()))
             .Returns((int days, DateTime _, DateTime _, IReadOnlyCollection<SensorGlucose> _, IReadOnlyCollection<Bolus> _,
                 IReadOnlyCollection<Bolus> _, IReadOnlyCollection<TempBasal> _, PumpSuspensions _, IReadOnlyCollection<BasalInjection> _,
-                IReadOnlyCollection<CarbIntake> _, IReadOnlyCollection<DeviceEvent> events, long _, TimeZoneInfo? _) =>
+                IReadOnlyCollection<CarbIntake> _, IReadOnlyCollection<DeviceEvent> events, DiabetesPopulation _, long _, TimeZoneInfo? _) =>
             {
                 passed[days] = [.. events];
                 return new PeriodStatistics();

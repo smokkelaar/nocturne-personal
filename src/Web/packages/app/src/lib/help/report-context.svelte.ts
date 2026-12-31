@@ -67,8 +67,7 @@ export function reportContext(): Record<
       related: ["/reports/day-in-review", "/reports/agp"],
     },
     "/reports/comparison": {
-      source:
-        "Each side runs the same glucose, insulin and carb analysis for its own date window.",
+      source: "Each side runs the same glucose, insulin and carb analysis for its own date window.",
       controls:
         "Choose a preset or set both periods and their labels, then select Load. Swap exchanges the loaded periods immediately. Appearance sets the glucose units.",
       related: ["/reports/day-in-review", "/reports/data-quality"],
@@ -97,8 +96,7 @@ export function reportContext(): Record<
     "/reports/site-change-impact": {
       source:
         "Recorded site, pod and cannula changes define the windows. Glucose readings around each change are compared.",
-      controls:
-        "Choose the report period. Check the times of site-change events in Treatments.",
+      controls: "Choose the report period. Check the times of site-change events in Treatments.",
       related: ["/reports/treatments", "/settings/trackers"],
     },
     "/reports/idp": {

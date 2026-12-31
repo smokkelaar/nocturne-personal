@@ -5,6 +5,7 @@ using Nocturne.Core.Constants;
 using Nocturne.API.Services.SetupHub;
 using Nocturne.API.Services.SetupHub.Items;
 using Nocturne.Core.Contracts.SetupHub;
+using Nocturne.Core.Models;
 using Nocturne.Core.Models.Authorization;
 using Nocturne.Core.Models.Alerts;
 using Nocturne.Core.Models.SetupHub;
@@ -19,12 +20,12 @@ using Xunit;
 
 namespace Nocturne.API.Tests.Services.SetupHub;
 
-public class SetupHubServiceTests
+public class SetupHubServiceTests : IDisposable
 {
     private static readonly Guid TenantId = Guid.CreateVersion7();
     private static readonly Guid OtherTenantId = Guid.CreateVersion7();
 
-    private readonly string _database = $"setup_hub_{Guid.NewGuid()}";
+    private readonly SqliteTestDatabase _sqlite = TestDbContextFactory.CreateSqlite();
     private readonly NocturneDbContext _db;
 
     public SetupHubServiceTests()
@@ -38,20 +39,38 @@ public class SetupHubServiceTests
 
     private NocturneDbContext ContextFor(Guid tenantId)
     {
-        var db = TestDbContextFactory.CreateInMemoryContext(_database);
-        db.TenantId = tenantId;
-        return db;
+        return _sqlite.CreateContext(tenantId);
     }
 
-    private static SetupHubService ServiceOver(NocturneDbContext db)
+    public void Dispose()
+    {
+        _db.Dispose();
+        _sqlite.Dispose();
+    }
+
+    /// <summary>The items stored per tenant, in hub order; every key but the lasting one.</summary>
+    private static readonly SetupHubItemKey[] StoredKeys =
+        [.. Enum.GetValues<SetupHubItemKey>().Where(k => k != SetupHubItemKey.TherapySettingsIncomplete)];
+
+    internal static ITherapySettingGapReader NoGaps() => GapsOf();
+
+    private static ITherapySettingGapReader GapsOf(params MissingTherapySetting[] missing)
+    {
+        var reader = new Mock<ITherapySettingGapReader>();
+        reader.Setup(g => g.ReadAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([.. missing.Select(m => TherapySettingGap.Of(m, hasCarbs: true, loopUploadsIob: false, loopUploadsCob: false))]);
+        return reader.Object;
+    }
+
+    private static SetupHubService ServiceOver(NocturneDbContext db, ITherapySettingGapReader? gaps = null)
     {
         var factory = new TestNocturneDbContextFactory(db);
         return new(factory, new TenantRepository(factory), new TenantMembershipRepository(factory, AccountLinkRoutes.Off), new ISetupHubItem[]
         {
             // Registered out of order on purpose: the key decides the hub order.
             new AboutItem(factory), new SharingItem(factory, new TenantRepository(factory), new TenantMembershipRepository(factory, AccountLinkRoutes.Off), new MemberInviteRepository(factory), new OAuthGrantRepository(factory), TimeProvider.System), new TherapyItem(factory),
-            DevicesItemOver(db), new AlertsItem(factory, new TenantRepository(factory), new AlertRuleRepository(factory, TimeProvider.System)), new ConnectDataItem(factory, new ConnectorConfigurationRepository(factory)),
-        });
+            DevicesItemOver(db), new AlertsItem(AlertDeliveryChecks.Over(factory)), new ConnectDataItem(factory, new ConnectorConfigurationRepository(factory, time: TimeProvider.System)),
+        }, gaps ?? NoGaps());
     }
 
     private SetupHubService Service => ServiceOver(_db);
@@ -61,13 +80,16 @@ public class SetupHubServiceTests
         var factory = new TestNocturneDbContextFactory(db);
         return new DevicesItem(
             factory,
-            new PatientDeviceRepository(factory, NullLogger<PatientDeviceRepository>.Instance),
-            new PatientInsulinRepository(factory, NullLogger<PatientInsulinRepository>.Instance));
+            new PatientDeviceRepository(factory, NullLogger<PatientDeviceRepository>.Instance, time: TimeProvider.System),
+            new PatientInsulinRepository(factory, NullLogger<PatientInsulinRepository>.Instance, time: TimeProvider.System));
     }
 
     private static SensorGlucoseEntity Reading(Guid tenantId) => new()
     {
-        Id = Guid.CreateVersion7(), TenantId = tenantId, Timestamp = DateTime.UtcNow, Mgdl = 110,
+        Id = Guid.CreateVersion7(),
+        TenantId = tenantId,
+        Timestamp = DateTime.UtcNow,
+        Mgdl = 110,
     };
 
     /// <summary>What makes the Devices item work: a CGM on record and the insulin question answered.</summary>
@@ -75,11 +97,20 @@ public class SetupHubServiceTests
     {
         _db.PatientDevices.Add(new PatientDeviceEntity
         {
-            Id = Guid.CreateVersion7(), TenantId = TenantId, DeviceCategory = "CGM", Manufacturer = "Dexcom", Model = "G7", IsCurrent = true,
+            Id = Guid.CreateVersion7(),
+            TenantId = TenantId,
+            DeviceCategory = "CGM",
+            Manufacturer = "Dexcom",
+            Model = "G7",
+            IsCurrent = true,
         });
         _db.PatientInsulins.Add(new PatientInsulinEntity
         {
-            Id = Guid.CreateVersion7(), TenantId = TenantId, InsulinCategory = "RapidActing", Name = "Humalog", IsCurrent = true,
+            Id = Guid.CreateVersion7(),
+            TenantId = TenantId,
+            InsulinCategory = "RapidActing",
+            Name = "Humalog",
+            IsCurrent = true,
         });
     }
 
@@ -88,22 +119,37 @@ public class SetupHubServiceTests
     {
         var rule = new AlertRuleEntity
         {
-            Id = Guid.CreateVersion7(), TenantId = TenantId, Name = "Low", IsEnabled = enabled, ManagedBy = managedBy,
+            Id = Guid.CreateVersion7(),
+            TenantId = TenantId,
+            Name = "Low",
+            IsEnabled = enabled,
+            ManagedBy = managedBy,
         };
         var excursion = new AlertExcursionEntity
         {
-            Id = Guid.CreateVersion7(), TenantId = TenantId, AlertRuleId = rule.Id,
-            StartedAt = DateTime.UtcNow, EndedAt = DateTime.UtcNow,
+            Id = Guid.CreateVersion7(),
+            TenantId = TenantId,
+            AlertRuleId = rule.Id,
+            StartedAt = DateTime.UtcNow,
+            EndedAt = DateTime.UtcNow,
         };
         var channel = new AlertRuleChannelEntity
         {
-            Id = Guid.CreateVersion7(), TenantId = TenantId, AlertRuleId = rule.Id,
-            ChannelType = ChannelType.Webhook, Destination = "https://example.invalid/alerts",
+            Id = Guid.CreateVersion7(),
+            TenantId = TenantId,
+            AlertRuleId = rule.Id,
+            ChannelType = ChannelType.Webhook,
+            Destination = "https://example.invalid/alerts",
         };
         var instance = new AlertInstanceEntity
         {
-            Id = Guid.CreateVersion7(), TenantId = TenantId, AlertExcursionId = excursion.Id, Status = "test",
-            TriggeredAt = DateTime.UtcNow, IsTest = true, ReceiptConfirmedAt = confirmed ? DateTime.UtcNow : null,
+            Id = Guid.CreateVersion7(),
+            TenantId = TenantId,
+            AlertExcursionId = excursion.Id,
+            Status = "test",
+            TriggeredAt = DateTime.UtcNow,
+            IsTest = true,
+            ReceiptConfirmedAt = confirmed ? DateTime.UtcNow : null,
         };
         _db.AlertRules.Add(rule);
         _db.AlertRuleChannels.Add(channel);
@@ -111,8 +157,14 @@ public class SetupHubServiceTests
         _db.AlertInstances.Add(instance);
         _db.AlertDeliveries.Add(new AlertDeliveryEntity
         {
-            Id = Guid.CreateVersion7(), TenantId = TenantId, AlertInstanceId = instance.Id, AlertRuleChannelId = channel.Id,
-            ChannelType = channel.ChannelType, Destination = channel.Destination, Status = "delivered", IsTest = true,
+            Id = Guid.CreateVersion7(),
+            TenantId = TenantId,
+            AlertInstanceId = instance.Id,
+            AlertRuleChannelId = channel.Id,
+            ChannelType = channel.ChannelType,
+            Destination = channel.Destination,
+            Status = "delivered",
+            IsTest = true,
         });
         return rule;
     }
@@ -128,7 +180,7 @@ public class SetupHubServiceTests
     {
         var hub = await Service.GetAsync(null, CancellationToken.None);
 
-        hub.Items.Select(i => i.Key).Should().Equal(Enum.GetValues<SetupHubItemKey>());
+        hub.Items.Select(i => i.Key).Should().Equal(StoredKeys);
         hub.Items.Should().OnlyContain(i => i.State == SetupHubItemState.Open);
         hub.ResolvedCount.Should().Be(0);
         hub.OpenCount.Should().Be(6);
@@ -140,7 +192,9 @@ public class SetupHubServiceTests
     {
         _db.ConnectorConfigurations.Add(new ConnectorConfigurationEntity
         {
-            Id = Guid.CreateVersion7(), TenantId = TenantId, ConnectorName = "dexcom",
+            Id = Guid.CreateVersion7(),
+            TenantId = TenantId,
+            ConnectorName = "dexcom",
         });
         await _db.SaveChangesAsync();
 
@@ -157,7 +211,9 @@ public class SetupHubServiceTests
 
         _db.ConnectorConfigurations.Add(new ConnectorConfigurationEntity
         {
-            Id = Guid.CreateVersion7(), TenantId = TenantId, ConnectorName = "dexcom",
+            Id = Guid.CreateVersion7(),
+            TenantId = TenantId,
+            ConnectorName = "dexcom",
         });
         await _db.SaveChangesAsync();
 
@@ -198,7 +254,10 @@ public class SetupHubServiceTests
         AddCgmAndInsulin();
         _db.TherapySettings.Add(new TherapySettingsEntity
         {
-            Id = Guid.CreateVersion7(), TenantId = TenantId, ProfileName = "Default", Timestamp = DateTime.UtcNow,
+            Id = Guid.CreateVersion7(),
+            TenantId = TenantId,
+            ProfileName = "Default",
+            Timestamp = DateTime.UtcNow,
             DataSource = DataSources.ManualEntry,
         });
         _db.PatientRecords.Add(new PatientRecordEntity { Id = Guid.CreateVersion7(), TenantId = TenantId, DiabetesType = "Type1" });
@@ -212,13 +271,15 @@ public class SetupHubServiceTests
         hub.ResolvedCount.Should().Be(5);
     }
 
-    [Fact]
-    public async Task Alerts_IsNotDoneByARule_ATestNobodyConfirmed_OrAConfirmedTestOfADisabledOrManagedRule()
+    [Theory]
+    [InlineData(false, true, null)]
+    [InlineData(true, false, null)]
+    [InlineData(true, true, "tracker:x")]
+    public async Task Alerts_IsNotDoneByARule_ATestNobodyConfirmed_OrAConfirmedTestWhenNoRuleOfTheOwnerIsOn(
+        bool confirmed, bool enabled, string? managedBy)
     {
         _db.AlertRules.Add(new AlertRuleEntity { Id = Guid.CreateVersion7(), TenantId = TenantId, Name = "Rule only" });
-        RuleWithTest(confirmed: false);
-        RuleWithTest(confirmed: true, enabled: false);
-        RuleWithTest(confirmed: true, managedBy: "tracker:x");
+        RuleWithTest(confirmed, enabled, managedBy);
         await _db.SaveChangesAsync();
 
         var hub = await Service.GetAsync(null, CancellationToken.None);
@@ -234,19 +295,33 @@ public class SetupHubServiceTests
         return subject.Id;
     }
 
-    private void AddGrant(string grantType, DateTime? expiresAt = null, DateTime? revokedAt = null) =>
+    private void AddGrant(string grantType, DateTime? expiresAt = null, DateTime? revokedAt = null)
+    {
+        var subject = new SubjectEntity { Id = Guid.CreateVersion7(), Name = "Grantee" };
+        _db.Subjects.Add(subject);
         _db.OAuthGrants.Add(new OAuthGrantEntity
         {
-            Id = Guid.CreateVersion7(), TenantId = TenantId, SubjectId = Guid.CreateVersion7(), GrantType = grantType,
-            ExpiresAt = expiresAt, RevokedAt = revokedAt,
+            Id = Guid.CreateVersion7(),
+            TenantId = TenantId,
+            SubjectId = subject.Id,
+            GrantType = grantType,
+            ExpiresAt = expiresAt,
+            RevokedAt = revokedAt,
         });
+    }
 
     /// <summary>An invite <paramref name="maker"/> made; one is live only while its maker is a member in force.</summary>
     private void AddInvite(Guid maker, DateTime expiresAt, DateTime? revokedAt = null, int useCount = 0) =>
         _db.MemberInvites.Add(new MemberInviteEntity
         {
-            Id = Guid.CreateVersion7(), TenantId = TenantId, CreatedBySubjectId = maker, TokenHash = "hash", ExpiresAt = expiresAt,
-            RevokedAt = revokedAt, MaxUses = 1, UseCount = useCount,
+            Id = Guid.CreateVersion7(),
+            TenantId = TenantId,
+            CreatedBySubjectId = maker,
+            TokenHash = Guid.NewGuid().ToString(),
+            ExpiresAt = expiresAt,
+            RevokedAt = revokedAt,
+            MaxUses = 1,
+            UseCount = useCount,
         });
 
     private async Task<SetupHubItemState> SharingStateAsync() =>
@@ -344,7 +419,11 @@ public class SetupHubServiceTests
         {
             _ownerRole = new TenantRoleEntity
             {
-                Id = Guid.CreateVersion7(), TenantId = TenantId, Name = "Owner", Slug = RoleSeeds.Owner, Permissions = [Scope.FullAccess],
+                Id = Guid.CreateVersion7(),
+                TenantId = TenantId,
+                Name = "Owner",
+                Slug = RoleSeeds.Owner,
+                Permissions = [Scope.FullAccess],
             };
             _db.TenantRoles.Add(_ownerRole);
         }
@@ -352,7 +431,9 @@ public class SetupHubServiceTests
         var subject = new SubjectEntity { Id = Guid.CreateVersion7(), Name = name };
         var member = new TenantMemberEntity
         {
-            Id = Guid.CreateVersion7(), TenantId = TenantId, SubjectId = subject.Id,
+            Id = Guid.CreateVersion7(),
+            TenantId = TenantId,
+            SubjectId = subject.Id,
         };
         _db.Subjects.Add(subject);
         _db.TenantMembers.Add(member);
@@ -518,7 +599,7 @@ public class SetupHubServiceTests
         await Service.Invoking(s => s.SetStateAsync(null, SetupHubItemKey.Alerts, SetupHubItemState.Done, CancellationToken.None))
             .Should().ThrowAsync<ArgumentException>();
         await Service.Invoking(s => s.SetStateAsync(null, SetupHubItemKey.Devices, SetupHubItemState.NotForMe, CancellationToken.None))
-            .Should().ThrowAsync<InvalidOperationException>();
+            .Should().ThrowAsync<ConflictRefusedException>().WithMessage("A done item stays done.");
         await Service.Invoking(s => s.SetStateAsync(null, SetupHubItemKey.ConnectData, SetupHubItemState.NotForMe, CancellationToken.None))
             .Should().ThrowAsync<KeyNotFoundException>();
     }
@@ -548,7 +629,7 @@ public class SetupHubServiceTests
         Enrol();
         (await Service.GetAsync(null, CancellationToken.None)).ShowStrip.Should().BeTrue();
 
-        foreach (var key in Enum.GetValues<SetupHubItemKey>())
+        foreach (var key in StoredKeys)
             await Service.SetStateAsync(null, key, SetupHubItemState.NotForMe, CancellationToken.None);
         (await Service.GetAsync(null, CancellationToken.None)).ShowStrip.Should().BeFalse("everything is resolved");
     }
@@ -566,5 +647,82 @@ public class SetupHubServiceTests
         var changed = await Service.SetStateAsync(null, SetupHubItemKey.About, SetupHubItemState.NotForMe, CancellationToken.None);
         changed.Revision.Should().NotBe(before.Revision);
         changed.ShowStrip.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task TherapySettingsIncomplete_IsListedLast_WithEachGapAndWhatItTurnsOff()
+    {
+        var hub = await ServiceOver(_db, GapsOf(MissingTherapySetting.InsulinActionTime, MissingTherapySetting.AbsorptionRate))
+            .GetAsync(null, CancellationToken.None);
+
+        var item = hub.Items.Last();
+        item.Key.Should().Be(SetupHubItemKey.TherapySettingsIncomplete);
+        item.State.Should().Be(SetupHubItemState.Open);
+        item.Gaps.Should().BeEquivalentTo(
+            [
+                new TherapySettingGap(MissingTherapySetting.InsulinActionTime,
+                [
+                    TherapyCalculation.InsulinOnBoardChart, TherapyCalculation.InsulinOnBoardRetrospective, TherapyCalculation.InsulinOnBoardWidget,
+                    TherapyCalculation.CarbsOnBoardChart, TherapyCalculation.CarbsOnBoardRetrospective, TherapyCalculation.CarbsOnBoardWidget,
+                    TherapyCalculation.CompressionLowDetection,
+                ]),
+                new TherapySettingGap(MissingTherapySetting.AbsorptionRate,
+                [
+                    TherapyCalculation.CarbsOnBoardChart, TherapyCalculation.CarbsOnBoardRetrospective, TherapyCalculation.CarbsOnBoardWidget,
+                    TherapyCalculation.CompressionLowDetection,
+                ]),
+            ],
+            o => o.WithStrictOrdering());
+        hub.TotalCount.Should().Be(7);
+        hub.Items.Where(i => i.Key != SetupHubItemKey.TherapySettingsIncomplete).Should().OnlyContain(i => i.Gaps == null);
+    }
+
+    [Fact]
+    public async Task TherapySettingsIncomplete_IsGoneOnceNoGapIsLeft_AndIsNeverStored()
+    {
+        (await ServiceOver(_db, GapsOf(MissingTherapySetting.CarbRatio)).GetAsync(null, CancellationToken.None))
+            .Items.Should().Contain(i => i.Key == SetupHubItemKey.TherapySettingsIncomplete);
+
+        var filled = await ServiceOver(_db).GetAsync(null, CancellationToken.None);
+
+        filled.Items.Should().NotContain(i => i.Key == SetupHubItemKey.TherapySettingsIncomplete);
+        _db.SetupHubItems.Should().NotContain(r => r.ItemKey == SetupHubItemKey.TherapySettingsIncomplete);
+    }
+
+    [Fact]
+    public async Task TherapySettingsIncomplete_CannotBeSetAside()
+    {
+        var service = ServiceOver(_db, GapsOf(MissingTherapySetting.AbsorptionRate));
+
+        var hub = await service.GetAsync(null, CancellationToken.None);
+        hub.Items.Single(i => i.Key == SetupHubItemKey.TherapySettingsIncomplete).CanSetAside.Should().BeFalse();
+        hub.Items.Where(i => i.Key != SetupHubItemKey.TherapySettingsIncomplete)
+            .Should().NotBeEmpty().And.OnlyContain(i => i.CanSetAside);
+        await service.Invoking(s => s.SetStateAsync(
+                null, SetupHubItemKey.TherapySettingsIncomplete, SetupHubItemState.NotForMe, CancellationToken.None))
+            .Should().ThrowAsync<KeyNotFoundException>();
+    }
+
+    [Fact]
+    public async Task Strip_IsOfferedToATenantNeverEnrolled_WhileTherapySettingsIncompleteIsListed()
+    {
+        (await ServiceOver(_db, GapsOf(MissingTherapySetting.AbsorptionRate)).GetAsync(null, CancellationToken.None))
+            .ShowStrip.Should().BeTrue();
+        (await ServiceOver(_db).GetAsync(null, CancellationToken.None))
+            .ShowStrip.Should().BeFalse("the tenant onboarded before the hub and nothing is missing");
+    }
+
+    [Fact]
+    public async Task ANewGap_ChangesTheRevision_SoADismissedStripComesBack()
+    {
+        var one = ServiceOver(_db, GapsOf(MissingTherapySetting.AbsorptionRate));
+        var before = await one.GetAsync(null, CancellationToken.None);
+        (await one.DismissStripAsync(null, before.Revision, CancellationToken.None)).ShowStrip.Should().BeFalse();
+
+        var two = await ServiceOver(_db, GapsOf(MissingTherapySetting.CarbRatio, MissingTherapySetting.AbsorptionRate))
+            .GetAsync(null, CancellationToken.None);
+
+        two.Revision.Should().NotBe(before.Revision);
+        two.ShowStrip.Should().BeTrue();
     }
 }

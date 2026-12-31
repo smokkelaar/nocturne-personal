@@ -29,7 +29,8 @@ vi.mock("#lib/api/generated/passkeys.generated.remote.js", () => ({
   registerComplete: vi.fn(),
   removeCredential: vi.fn(),
   regenerateRecoveryCodes: vi.fn(),
-  getRecoveryStatus: () => remoteQuery(() => ({ hasCodes: true, remainingCodes: 5, totalCodes: 10 })),
+  getRecoveryStatus: () =>
+    remoteQuery(() => ({ hasCodes: true, remainingCodes: 5, totalCodes: 10 })),
   listCredentials: () =>
     remoteQuery(() => ({
       primaryAuthFactorCount: 3,
@@ -58,14 +59,26 @@ vi.mock("#lib/api/generated/oidcs.generated.remote.js", () => ({
 vi.mock("#routes/(unauthenticated)/auth/auth.remote.js", () => ({
   getProvidersInfo: () => remoteQuery(() => ({ providers: [] })),
 }));
-vi.mock("#lib/components/settings/ActiveSessions.svelte", () => import("#lib/test-stubs/Empty.test-stub.svelte"));
-vi.mock("#lib/components/settings/TrustedDevices.svelte", () => import("#lib/test-stubs/Empty.test-stub.svelte"));
-vi.mock("#lib/components/account/UserProfileCard.svelte", () => import("#lib/test-stubs/Empty.test-stub.svelte"));
-vi.mock("#lib/components/account/TotpSetupDialog.svelte", () => import("#lib/test-stubs/Empty.test-stub.svelte"));
+vi.mock(
+  "#lib/components/settings/ActiveSessions.svelte",
+  () => import("#lib/test-stubs/Empty.test-stub.svelte")
+);
+vi.mock(
+  "#lib/components/settings/TrustedDevices.svelte",
+  () => import("#lib/test-stubs/Empty.test-stub.svelte")
+);
+vi.mock(
+  "#lib/components/account/UserProfileCard.svelte",
+  () => import("#lib/test-stubs/Empty.test-stub.svelte")
+);
+vi.mock(
+  "#lib/components/account/TotpSetupDialog.svelte",
+  () => import("#lib/test-stubs/Empty.test-stub.svelte")
+);
 
 import AccountPage from "./+page.svelte";
 
-function visit(search: string) {
+async function visit(search: string) {
   state.url = new URL(`https://acme.nocturne.example/settings/account${search}`);
   return render(AccountPage, { data: { user: { name: "alex" } } } as never);
 }
@@ -76,7 +89,7 @@ describe("Account settings after a recovery", () => {
   });
 
   it("shows no notice on an ordinary visit", async () => {
-    visit("");
+    await visit("");
 
     await expect.element(page.getByText("Passkeys", { exact: true })).toBeInTheDocument();
     await expect.element(page.getByTestId("recovered-notice")).not.toBeInTheDocument();
@@ -84,7 +97,7 @@ describe("Account settings after a recovery", () => {
   });
 
   it("shows the notice and marks the passkey just added, and only that one", async () => {
-    visit("?recovered=1&credentialId=new-passkey");
+    await visit("?recovered=1&credentialId=new-passkey");
 
     await expect.element(page.getByTestId("recovered-notice")).toBeInTheDocument();
     await expect.element(page.getByText("You are back in your account.")).toBeInTheDocument();
@@ -99,7 +112,7 @@ describe("Account settings after a recovery", () => {
   });
 
   it("marks the identity a provider recovery linked", async () => {
-    visit("?recovered=1&linkedIdentity=new-identity");
+    await visit("?recovered=1&linkedIdentity=new-identity");
 
     await expect.element(page.getByTestId("recovered-notice")).toBeInTheDocument();
     await expect.element(page.getByText("Check your sign-in methods.")).toBeInTheDocument();
@@ -112,7 +125,7 @@ describe("Account settings after a recovery", () => {
   });
 
   it("shows the notice with no mark when the id matches nothing", async () => {
-    visit("?recovered=1&credentialId=unknown");
+    await visit("?recovered=1&credentialId=unknown");
 
     await expect.element(page.getByTestId("recovered-notice")).toBeInTheDocument();
     await expect.element(page.getByText("Lost phone", { exact: true })).toBeInTheDocument();
@@ -123,21 +136,21 @@ describe("Account settings after a recovery", () => {
   });
 
   it("shows only the neutral notice for a bare recovered parameter", async () => {
-    visit("?recovered=1");
+    await visit("?recovered=1");
 
     await expect.element(page.getByText("Check your sign-in methods.")).toBeInTheDocument();
     await expect.element(page.getByText("You are back in your account.")).not.toBeInTheDocument();
   });
 
   it("strips the recovery parameters from the address bar", async () => {
-    visit("?recovered=1&credentialId=new-passkey");
+    await visit("?recovered=1&credentialId=new-passkey");
 
     await vi.waitFor(() => expect(navigation.replaceState).toHaveBeenCalled());
     expect(navigation.replaceState.mock.calls[0][0]).toBe("/settings/account");
   });
 
   it("lets the person dismiss the notice, and keeps every method", async () => {
-    visit("?recovered=1&credentialId=new-passkey");
+    await visit("?recovered=1&credentialId=new-passkey");
 
     await page.getByRole("button", { name: "Dismiss" }).click();
 

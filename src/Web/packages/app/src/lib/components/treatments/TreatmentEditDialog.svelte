@@ -1,29 +1,26 @@
 <script lang="ts">
+  import { getRecordZone } from "#lib/hooks/record-zone.svelte.js";
   import { uniqueBy } from "#lib/utils/collections.js";
+  import { DeviceEventType } from "#lib/api/index.js";
   import type {
     BolusType,
     GlucoseType,
     GlucoseUnit,
-    DeviceEventType,
     PatientInsulin,
     TreatmentInsulinContext,
     InsulinFormulation,
     CreateBasalInjectionRequest,
   } from "#lib/api/index.js";
   import { InsulinCategory as InsulinCategoryEnum, InsulinRole } from "#lib/api/index.js";
+  import { inferredDeviceEventText } from "./edit-dialog/inferred-device-event-text.svelte.js";
   import type { EntryRecord } from "#lib/constants/entry-categories.js";
   import { entryCategoryName } from "#lib/constants/entry-category-labels.svelte.js";
-  import {
-    getEntryStyle,
-  } from "#lib/constants/entry-categories.js";
+  import { getEntryStyle } from "#lib/constants/entry-categories.js";
   import * as Dialog from "#lib/components/ui/dialog/index.js";
   import * as Sheet from "#lib/components/ui/sheet/index.js";
   import { IsMobile } from "#lib/hooks/is-mobile.svelte.js";
   import { untrack } from "svelte";
-  import {
-    useDialogHistory,
-    type DialogHistoryParam,
-  } from "#lib/hooks/dialog-history.svelte.js";
+  import { useDialogHistory, type DialogHistoryParam } from "#lib/hooks/dialog-history.svelte.js";
   import { Button } from "#lib/components/ui/button/index.js";
   import { Input } from "#lib/components/ui/input/index.js";
   import { Label } from "#lib/components/ui/label/index.js";
@@ -37,7 +34,9 @@
   import Database from "@lucide/svelte/icons/database";
   import Trash2 from "@lucide/svelte/icons/trash-2";
   import WandSparkles from "@lucide/svelte/icons/wand-sparkles";
-  import { formatDateForInput, formatDateTimeCompact } from "#lib/utils/formatting.js";
+  import { clockInputMills, clockInputValue } from "#lib/utils/clock-input.js";
+  import { formatDateTimeCompact } from "#lib/utils/formatting.js";
+  import TimeZoneLine from "#lib/components/shared/TimeZoneLine.svelte";
   import * as patientRemote from "#lib/api/generated/patientRecords.generated.remote.js";
   import { getCatalog } from "#lib/api/generated/insulinCatalogs.generated.remote.js";
   import BolusFormFields from "./edit-dialog/BolusFormFields.svelte";
@@ -49,6 +48,11 @@
   import LinkedRecordsPanel from "./edit-dialog/LinkedRecordsPanel.svelte";
   import InsulinFormFields from "#lib/components/patient/InsulinFormFields.svelte";
   import { FormError, useSubmission } from "#lib/forms/index.js";
+  import { missingAmountReason, holdReasons } from "#lib/components/entries/held-save.svelte.js";
+  import { numberFields, type NumberFields } from "#lib/components/entries/number-fields.js";
+  import { ownGlucoseUnit } from "#lib/components/entries/own-glucose-unit.js";
+  import { basalInsulinsInUse } from "#lib/components/patient/insulins-in-use.js";
+  import { missingBolusParts } from "#lib/components/entries/extended-bolus-parts.svelte.js";
 
   interface Props {
     open: boolean;
@@ -59,9 +63,9 @@
     onSave: (record: EntryRecord) => void;
     onDelete?: (record: EntryRecord) => void;
     /**
-     * When set, the open dialog is reflected in this URL search param so it can
-     * be reloaded / deep-linked (the owning page resolves the param on load).
-     * Omit for plain back-button dismissal via an opaque history flag.
+     * When set, the open dialog is reflected in this URL search param so it can be reloaded /
+     * deep-linked (the owning page resolves the param on load). Omit for plain back-button
+     * dismissal via an opaque history flag.
      */
     historyParam?: DialogHistoryParam;
   }
@@ -77,6 +81,8 @@
     historyParam,
   }: Props = $props();
 
+  const zone = getRecordZone();
+
   // On mobile, present the editor as a bottom sheet instead of a centered dialog.
   const isMobile = new IsMobile();
 
@@ -86,7 +92,7 @@
   useDialogHistory(
     () => open,
     () => onClose(),
-    { param: untrack(() => historyParam) },
+    { param: untrack(() => historyParam) }
   );
 
   // Override record for viewing linked records (null = use the `record` prop)
@@ -103,49 +109,49 @@
 
   // Form states per kind
   interface BolusForm {
-    insulin: number;
+    insulin: number | null | undefined;
     bolusType: BolusType | undefined;
     programmed: number | undefined;
     delivered: number | undefined;
     duration: number | undefined;
+    immediateInsulin: number | undefined;
     automatic: boolean;
     insulinType: string;
     patientInsulinId: string | undefined;
-    isBasalInsulin: boolean;
   }
 
   let bolusForm = $state<BolusForm>({
-    insulin: 0,
+    insulin: undefined,
     bolusType: undefined,
     programmed: undefined,
     delivered: undefined,
     duration: undefined,
+    immediateInsulin: undefined,
     automatic: false,
     insulinType: "",
     patientInsulinId: undefined,
-    isBasalInsulin: false,
   });
 
   interface CarbsForm {
-    carbs: number;
+    carbs: number | null | undefined;
     absorptionTime: number | undefined;
     carbTime: number | undefined;
   }
 
   let carbsForm = $state<CarbsForm>({
-    carbs: 0,
+    carbs: undefined,
     absorptionTime: undefined,
     carbTime: undefined,
   });
 
   interface BGCheckForm {
-    glucose: number;
+    glucose: number | null | undefined;
     glucoseType: GlucoseType | undefined;
     units: GlucoseUnit | undefined;
   }
 
   let bgCheckForm = $state<BGCheckForm>({
-    glucose: 0,
+    glucose: undefined,
     glucoseType: undefined,
     units: undefined,
   });
@@ -184,7 +190,8 @@
   let addDia = $state<number | null>(null);
   let addPeak = $state<number | null>(null);
   let addCurve = $state("");
-  let addConcentration = $state<number | null>(100);
+  let addConcentration = $state<number | null>(null);
+  let addIsOwnInsulin = $state(false);
 
   let addFormulations = $derived(
     addCategory ? catalog.filter((f) => f.category === addCategory) : []
@@ -193,13 +200,14 @@
   function onAddCategoryChange() {
     addFormulationId = "";
     addName = "";
-    const isLongActing = addCategory === InsulinCategoryEnum.LongActing
-      || addCategory === InsulinCategoryEnum.UltraLongActing;
+    const isLongActing =
+      addCategory === InsulinCategoryEnum.LongActing ||
+      addCategory === InsulinCategoryEnum.UltraLongActing;
     addRole = isLongActing ? InsulinRole.Basal : InsulinRole.Bolus;
     addDia = null;
     addPeak = null;
     addCurve = "";
-    addConcentration = 100;
+    addConcentration = null;
   }
 
   function onAddFormulationChange() {
@@ -209,7 +217,7 @@
       addDia = formulation.defaultDia ?? null;
       addPeak = formulation.defaultPeak ?? null;
       addCurve = formulation.curve ?? "";
-      addConcentration = formulation.concentration ?? 100;
+      addConcentration = formulation.concentration ?? null;
     }
   }
 
@@ -223,15 +231,13 @@
     addDia = null;
     addPeak = null;
     addCurve = "";
-    addConcentration = 100;
+    addConcentration = null;
+    addIsOwnInsulin = false;
   }
 
   const addInsulinForm = patientRemote.createInsulin;
   const addInsulinSubmission = useSubmission();
 
-  function isBasalFlag(value: unknown): boolean {
-    return typeof value === "boolean" ? value : false;
-  }
   let addSaving = $derived(!!addInsulinForm.pending);
 
   // Common timestamp field (mills)
@@ -246,22 +252,22 @@
       case "bolus": {
         const d = activeRecord.data;
         bolusForm = {
-          insulin: d.insulin ?? 0,
+          insulin: d.insulin,
           bolusType: d.bolusType ?? undefined,
           programmed: d.programmed ?? undefined,
           delivered: d.delivered ?? undefined,
           duration: d.duration ?? undefined,
+          immediateInsulin: d.immediateInsulin ?? undefined,
           automatic: d.automatic ?? false,
           insulinType: d.insulinType ?? "",
           patientInsulinId: d.insulinContext?.patientInsulinId ?? undefined,
-          isBasalInsulin: isBasalFlag(d.additionalProperties?.["isBasalInsulin"]),
         };
         break;
       }
       case "carbs": {
         const d = activeRecord.data;
         carbsForm = {
-          carbs: d.carbs ?? 0,
+          carbs: d.carbs,
           absorptionTime: d.absorptionTime ?? undefined,
           carbTime: d.carbTime ?? undefined,
         };
@@ -270,9 +276,9 @@
       case "bgCheck": {
         const d = activeRecord.data;
         bgCheckForm = {
-          glucose: d.glucose ?? 0,
+          glucose: d.glucose,
           glucoseType: d.glucoseType ?? undefined,
-          units: d.units ?? undefined,
+          units: d.units ?? (d.id ? undefined : untrack(ownGlucoseUnit)),
         };
         break;
       }
@@ -305,17 +311,9 @@
     }
   });
 
-  // Filter patientInsulins to those eligible for a basal injection at the
-  // currently-edited timestamp: role in (Basal, Both) and active at that mills.
-  let basalEligibleInsulins = $derived.by(() => {
-    const ts = editMills;
-    return patientInsulins.filter((i) => {
-      if (i.role !== InsulinRole.Basal && i.role !== InsulinRole.Both) return false;
-      const start = i.startDate ? new Date(i.startDate).getTime() : -Infinity;
-      const end = i.endDate ? new Date(i.endDate).getTime() : Infinity;
-      return ts >= start && ts <= end;
-    });
-  });
+  let basalEligibleInsulins = $derived(
+    basalInsulinsInUse(patientInsulins, editMills, activeRecord?.data.utcOffset)
+  );
 
   // Correlation group: all records sharing the same correlationId
   let correlationGroup = $derived.by(() => {
@@ -333,12 +331,8 @@
     basalInjection: Syringe,
   };
 
-  let activeStyle = $derived(
-    activeRecord ? getEntryStyle(activeRecord.kind) : null
-  );
-  let ActiveKindIcon = $derived(
-    activeRecord ? kindIcon[activeRecord.kind] : null
-  );
+  let activeStyle = $derived(activeRecord ? getEntryStyle(activeRecord.kind) : null);
+  let ActiveKindIcon = $derived(activeRecord ? kindIcon[activeRecord.kind] : null);
 
   // A record without an id is being created rather than edited. Drives the
   // title/description/button copy and suppresses edit-only chrome.
@@ -360,72 +354,76 @@
     };
   }
 
-  function handleSubmit() {
-    if (!activeRecord) return;
-
+  /** The shown record with the person's changes laid over it. */
+  function editedRecord(record: EntryRecord): EntryRecord {
     const mills = editMills;
-    let updated: EntryRecord;
-
-    switch (activeRecord.kind) {
+    switch (record.kind) {
       case "bolus": {
-        const { patientInsulinId, ...bolusFields } = bolusForm;
-        updated = {
+        const { patientInsulinId, insulin, ...bolusFields } = bolusForm;
+        return {
           kind: "bolus",
           data: {
-            ...activeRecord.data,
+            ...record.data,
             mills,
             ...bolusFields,
-            insulinContext: insulinContextFor(
-              patientInsulinId,
-              activeRecord.data.insulinContext
-            ),
+            insulin: insulin ?? undefined,
+            insulinContext: insulinContextFor(patientInsulinId, record.data.insulinContext),
           },
         };
-        break;
       }
       case "carbs":
-        updated = {
+        return {
           kind: "carbs",
-          data: { ...activeRecord.data, mills, ...carbsForm },
+          data: { ...record.data, mills, ...carbsForm, carbs: carbsForm.carbs ?? undefined },
         };
-        break;
       case "bgCheck":
-        updated = {
+        return {
           kind: "bgCheck",
-          data: { ...activeRecord.data, mills, ...bgCheckForm },
+          data: {
+            ...record.data,
+            mills,
+            ...bgCheckForm,
+            glucose: bgCheckForm.glucose ?? undefined,
+          },
         };
-        break;
       case "note":
-        updated = {
-          kind: "note",
-          data: { ...activeRecord.data, mills, ...noteForm },
-        };
-        break;
+        return { kind: "note", data: { ...record.data, mills, ...noteForm } };
       case "deviceEvent":
-        updated = {
-          kind: "deviceEvent",
-          data: { ...activeRecord.data, mills, ...deviceEventForm },
-        };
-        break;
-      case "basalInjection": {
-        updated = {
+        return { kind: "deviceEvent", data: { ...record.data, mills, ...deviceEventForm } };
+      case "basalInjection":
+        return {
           kind: "basalInjection",
           data: {
-            ...activeRecord.data,
+            ...record.data,
             mills,
-            units: basalInjectionForm.units ?? activeRecord.data.units,
+            units: basalInjectionForm.units ?? undefined,
             notes: basalInjectionForm.notes ?? "",
             insulinContext: insulinContextFor(
               basalInjectionForm.patientInsulinId,
-              activeRecord.data.insulinContext
+              record.data.insulinContext
             ),
           },
         };
-        break;
-      }
     }
+  }
 
-    onSave(updated);
+  let fieldState = $state<NumberFields>();
+
+  /** What the shown record still needs before it can be saved. */
+  function missingFrom(record: EntryRecord) {
+    const amount = missingAmountReason(editedRecord(record), !isCreate);
+    if (amount || record.kind !== "bolus") return amount;
+    return missingBolusParts(bolusForm, isCreate ? undefined : record.data);
+  }
+
+  /** Why the save is held. Empty when it is not. */
+  const heldReasons = $derived(
+    activeRecord ? holdReasons(fieldState, missingFrom(activeRecord)) : []
+  );
+
+  function handleSubmit() {
+    if (!activeRecord || heldReasons.length > 0) return;
+    onSave(editedRecord(activeRecord));
   }
 
   function switchToRecord(r: EntryRecord) {
@@ -434,60 +432,54 @@
 
   function formatMills(mills: number | undefined): string {
     if (!mills) return "\u2014";
-    return formatDateTimeCompact(new Date(mills).toISOString());
-  }
-
-  function millsToInputValue(mills: number): string {
-    return formatDateForInput(new Date(mills).toISOString());
+    return formatDateTimeCompact(mills, zone.current);
   }
 </script>
 
 {#if isMobile.current}
   <Sheet.Root bind:open onOpenChange={(o) => !o && onClose()}>
-    <Sheet.Content
-      side="bottom"
-      class="max-h-[90vh] overflow-y-auto p-6"
-    >
+    <Sheet.Content side="bottom" class="max-h-[90vh] overflow-y-auto p-6">
       {@render dialogBody()}
     </Sheet.Content>
   </Sheet.Root>
 {:else}
   <Dialog.Root bind:open onOpenChange={(o) => !o && onClose()}>
-    <Dialog.Content data-testid="treatment-edit-dialog" class="max-w-lg max-h-[90vh] overflow-y-auto">
+    <Dialog.Content
+      data-testid="treatment-edit-dialog"
+      class="max-w-lg max-h-[90vh] overflow-y-auto"
+    >
       {@render dialogBody()}
     </Dialog.Content>
   </Dialog.Root>
 {/if}
 
 {#snippet dialogBody()}
-    {#if activeRecord && activeStyle && ActiveKindIcon}
-      <Dialog.Header>
-        <Dialog.Title class="flex items-center gap-2">
-          <Badge variant={activeStyle.badge}>
-            <ActiveKindIcon class="mr-1 h-3.5 w-3.5" />
-            {entryCategoryName(activeRecord.kind)}
-          </Badge>
-          {isCreate ? "Add record" : "Edit record"}
-        </Dialog.Title>
-        <Dialog.Description>
-          {isCreate
-            ? `Log a new ${entryCategoryName(activeRecord.kind).toLowerCase()} record.`
-            : `Edit the details of this ${entryCategoryName(activeRecord.kind).toLowerCase()} record.`}
-        </Dialog.Description>
-      </Dialog.Header>
+  {#if activeRecord && activeStyle && ActiveKindIcon}
+    <Dialog.Header>
+      <Dialog.Title class="flex items-center gap-2">
+        <Badge variant={activeStyle.badge}>
+          <ActiveKindIcon class="mr-1 h-3.5 w-3.5" />
+          {entryCategoryName(activeRecord.kind)}
+        </Badge>
+        {isCreate ? "Add record" : "Edit record"}
+      </Dialog.Title>
+      <Dialog.Description>
+        {isCreate ? "Log a new record." : "Edit the details of this record."}
+      </Dialog.Description>
+    </Dialog.Header>
 
-      <form
-        onsubmit={(e) => {
-          e.preventDefault();
-          handleSubmit();
-        }}
-        class="space-y-4"
-      >
-        <!-- Read-only metadata -->
-        {#if !isCreate}
-        <div
-          class="flex flex-wrap gap-4 text-sm text-muted-foreground bg-muted/30 rounded-lg p-3"
-        >
+    <form
+      onsubmit={(e) => {
+        e.preventDefault();
+        handleSubmit();
+      }}
+      novalidate
+      class="space-y-4"
+      {@attach numberFields((fields) => (fieldState = fields))}
+    >
+      <!-- Read-only metadata -->
+      {#if !isCreate}
+        <div class="flex flex-wrap gap-4 text-sm text-muted-foreground bg-muted/30 rounded-lg p-3">
           <div class="flex items-center gap-1.5">
             <Clock class="h-3.5 w-3.5" />
             <span>{formatMills(activeRecord.data.mills)}</span>
@@ -505,179 +497,179 @@
             </div>
           {/if}
         </div>
-        {/if}
+      {/if}
 
-        <!-- Date and Time -->
-        <div class="space-y-2">
-          <Label for="datetime">Date & time</Label>
-          <Input
-            id="datetime"
-            type="datetime-local"
-            value={millsToInputValue(editMills)}
-            onchange={(e: Event & { currentTarget: HTMLInputElement }) => {
-              const val = e.currentTarget.value;
-              if (val) editMills = new Date(val).getTime();
-            }}
-          />
-        </div>
-
-        <!-- Kind-specific form fields -->
-        {#if activeRecord.kind === "bolus"}
-          <BolusFormFields
-            bind:form={bolusForm}
-            {patientInsulins}
-            onAddInsulin={() => {
-              addInsulinSubmission.clear();
-              showAddInsulin = !showAddInsulin;
-            }}
-          />
-        {:else if activeRecord.kind === "carbs"}
-          <CarbsFormFields bind:form={carbsForm} />
-        {:else if activeRecord.kind === "bgCheck"}
-          <BGCheckFormFields bind:form={bgCheckForm} />
-        {:else if activeRecord.kind === "note"}
-          <NoteFormFields bind:form={noteForm} />
-        {:else if activeRecord.kind === "deviceEvent"}
-          {#if activeRecord.data.isInferred}
-            <div
-              data-testid="inferred-device-event"
-              class="flex gap-2 rounded-lg border border-dashed p-3 text-sm text-muted-foreground"
-            >
-              <WandSparkles class="mt-0.5 h-4 w-4 shrink-0" />
-              <div class="space-y-1">
-                <Badge variant="outline">Inferred</Badge>
-                <p>
-                  Nocturne inferred this sensor start from the warm-up gap in your CGM's
-                  readings. Correct the time if it is off, or delete it if this was not a
-                  sensor change.
-                </p>
-              </div>
-            </div>
-          {/if}
-          <DeviceEventFormFields bind:form={deviceEventForm} />
-        {:else if activeRecord.kind === "basalInjection"}
-          <BasalInjectionFormFields
-            bind:value={basalInjectionForm}
-            basalInsulins={basalEligibleInsulins}
-          />
-        {/if}
-
-        <!-- Linked Records Panel -->
-        <LinkedRecordsPanel
-          records={correlationGroup}
-          activeRecordId={activeRecord?.data.id ?? ""}
-          onSwitch={switchToRecord}
+      <!-- Date and Time -->
+      <div class="space-y-2">
+        <Label for="datetime">Date & time</Label>
+        <Input
+          id="datetime"
+          type="datetime-local"
+          value={clockInputValue(editMills, zone.current)}
+          onchange={(e: Event & { currentTarget: HTMLInputElement }) => {
+            const at = clockInputMills(e.currentTarget.value, zone.current);
+            if (!Number.isNaN(at)) editMills = at;
+          }}
         />
+        {#if zone.current}
+          <TimeZoneLine />
+        {/if}
+      </div>
 
-        <Dialog.Footer class="gap-2">
-          {#if onDelete && activeRecord}
-            <Button
-              type="button"
-              variant="destructive"
-              onclick={() => activeRecord && onDelete(activeRecord)}
-              disabled={isLoading}
-              class="mr-auto"
-            >
-              <Trash2 class="mr-2 h-4 w-4" />
-              Delete
-            </Button>
-          {/if}
+      {#if activeRecord.kind === "bolus"}
+        <BolusFormFields
+          bind:form={bolusForm}
+          {patientInsulins}
+          storedInsulin={activeRecord.data.insulinContext}
+          typeLocked={!isCreate}
+          onAddInsulin={() => {
+            addInsulinSubmission.clear();
+            showAddInsulin = !showAddInsulin;
+          }}
+        />
+      {:else if activeRecord.kind === "carbs"}
+        <CarbsFormFields bind:form={carbsForm} />
+      {:else if activeRecord.kind === "bgCheck"}
+        <BGCheckFormFields bind:form={bgCheckForm} />
+      {:else if activeRecord.kind === "note"}
+        <NoteFormFields bind:form={noteForm} author={activeRecord.data.author} />
+      {:else if activeRecord.kind === "deviceEvent"}
+        {#if activeRecord.data.isInferred}
+          <div
+            data-testid="inferred-device-event"
+            class="flex gap-2 rounded-lg border border-dashed p-3 text-sm text-muted-foreground"
+          >
+            <WandSparkles class="mt-0.5 h-4 w-4 shrink-0" />
+            <div class="space-y-1">
+              <Badge variant="outline">Inferred</Badge>
+              <p>{inferredDeviceEventText(activeRecord.data.eventType)}</p>
+            </div>
+          </div>
+        {/if}
+        <DeviceEventFormFields bind:form={deviceEventForm} />
+      {:else if activeRecord.kind === "basalInjection"}
+        <BasalInjectionFormFields
+          bind:value={basalInjectionForm}
+          basalInsulins={insulinsResource.current && basalEligibleInsulins}
+          linkedName={
+            insulinContextFor(basalInjectionForm.patientInsulinId, activeRecord.data.insulinContext)
+              ?.insulinName
+          }
+        />
+      {/if}
+
+      <!-- An alert is announced each time it appears, so it waits until the field is left. -->
+      <FormError issues={fieldState?.typing ? undefined : heldReasons} />
+
+      <!-- Linked Records Panel -->
+      <LinkedRecordsPanel
+        records={correlationGroup}
+        activeRecordId={activeRecord?.data.id ?? ""}
+        onSwitch={switchToRecord}
+      />
+
+      <Dialog.Footer class="gap-2">
+        {#if onDelete && activeRecord}
           <Button
             type="button"
-            variant="outline"
-            onclick={onClose}
+            variant="destructive"
+            onclick={() => activeRecord && onDelete(activeRecord)}
             disabled={isLoading}
+            class="mr-auto"
           >
-            Cancel
+            <Trash2 class="mr-2 h-4 w-4" />
+            Delete
           </Button>
-          <Button type="submit" disabled={isLoading}>
-            {isLoading
-              ? "Saving..."
-              : isCreate
-                ? "Create record"
-                : "Save changes"}
-          </Button>
-        </Dialog.Footer>
-      </form>
-
-      {#if activeRecord?.kind === "bolus" && showAddInsulin}
-        <form
-          class="border rounded-lg p-4 space-y-4 bg-muted/30 mt-4"
-          {...addInsulinForm.enhance(async ({ submit }) => {
-            await addInsulinSubmission.run(submit, () => {
-              if (addInsulinForm.result) {
-                const created: PatientInsulin = addInsulinForm.result;
-                if (created?.id) {
-                  bolusForm.patientInsulinId = created.id;
-                  bolusForm.insulinType = created.name ?? "";
-                  if (created.role === InsulinRole.Basal || created.role === InsulinRole.Both) {
-                    bolusForm.isBasalInsulin = true;
-                  }
-                }
-                resetAddForm();
-              }
-            });
-          })}
+        {/if}
+        <Button type="button" variant="outline" onclick={onClose} disabled={isLoading}>
+          Cancel
+        </Button>
+        <Button
+          type="submit"
+          disabled={
+            isLoading ||
+            heldReasons.length > 0 ||
+            (activeRecord?.kind === "deviceEvent" &&
+              deviceEventForm.eventType === DeviceEventType.Unknown)
+          }
         >
-          <div class="flex items-center justify-between">
-            <h4 class="text-sm font-medium">Add new insulin</h4>
-          </div>
-          <FormError issues={addInsulinSubmission.error} />
-          <div class="space-y-4">
-            <InsulinFormFields
-              fields={addInsulinForm.fields}
-              bind:category={addCategory}
-              bind:formulationId={addFormulationId}
-              bind:name={addName}
-              bind:role={addRole}
-              bind:dia={addDia}
-              bind:peak={addPeak}
-              bind:concentration={addConcentration}
-              formulations={addFormulations}
-              {catalog}
-              onCategoryChange={onAddCategoryChange}
-              onFormulationChange={onAddFormulationChange}
-            />
+          {isLoading ? "Saving..." : isCreate ? "Create record" : "Save changes"}
+        </Button>
+      </Dialog.Footer>
+    </form>
 
-            <!-- Hidden fields for form submission -->
-            <input {...addInsulinForm.fields.isCurrent.as("hidden", true)} />
-            {#if addDia != null}
-              <input {...addInsulinForm.fields.dia.as("hidden", addDia)} />
-            {/if}
-            {#if addPeak != null}
-              <input {...addInsulinForm.fields.peak.as("hidden", addPeak)} />
-            {/if}
-            {#if addCurve}
-              <input {...addInsulinForm.fields.curve.as("hidden", addCurve)} />
-            {/if}
-            {#if addConcentration != null}
-              <input {...addInsulinForm.fields.concentration.as("hidden", addConcentration)} />
-            {/if}
-            {#if addFormulationId}
-              <input {...addInsulinForm.fields.formulationId.as("hidden", addFormulationId)} />
-            {/if}
-          </div>
+    {#if activeRecord?.kind === "bolus" && showAddInsulin}
+      <form
+        class="border rounded-lg p-4 space-y-4 bg-muted/30 mt-4"
+        {...addInsulinForm.enhance(async ({ submit }) => {
+          await addInsulinSubmission.run(submit, () => {
+            if (addInsulinForm.result) {
+              const created: PatientInsulin = addInsulinForm.result;
+              // One used only as basal is given as a long-acting injection, not as a bolus.
+              if (created?.id && created.role !== InsulinRole.Basal) {
+                bolusForm.patientInsulinId = created.id;
+                bolusForm.insulinType = created.name ?? "";
+              }
+              resetAddForm();
+            }
+          });
+        })}
+      >
+        <div class="flex items-center justify-between">
+          <h4 class="text-sm font-medium">Add new insulin</h4>
+        </div>
+        <FormError issues={addInsulinSubmission.error} />
+        <div class="space-y-4">
+          <InsulinFormFields
+            fields={addInsulinForm.fields}
+            bind:category={addCategory}
+            bind:formulationId={addFormulationId}
+            bind:name={addName}
+            bind:role={addRole}
+            bind:dia={addDia}
+            bind:peak={addPeak}
+            bind:concentration={addConcentration}
+            bind:isOwnInsulin={addIsOwnInsulin}
+            isNew
+            formulations={addFormulations}
+            {catalog}
+            onCategoryChange={onAddCategoryChange}
+            onFormulationChange={onAddFormulationChange}
+          />
 
-          <div class="flex gap-2 justify-end mt-4">
-            <Button type="button" variant="ghost" size="sm" onclick={resetAddForm}>
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              size="sm"
-              disabled={!addCategory || !addName.trim() || addSaving}
-            >
-              {addSaving ? "Adding..." : "Add insulin"}
-            </Button>
-          </div>
-        </form>
-      {/if}
-    {:else}
-      <Dialog.Header>
-        <Dialog.Title>No record selected</Dialog.Title>
-        <Dialog.Description>
-          Select a row in the table to view and edit its details.
-        </Dialog.Description>
-      </Dialog.Header>
+          <!-- Hidden fields for form submission -->
+          <input {...addInsulinForm.fields.isCurrent.as("hidden", true)} />
+          {#if addDia != null}
+            <input {...addInsulinForm.fields.dia.as("hidden", addDia)} />
+          {/if}
+          {#if addPeak != null}
+            <input {...addInsulinForm.fields.peak.as("hidden", addPeak)} />
+          {/if}
+          {#if addCurve}
+            <input {...addInsulinForm.fields.curve.as("hidden", addCurve)} />
+          {/if}
+          {#if addConcentration != null}
+            <input {...addInsulinForm.fields.concentration.as("hidden", addConcentration)} />
+          {/if}
+          {#if addFormulationId}
+            <input {...addInsulinForm.fields.formulationId.as("hidden", addFormulationId)} />
+          {/if}
+        </div>
+
+        <div class="flex gap-2 justify-end mt-4">
+          <Button type="button" variant="ghost" size="sm" onclick={resetAddForm}>Cancel</Button>
+          <Button type="submit" size="sm" disabled={!addCategory || !addName.trim() || addSaving}>
+            {addSaving ? "Adding..." : "Add insulin"}
+          </Button>
+        </div>
+      </form>
     {/if}
+  {:else}
+    <Dialog.Header>
+      <Dialog.Title>No record selected</Dialog.Title>
+      <Dialog.Description>
+        Select a row in the table to view and edit its details.
+      </Dialog.Description>
+    </Dialog.Header>
+  {/if}
 {/snippet}

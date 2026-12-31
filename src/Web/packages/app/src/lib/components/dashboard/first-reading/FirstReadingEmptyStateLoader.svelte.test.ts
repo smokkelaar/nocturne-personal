@@ -16,9 +16,7 @@ const state = vi.hoisted(() => {
 
 vi.mock("#lib/api/generated/connectorStatus.generated.remote.js", () => ({
   getStatus: () =>
-    state.mode === "error"
-      ? remoteQueryError(state.error)
-      : remoteQuery(() => state.connectors),
+    state.mode === "error" ? remoteQueryError(state.error) : remoteQuery(() => state.connectors),
 }));
 
 describe("FirstReadingEmptyStateLoader", () => {
@@ -33,14 +31,12 @@ describe("FirstReadingEmptyStateLoader", () => {
       },
     ];
 
-    render(FirstReadingEmptyStateLoader, {
+    await render(FirstReadingEmptyStateLoader, {
       recentHistoryReady: true,
       hasRecentHistory: false,
     });
 
-    await expect
-      .element(page.getByTestId("first-reading-empty-state"))
-      .toBeVisible();
+    await expect.element(page.getByTestId("first-reading-empty-state")).toBeVisible();
   });
 
   it("does not show the empty state when a connector has imported readings before", async () => {
@@ -51,58 +47,71 @@ describe("FirstReadingEmptyStateLoader", () => {
         name: "Dexcom Share",
         hasDatabaseConfig: true,
         totalEntries: 288,
+        hasGlucoseOrTreatment: true,
       },
     ];
 
-    render(FirstReadingEmptyStateLoader, {
+    await render(FirstReadingEmptyStateLoader, {
       recentHistoryReady: true,
       hasRecentHistory: false,
     });
 
-    await expect
-      .element(page.getByTestId("first-reading-empty-state"))
-      .not.toBeInTheDocument();
+    await expect.element(page.getByTestId("first-reading-empty-state")).not.toBeInTheDocument();
+  });
+
+  it("shows the empty state when a connector has imported only steps", async () => {
+    state.mode = "value";
+    state.connectors = [
+      {
+        id: "googlehealth",
+        name: "Google Health",
+        hasDatabaseConfig: true,
+        totalEntries: 288,
+        hasGlucoseOrTreatment: false,
+      },
+    ];
+
+    await render(FirstReadingEmptyStateLoader, {
+      recentHistoryReady: true,
+      hasRecentHistory: false,
+    });
+
+    await expect.element(page.getByTestId("first-reading-empty-state")).toBeVisible();
   });
 
   it("does not show the empty state for a dormant uploader-only instance with recent history", async () => {
     state.mode = "value";
     state.connectors = [];
 
-    render(FirstReadingEmptyStateLoader, {
+    await render(FirstReadingEmptyStateLoader, {
       recentHistoryReady: true,
       hasRecentHistory: true,
     });
 
-    await expect
-      .element(page.getByTestId("first-reading-empty-state"))
-      .not.toBeInTheDocument();
+    await expect.element(page.getByTestId("first-reading-empty-state")).not.toBeInTheDocument();
   });
 
   it("does not show the empty state while the recent-history load is in flight", async () => {
     state.mode = "value";
     state.connectors = [];
 
-    render(FirstReadingEmptyStateLoader, {
+    await render(FirstReadingEmptyStateLoader, {
       recentHistoryReady: false,
       hasRecentHistory: false,
     });
 
-    await expect
-      .element(page.getByTestId("first-reading-empty-state"))
-      .not.toBeInTheDocument();
+    await expect.element(page.getByTestId("first-reading-empty-state")).not.toBeInTheDocument();
   });
 
   it("resolves and shows the empty state when the connector-status query fails", async () => {
     state.mode = "error";
     state.error = { status: 403, message: "Forbidden" };
 
-    render(FirstReadingEmptyStateLoader, {
+    await render(FirstReadingEmptyStateLoader, {
       recentHistoryReady: true,
       hasRecentHistory: false,
     });
 
-    await expect
-      .element(page.getByTestId("first-reading-empty-state"))
-      .toBeVisible();
+    await expect.element(page.getByTestId("first-reading-empty-state")).toBeVisible();
   });
 });

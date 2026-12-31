@@ -122,14 +122,13 @@ public class GlucoseStatisticsCharacterisationTests
         result.Should().NotBeNull();
         Metrics(result!).Should().HaveCount(MetricCount)
             .And.NotContain(metric => double.IsNaN(metric.Value));
-        result!.LabilityIndex.Should().Be(0);
-        result.AverageDailyRiskRange.Should().Be(0);
-        result.MeanTotalDailyChange.Should().Be(0);
-        result.TimeInFluctuation.Should().Be(0);
-
-        // No pair of entries survives the 15-minute gap test, so the ideal distance is zero and
-        // GVI reports its floor rather than dividing by it.
-        result.GlycemicVariabilityIndex.Should().Be(1.0);
+        result!.LabilityIndex.Should().BeNull();
+        result.AverageDailyRiskRange.Should().BeNull();
+        result.ContinuousOverlappingNetGlycemicAction.Should().BeNull();
+        result.MeanTotalDailyChange.Should().BeNull();
+        result.TimeInFluctuation.Should().BeNull();
+        result.GlycemicVariabilityIndex.Should().BeNull();
+        result.PatientGlycemicStatus.Should().BeNull();
     }
 
     /// <summary>
@@ -161,17 +160,17 @@ public class GlucoseStatisticsCharacterisationTests
     }
 
     [Fact]
-    public void CalculateMage_PinsZeroWhenNoExcursionExceedsTheStandardDeviation()
+    public void CalculateMage_PinsNullWhenNoExcursionExceedsTheStandardDeviation()
     {
-        _service.CalculateMAGE([100d, 100d, 100d, 100d]).Should().Be(0);
+        _service.CalculateMAGE([100d, 100d, 100d, 100d]).Should().BeNull();
     }
 
     [Theory]
     [InlineData(new[] { 100d, 120d })]
     [InlineData(new double[] { })]
-    public void CalculateMage_PinsZeroBelowThreeReadings(double[] values)
+    public void CalculateMage_PinsNullBelowThreeReadings(double[] values)
     {
-        _service.CalculateMAGE(values).Should().Be(0);
+        _service.CalculateMAGE(values).Should().BeNull();
     }
 
     /// <summary>
@@ -288,9 +287,9 @@ public class GlucoseStatisticsCharacterisationTests
     }
 
     [Fact]
-    public void CalculateAdrr_PinsZeroWithoutAReading()
+    public void CalculateAdrr_PinsNullWithoutAReading()
     {
-        _service.CalculateADRR([], PlusTen).Should().Be(0);
+        _service.CalculateADRR([], PlusTen).Should().BeNull();
     }
 
     private static double Risk(double mgdl) =>
@@ -503,6 +502,27 @@ public class GlucoseStatisticsCharacterisationTests
             .Should().Be(Math.Round(window.Target, 1));
         hour.TimeInRange.High.Should().Be(Math.Round(window.High, 1));
         hour.TimeInRange.VeryHigh.Should().Be(Math.Round(window.VeryHigh, 1));
+    }
+
+    [Fact]
+    public void CalculateAveragedStats_ClassifiesOnTheEdgesOfThePopulationTheAnalysisIsJudgedAgainst()
+    {
+        var entries = EntriesEveryFiveMinutes(ZoneEdges);
+        var thresholds = _service.HourlyBandThresholds(DiabetesPopulation.PregnancyType1);
+
+        var hour = _service.CalculateAveragedStats(entries, TimeZoneInfo.Utc, DiabetesPopulation.PregnancyType1).Single(stats => stats.Hour == 0);
+        var window = _service.CalculateTimeInRange(entries, thresholds).Percentages;
+
+        (thresholds.TargetBottom, thresholds.TargetTop).Should().Be((63, 140));
+        // 53 | 54 | 69, 70, 139, 140 | 141, 179, 180, 181, 250 | 251
+        hour.TimeInRange.VeryLow.Should().Be(8.3);
+        hour.TimeInRange.Low.Should().Be(8.3);
+        hour.TimeInRange.TightTarget.Should().Be(33.3);
+        hour.TimeInRange.AboveTightTarget.Should().Be(0);
+        hour.TimeInRange.High.Should().Be(41.7);
+        hour.TimeInRange.VeryHigh.Should().Be(8.3);
+        (hour.TimeInRange.TightTarget + hour.TimeInRange.AboveTightTarget).Should().Be(Math.Round(window.Target, 1));
+        hour.TimeInRange.Low.Should().Be(Math.Round(window.Low, 1));
     }
 
     [Fact]

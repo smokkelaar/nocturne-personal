@@ -267,11 +267,28 @@ public class UserDisplayPreferencesTests
             .Validate().Should().NotBeNull().And.Contain("areaOpacity");
     }
 
-    [Fact]
-    public void Validate_rejects_negative_prediction_minutes()
+    [Theory]
+    [InlineData(15)]
+    [InlineData(30)]
+    [InlineData(60)]
+    [InlineData(120)]
+    [InlineData(180)]
+    [InlineData(240)]
+    public void Validate_accepts_each_offered_prediction_minutes(int minutes)
     {
-        new UserDisplayPreferences { Prediction = new PredictionPreferences { Minutes = -5 } }
-            .Validate().Should().NotBeNull().And.Contain("prediction.minutes");
+        new UserDisplayPreferences { Prediction = new PredictionPreferences { Minutes = minutes } }
+            .Validate().Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(45)]
+    [InlineData(300)]
+    [InlineData(-1)]
+    public void Validate_rejects_prediction_minutes_outside_the_offered_set(int minutes)
+    {
+        new UserDisplayPreferences { Prediction = new PredictionPreferences { Minutes = minutes } }
+            .Validate().Should().Be("prediction.minutes: must be one of 15, 30, 60, 120, 180, 240");
     }
 
     [Fact]
@@ -284,6 +301,7 @@ public class UserDisplayPreferencesTests
     // ----- Energy unit -----
 
     [Theory]
+    [InlineData("")]
     [InlineData("kJ")]
     [InlineData("kcal")]
     public void Validate_accepts_each_energy_unit(string unit)
@@ -294,7 +312,6 @@ public class UserDisplayPreferencesTests
     [Theory]
     [InlineData("kj")]
     [InlineData("Cal")]
-    [InlineData("")]
     public void Validate_rejects_an_unknown_energy_unit(string unit)
     {
         new UserDisplayPreferences { EnergyUnit = unit }
@@ -322,42 +339,43 @@ public class UserDisplayPreferencesTests
     }
 
     [Fact]
+    public void MergeWith_lets_the_energy_unit_follow_the_region_again()
+    {
+        var existing = new UserDisplayPreferences { EnergyUnit = "kcal", RegionFormat = "en-AU" };
+
+        existing.MergeWith(new UserDisplayPreferences { EnergyUnit = "" });
+        var restored = UserDisplayPreferences.Deserialize(existing.Serialize());
+
+        restored.EnergyUnit.Should().Be("", "another device keeps its own unit unless it is told of the choice");
+    }
+
+    [Fact]
     public void An_explicit_energy_unit_survives_a_round_trip()
     {
         var restored = UserDisplayPreferences.Deserialize(
             new UserDisplayPreferences { EnergyUnit = "kJ", RegionFormat = "en-GB" }.Serialize());
 
         restored.EnergyUnit.Should().Be("kJ");
-        restored.EffectiveEnergyUnit.Should().Be("kJ");
+    }
+
+    [Theory]
+    [InlineData("#123456")]
+    [InlineData("var(--glucose-in-range)")]
+    public void Validate_accepts_a_color(string color)
+    {
+        new UserDisplayPreferences { Chart = new ChartPreferences { LineColor = color, PointColor = color } }
+            .Validate().Should().BeNull();
     }
 
     [Fact]
-    public void The_resolved_energy_unit_is_not_stored()
+    public void Validate_refuses_a_color_that_is_longer_than_any_color()
     {
-        var stored = new UserDisplayPreferences { EnergyUnit = "kJ", RegionFormat = "en-AU" }.Serialize();
-
-        stored.Should().Contain("\"energyUnit\"").And.NotContain("effectiveEnergyUnit");
-    }
-
-    [Fact]
-    public void The_resolved_energy_unit_is_still_served()
-    {
-        var served = System.Text.Json.JsonSerializer.Serialize(
-            new UserDisplayPreferences { RegionFormat = "en-NZ" },
-            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
-
-        served.Should().Contain("\"effectiveEnergyUnit\":\"kJ\"");
-    }
-
-    [Fact]
-    public void The_effective_energy_unit_follows_a_later_region_change()
-    {
-        var restored = UserDisplayPreferences.Deserialize(
-            new UserDisplayPreferences { RegionFormat = "en-GB" }.Serialize());
-
-        restored.RegionFormat = "en-AU";
-
-        restored.EnergyUnit.Should().BeNull();
-        restored.EffectiveEnergyUnit.Should().Be("kJ");
+        var atTheLimit = new string('a', 64);
+        new UserDisplayPreferences { Chart = new ChartPreferences { LineColor = atTheLimit, PointColor = atTheLimit } }
+            .Validate().Should().BeNull();
+        new UserDisplayPreferences { Chart = new ChartPreferences { LineColor = atTheLimit + "a" } }
+            .Validate().Should().StartWith("chart.lineColor: ");
+        new UserDisplayPreferences { Chart = new ChartPreferences { PointColor = atTheLimit + "a" } }
+            .Validate().Should().StartWith("chart.pointColor: ");
     }
 }

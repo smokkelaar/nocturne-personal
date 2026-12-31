@@ -1,12 +1,11 @@
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Nocturne.API.Authorization;
 using Nocturne.API.Controllers.V4.Profiles;
 using Nocturne.API.Extensions;
-using Nocturne.API.Services.Profiles;
+using Nocturne.API.Tests.Services.Profiles;
 using Nocturne.Core.Models.Authorization;
 using Nocturne.Core.Models.Configuration;
 using Nocturne.Infrastructure.Data;
@@ -84,6 +83,28 @@ public class UISettingsControllerReadScopeTests
     }
 
     [Fact]
+    public async Task AGuest_ReadsTheDataQualitySectionWithoutTheChosenSources()
+    {
+        var database = NewDatabase();
+        await Controller(database, Scope.FullAccess).SaveUISettings(new UISettingsConfiguration
+        {
+            DataQuality = new DataQualitySettings { HealthSources = new HealthSourceSettings { Steps = "watch", HeartRate = "strap" } },
+        });
+        var guest = Controller(database, Scope.GlucoseRead);
+        guest.HttpContext.SetAuthContext(new AuthContext { IsAuthenticated = true, AuthType = AuthType.Guest });
+        var member = Controller(database, Scope.GlucoseRead);
+
+        foreach (var (controller, steps, heartRate) in new[] { (guest, null, null), (member, "watch", "strap") })
+        {
+            var whole = OkValue<UISettingsConfiguration>((await controller.GetUISettings()).Result).DataQuality.HealthSources;
+            var section = OkValue<DataQualitySettings>((await controller.GetSectionSettings("dataQuality")).Result).HealthSources;
+
+            (whole.Steps, whole.HeartRate).Should().Be((steps, heartRate));
+            (section.Steps, section.HeartRate).Should().Be((steps, heartRate));
+        }
+    }
+
+    [Fact]
     public async Task GetSectionSettings_servesAPresentationSectionToAnyMember()
     {
         var controller = Controller(NewDatabase(), Scope.GlucoseRead);
@@ -116,7 +137,7 @@ public class UISettingsControllerReadScopeTests
     private static UISettingsController Controller(
         NocturneDbContext database, params string[] scopes) =>
         NewController(
-            new UISettingsService(database.AsFactory(), NullLogger<UISettingsService>.Instance),
+            UISettingsServices.New(database.AsFactory()),
             DemoMode(false),
             Mock.Of<IHttpClientFactory>(),
             scopes);

@@ -53,14 +53,10 @@ describe("dashboard documentation demo", () => {
         .toBeVisible();
     }
     await expect
-      .element(
-        page.getByRole("heading", { name: "Total daily dose", exact: true })
-      )
+      .element(page.getByRole("heading", { name: "Total daily dose", exact: true }))
       .toBeVisible();
     await expect.element(page.getByText("42.0", { exact: true })).toBeVisible();
-    await expect
-      .element(page.getByText("288 readings", { exact: true }).first())
-      .toBeVisible();
+    await expect.element(page.getByText("288 readings", { exact: true }).first()).toBeVisible();
     expect(getChartData).not.toHaveBeenCalled();
     expect(getPredictions).not.toHaveBeenCalled();
     expect(getPredictionStatus).not.toHaveBeenCalled();
@@ -79,14 +75,10 @@ describe("dashboard documentation demo", () => {
     const explanation = page.getByRole("region", {
       name: "Widget explanation",
     });
-    await page
-      .getByRole("button", { name: "Without automatic boluses", exact: true })
-      .click();
+    await page.getByRole("button", { name: "Without automatic boluses", exact: true }).click();
     await expect.element(page.getByText("38.0", { exact: true })).toBeVisible();
     await expect
-      .element(
-        explanation.getByRole("link", { name: "Appearance", exact: true })
-      )
+      .element(explanation.getByRole("link", { name: "Appearance", exact: true }))
       .toHaveAttribute("target", "_blank");
     await page
       .getByRole("button", {
@@ -95,20 +87,12 @@ describe("dashboard documentation demo", () => {
       })
       .click();
     await expect
-      .element(
-        explanation.getByRole("heading", { name: "Recent Meals", exact: true })
-      )
+      .element(explanation.getByRole("heading", { name: "Recent Meals", exact: true }))
       .toBeVisible();
     expect(explanation.elements()).toHaveLength(1);
-    await page
-      .getByRole("button", { name: "Missing source data", exact: true })
-      .click();
-    await expect
-      .element(page.getByText("No recent meals", { exact: true }))
-      .toBeVisible();
-    await page
-      .getByRole("button", { name: "Close explanation", exact: true })
-      .click();
+    await page.getByRole("button", { name: "Missing source data", exact: true }).click();
+    await expect.element(page.getByText("No recent meals", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Close explanation", exact: true }).click();
     await expect.element(page.getByText("75g", { exact: true })).toBeVisible();
     expect(explanation.elements()).toHaveLength(0);
   });
@@ -120,15 +104,9 @@ describe("dashboard documentation demo", () => {
     const mode = predictionDisplayMode.current;
     render(Demo, { allowedSettings: [] });
     await page.getByRole("button", { name: "3 hours", exact: true }).click();
-    expect(
-      page.getByRole("region", { name: "Widget explanation" }).elements()
-    ).toHaveLength(0);
-    await page
-      .getByRole("button", { name: "Glucose line and points", exact: true })
-      .click();
-    await expect
-      .element(page.getByRole("region", { name: "Widget explanation" }))
-      .toBeVisible();
+    expect(page.getByRole("region", { name: "Widget explanation" }).elements()).toHaveLength(0);
+    await page.getByRole("button", { name: "Glucose line and points", exact: true }).click();
+    await expect.element(page.getByRole("region", { name: "Widget explanation" })).toBeVisible();
     expect(page.getByRole("link").elements()).toHaveLength(0);
     expect(glucoseChartLookback.current).toBe(lookback);
     expect(predictionDisplayMode.current).toBe(mode);
@@ -150,15 +128,11 @@ describe("dashboard documentation demo", () => {
       render(Demo, { allowedSettings });
       const plot = page.getByTestId("glucose-plot");
       await vi.waitFor(() =>
-        expect(
-          plot.element().querySelector('[class~="stroke-pred-main"]')
-        ).not.toBeNull()
+        expect(plot.element().querySelector('[class~="stroke-pred-main"]')).not.toBeNull()
       );
-      await page.getByRole("button", { name: "Lines", exact: true }).click();
+      await page.getByRole("radio", { name: "Lines", exact: true }).click();
       await vi.waitFor(() =>
-        expect(
-          plot.element().querySelector('[class~="stroke-pred-iob"]')
-        ).not.toBeNull()
+        expect(plot.element().querySelector('[class~="stroke-pred-iob"]')).not.toBeNull()
       );
       expect(predictionEnabled.current).toBe(false);
       expect(predictionDisplayMode.current).toBe("cone");
@@ -197,38 +171,30 @@ describe("dashboard documentation demo", () => {
         exact: true,
       })
       .click();
-    await page
-      .getByRole("button", { name: "No live connection", exact: true })
-      .click();
-    await expect
-      .element(page.getByText("Disconnected", { exact: true }))
-      .toBeVisible();
+    await page.getByRole("button", { name: "No live connection", exact: true }).click();
+    await expect.element(page.getByText("Disconnected", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Retry", exact: true }).click();
-    await expect
-      .element(page.getByText("Connected", { exact: true }))
-      .toBeVisible();
+    await expect.element(page.getByText("Connected", { exact: true })).toBeVisible();
     expect(getChartData).not.toHaveBeenCalled();
   });
 
   it("shows complete glucose examples and neutralises an older reading", async () => {
     render(Demo, { allowedSettings });
-    await page
-      .getByRole("button", { name: "Reading age", exact: true })
-      .click();
-    await page
-      .getByRole("button", { name: "Older measurement", exact: true })
-      .click();
+    await page.getByRole("button", { name: "Reading age", exact: true }).click();
+    await page.getByRole("button", { name: "Older measurement", exact: true }).click();
+    await expect.element(page.getByText("15 min ago", { exact: true })).toBeVisible();
     await expect
-      .element(page.getByText("15 min ago", { exact: true }))
+      .element(
+        page.getByText("The last measurement is older than the shared freshness limit.", {
+          exact: false,
+        })
+      )
       .toBeVisible();
+    await page.getByRole("button", { name: "No supplied trend", exact: true }).click();
     await expect
-      .element(page.getByRole("status"))
-      .toHaveTextContent("active arrow is hidden");
-    await page
-      .getByRole("button", { name: "No supplied trend", exact: true })
-      .click();
-    await expect
-      .element(page.getByRole("status"))
-      .toHaveTextContent("does not invent an arrow");
+      .element(
+        page.getByText("Nocturne does not invent an arrow from the difference.", { exact: false })
+      )
+      .toBeVisible();
   });
 });

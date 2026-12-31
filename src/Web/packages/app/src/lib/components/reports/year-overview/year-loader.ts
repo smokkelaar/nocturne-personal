@@ -40,9 +40,7 @@ export class YearLoader {
   }
 
   canLoad(year: number): boolean {
-    return (
-      !this.#disposed && !this.#pending.has(year) && !this.#completed.has(year)
-    );
+    return !this.#disposed && !this.#pending.has(year) && !this.#completed.has(year);
   }
 
   async retry(year: number): Promise<boolean> {
@@ -86,6 +84,10 @@ export class YearLoader {
           return false;
         }
       })
+      .then((success) => {
+        if (current()) this.#completed.set(year, success);
+        return success;
+      })
       .finally(() => {
         if (current()) {
           this.#pending.delete(year);
@@ -94,9 +96,6 @@ export class YearLoader {
       });
     this.#pending.set(year, run);
     this.#tail = run.catch(() => {});
-    void run.then((success) => {
-      if (current()) this.#completed.set(year, success);
-    });
     return run;
   }
 

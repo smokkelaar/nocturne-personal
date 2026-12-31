@@ -1,3 +1,4 @@
+using Nocturne.Tests.Shared.Connectors;
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using Microsoft.EntityFrameworkCore;
@@ -353,8 +354,9 @@ public sealed class ConnectorPollerPostgresTests(ConnectorPollerPostgresTests.Da
         services.AddTransient<IJobLedger, JobLedgerRepository>();
         services.AddScoped<IAuditContext, AuditContext>();
         services.AddScoped<ITenantAccessor, HttpContextTenantAccessor>();
-        services.AddSingleton<IConnectorTokenCache>(new ConnectorTokenCache());
+        services.AddSingleton<IConnectorTokenCache>(new ConnectorTokenCache(TimeProvider.System));
         services.AddScoped(_ => Mock.Of<IConnectorConfigurationService>());
+        services.AddScoped(_ => new StoredSignInHolds().Open());
         services.AddScoped<IConnectorConfigurationLoader<PollerConfig>>(_ => new SwitchedLoader(() => _configured));
         var provider = services.BuildServiceProvider();
         _providers.Add(provider);
@@ -405,7 +407,7 @@ public sealed class ConnectorPollerPostgresTests(ConnectorPollerPostgresTests.Da
         await insert.ExecuteNonQueryAsync();
     }
 
-    [ConnectorRegistration("PollerTest", "poller-test", "POLLERTEST", "PollerTest")]
+    [ConnectorRegistration("PollerTest", "poller-test", "POLLERTEST", "PollerTest", Manufacturer = null, Relay = false)]
     private sealed class PollerConfig : BaseConnectorConfiguration;
 
     private sealed class SwitchedLoader(Func<bool> configured) : IConnectorConfigurationLoader<PollerConfig>

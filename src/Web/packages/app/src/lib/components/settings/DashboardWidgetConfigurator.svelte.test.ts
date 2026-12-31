@@ -1,10 +1,7 @@
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import {
-  WidgetId,
-  WidgetPlacement,
-} from "@nocturne/api-client";
+import { WidgetId, WidgetPlacement } from "@nocturne/api-client";
 import type { TopWidgetId } from "#lib/components/dashboard/widget-registry.js";
 
 const top = (id: string, name: string, renderable = true) => ({
@@ -43,16 +40,12 @@ const CATALOGUE = [
 let current: { definitions: unknown[] } | undefined;
 let error: unknown;
 
-vi.mock("#lib/api/generated/metadatas.generated.remote.js", () => ({
-  getWidgetDefinitions: () => ({
-    get current() {
-      return current;
-    },
-    get error() {
-      return error;
-    },
-  }),
-}));
+vi.mock("#lib/api/generated/metadatas.generated.remote.js", async () => {
+  const { remoteQuery } = await import("#lib/test-stubs/remote-resource.js");
+  return {
+    getWidgetDefinitions: () => remoteQuery(() => current, { error: () => error }),
+  };
+});
 
 import DashboardWidgetConfigurator from "./DashboardWidgetConfigurator.svelte";
 
@@ -75,7 +68,7 @@ describe("DashboardWidgetConfigurator", () => {
   });
 
   it("offers the catalogue's top widgets the grid can render, under their catalogue names", async () => {
-    render(DashboardWidgetConfigurator, { props: { value: [] } });
+    await render(DashboardWidgetConfigurator, { props: { value: [] } });
 
     for (const name of OFFERED) {
       await expect.element(page.getByRole("button", { name })).toBeVisible();
@@ -86,7 +79,7 @@ describe("DashboardWidgetConfigurator", () => {
   it("invents no selection of its own", async () => {
     // @ts-expect-error - `value` is required: the top-grid default lives in one
     // place, and it is not here.
-    render(DashboardWidgetConfigurator, { props: {} });
+    await render(DashboardWidgetConfigurator, { props: {} });
 
     await expect.element(page.getByText("No widgets selected")).toBeVisible();
     expect(page.getByRole("listitem").elements()).toHaveLength(0);
@@ -94,23 +87,18 @@ describe("DashboardWidgetConfigurator", () => {
 
   it("does not offer a top widget the server marks unrenderable", async () => {
     current = {
-      definitions: [
-        top(WidgetId.BgDelta, "Current Glucose"),
-        top(WidgetId.Clock, "Clock", false),
-      ],
+      definitions: [top(WidgetId.BgDelta, "Current Glucose"), top(WidgetId.Clock, "Clock", false)],
     };
 
-    render(DashboardWidgetConfigurator, { props: { value: [] } });
+    await render(DashboardWidgetConfigurator, { props: { value: [] } });
 
-    await expect
-      .element(page.getByRole("button", { name: "Current Glucose" }))
-      .toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Current Glucose" })).toBeVisible();
     expect(page.getByRole("button").elements()).toHaveLength(1);
   });
 
   it("ignores a stored widget id the grid cannot render", async () => {
     const writes: TopWidgetId[][] = [];
-    render(DashboardWidgetConfigurator, {
+    await render(DashboardWidgetConfigurator, {
       props: {
         value: [WidgetId.BgDelta, WidgetId.GlucoseChart, WidgetId.Tdd],
         onchange: (widgets) => writes.push(widgets),
@@ -118,55 +106,37 @@ describe("DashboardWidgetConfigurator", () => {
     });
 
     expect(page.getByRole("listitem").elements()).toHaveLength(2);
-    await expect
-      .element(page.getByText("Glucose Chart", { exact: true }))
-      .not.toBeInTheDocument();
-    await expect
-      .element(page.getByText("Total Daily Dose", { exact: true }))
-      .toBeVisible();
+    await expect.element(page.getByText("Glucose Chart", { exact: true })).not.toBeInTheDocument();
+    await expect.element(page.getByText("Total Daily Dose", { exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "Clock" }).click();
 
-    expect(writes.at(-1)).toEqual([
-      WidgetId.BgDelta,
-      WidgetId.Tdd,
-      WidgetId.Clock,
-    ]);
+    expect(writes.at(-1)).toEqual([WidgetId.BgDelta, WidgetId.Tdd, WidgetId.Clock]);
   });
 
   it("labels an active widget the catalogue does not name with its id", async () => {
     current = { definitions: CATALOGUE.filter((d) => d.id !== WidgetId.Meals) };
 
-    render(DashboardWidgetConfigurator, {
+    await render(DashboardWidgetConfigurator, {
       props: { value: [WidgetId.Meals] },
     });
 
     expect(page.getByRole("listitem").elements()).toHaveLength(1);
-    await expect
-      .element(page.getByText(WidgetId.Meals, { exact: true }))
-      .toBeVisible();
+    await expect.element(page.getByText(WidgetId.Meals, { exact: true })).toBeVisible();
   });
 
   it("degrades to ids when the catalogue cannot be fetched", async () => {
     current = undefined;
     error = new Error("boom");
 
-    render(DashboardWidgetConfigurator, {
+    await render(DashboardWidgetConfigurator, {
       props: { value: [WidgetId.BgDelta] },
     });
 
-    await expect
-      .element(page.getByText(/Widget names could not be loaded/))
-      .toBeVisible();
+    await expect.element(page.getByText(/Widget names could not be loaded/)).toBeVisible();
     expect(page.getByRole("listitem").elements()).toHaveLength(1);
-    await expect
-      .element(page.getByText(WidgetId.BgDelta, { exact: true }))
-      .toBeVisible();
-    await expect
-      .element(page.getByRole("button", { name: WidgetId.TirChart }))
-      .toBeVisible();
-    await expect
-      .element(page.getByText("Time in Range", { exact: true }))
-      .not.toBeInTheDocument();
+    await expect.element(page.getByText(WidgetId.BgDelta, { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: WidgetId.TirChart })).toBeVisible();
+    await expect.element(page.getByText("Time in Range", { exact: true })).not.toBeInTheDocument();
   });
 });

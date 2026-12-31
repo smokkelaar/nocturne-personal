@@ -4,6 +4,7 @@ using Moq;
 using Nocturne.API.Services.Alerts;
 using Nocturne.API.Services.Alerts.Engines;
 using Nocturne.Core.Alerts.Native;
+using Nocturne.Core.Contracts.Glucose;
 using Nocturne.Core.Contracts.Alerts;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Models;
@@ -171,6 +172,17 @@ public class UnevaluableRuleNoticePartsTests
     }
 
     [Fact]
+    public void A_notice_for_the_snooze_and_the_repeat_names_both_and_holds_once_only_the_snooze_is_broken()
+    {
+        var rule = BothParts() with { Renotify = RefusedPolicy };
+        var snoozeAndRepeat = UnevaluableRuleNotice.PartsVersionOf(rule, [SnoozeIssue, RepeatIssue]);
+
+        UnevaluableRuleNotice.PartsKindOf(snoozeAndRepeat).Should().Be(AlertPayloadKind.PartlyUnevaluable);
+        UnevaluableRuleNotice.PartsVersionCovers(snoozeAndRepeat, UnevaluableRuleNotice.PartsVersionOf(rule, [SnoozeIssue]))
+            .Should().BeTrue("the same snooze conditions, hashed to fewer digits, are still broken");
+    }
+
+    [Fact]
     public void The_partly_notice_of_an_urgent_rule_that_pierces_do_not_disturb_is_info_and_does_not()
     {
         var urgent = Rule() with { Severity = AlertRuleSeverity.Critical, AllowThroughDnd = true, ScopeClass = RuleScopeClass.Low };
@@ -217,7 +229,7 @@ public class UnevaluableRuleNoticePartsTests
 
         var partsVersion = UnevaluableRuleNotice.PartsVersionOf(rule, [issue]);
 
-        await notice.CheckAsync(new EnabledAlertRules([rule], []), CancellationToken.None);
+        await notice.CheckAsync(new EnabledAlertRules([rule], []), null, CancellationToken.None);
 
         repository.Verify(r => r.RecordUnevaluableNoticeAsync(
             rule, partsVersion, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Once);
@@ -232,7 +244,7 @@ public class UnevaluableRuleNoticePartsTests
         var (notice, repository) = Notice([RepeatIssue]);
         var partsVersion = UnevaluableRuleNotice.PartsVersionOf(rule, [RepeatIssue]);
 
-        await notice.CheckAsync(new EnabledAlertRules([rule], []), CancellationToken.None);
+        await notice.CheckAsync(new EnabledAlertRules([rule], []), null, CancellationToken.None);
 
         repository.Verify(r => r.RecordUnevaluableNoticeAsync(
             rule, partsVersion, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Once);
@@ -245,7 +257,7 @@ public class UnevaluableRuleNoticePartsTests
         var (notice, repository) = Notice([BodyIssue, AutoResolveIssue]);
         var partsVersion = UnevaluableRuleNotice.PartsVersionOf(rule, [AutoResolveIssue]);
 
-        await notice.CheckAsync(new EnabledAlertRules([rule], []), CancellationToken.None);
+        await notice.CheckAsync(new EnabledAlertRules([rule], []), null, CancellationToken.None);
 
         repository.Verify(r => r.RecordUnevaluableNoticeAsync(
             rule, UnevaluableRuleNotice.VersionOf(rule), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Once);
@@ -274,14 +286,13 @@ public class UnevaluableRuleNoticePartsTests
             Mock.Of<IAlertRuleRepository>(r => r.GetChannelsAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>())
                 == Task.FromResult<IReadOnlyDictionary<Guid, IReadOnlyList<AlertRuleChannelSnapshot>>>(
                     new Dictionary<Guid, IReadOnlyList<AlertRuleChannelSnapshot>>())),
-            Mock.Of<ITenantMembershipRepository>(),
-            Mock.Of<INocturneDbContextFactory>(),
             SettableTenantAccessor.Resolved(Tenant),
             Mock.Of<IAlertDeliveryService>(),
             Mock.Of<ISensorContextEnricher>(),
             Mock.Of<IExcursionResolutionHandler>(),
             new ConditionVersionLog(),
             validator.Object,
+            Mock.Of<IStateSpanService>(),
             TimeProvider.System,
             NullLogger<UnevaluableRuleNotice>.Instance);
         return (notice, repository);

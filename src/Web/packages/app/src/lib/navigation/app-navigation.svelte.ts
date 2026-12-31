@@ -1,9 +1,9 @@
 /**
  * The sidebar's navigation, and who sees which of it.
  *
- * Built here rather than in AppSidebar so the entries and the rules that trim them are one
- * source of truth. The trims key on {@link NavItemId}, never on a title: titles are translated,
- * and are built per call so they are read in the current locale (see `reportCategories`).
+ * Built here rather than in AppSidebar so the entries and the rules that trim them are one source
+ * of truth. The trims key on {@link NavItemId}, never on a title: titles are translated, and are
+ * built per call so they are read in the current locale (see `reportCategories`).
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type IconComponent = any;
@@ -16,15 +16,14 @@ import Server from "@lucide/svelte/icons/server";
 import Clock from "@lucide/svelte/icons/clock";
 import Apple from "@lucide/svelte/icons/apple";
 import Utensils from "@lucide/svelte/icons/utensils";
+import StickyNote from "@lucide/svelte/icons/sticky-note";
 import Bell from "@lucide/svelte/icons/bell";
 import BellOff from "@lucide/svelte/icons/bell-off";
 import Calendar from "@lucide/svelte/icons/calendar";
-import CheckCircle from "@lucide/svelte/icons/circle-check-big";
 import Archive from "@lucide/svelte/icons/archive";
 import HeartHandshake from "@lucide/svelte/icons/heart-handshake";
 import Import from "@lucide/svelte/icons/import";
 import Inbox from "@lucide/svelte/icons/inbox";
-import TestTube from "@lucide/svelte/icons/test-tube";
 import Timer from "@lucide/svelte/icons/timer";
 import ChartGantt from "@lucide/svelte/icons/chart-gantt";
 import HeartPulse from "@lucide/svelte/icons/heart-pulse";
@@ -35,8 +34,10 @@ import Target from "@lucide/svelte/icons/target";
 import Sparkles from "@lucide/svelte/icons/sparkles";
 import PlayCircle from "@lucide/svelte/icons/circle-play";
 import HistoryIcon from "@lucide/svelte/icons/history";
-import { satisfiesScope } from "#lib/authorization/scopes.js";
+import { demoSubjectAccess, type DemoSubjectGrant } from "#lib/authorization/demo-subject.js";
+import { satisfiesAllScopes, satisfiesScope } from "#lib/authorization/scopes.js";
 import { getSidebarReportItems } from "#lib/navigation/report-navigation.svelte.js";
+import { SECTION_ACCESS } from "#lib/navigation/section-access.js";
 import { filterTenantlessNav } from "#lib/navigation/tenantless-navigation.js";
 import {
   visibleSettingsGroups,
@@ -55,6 +56,7 @@ export type NavItemId =
   | "people"
   | "food"
   | "meals"
+  | "notes"
   | "tools"
   | "alerts"
   | "trackers"
@@ -92,8 +94,11 @@ export interface NavItem {
   icon: IconComponent;
   strict?: boolean;
   children?: NavLink[];
-  /** Read scope a member or share must hold to see this entry. A guest link session keeps its `GUEST_NAV` entries regardless. */
-  scope?: string;
+  /**
+   * Read scope, or every one of several, a member or share must hold to see this entry. A guest
+   * link session keeps its `GUEST_NAV` entries regardless.
+   */
+  scope?: string | readonly string[];
   /** A chip beside the title: `new` for a page that has just become available. */
   badge?: "new";
 }
@@ -101,9 +106,9 @@ export interface NavItem {
 /** The viewer the navigation is built for. */
 export interface NavViewer {
   /**
-   * The signed-in subject, or null. Inside the authenticated route group the absence of one is
-   * the public share view on {token}.share.{baseDomain}: every other anonymous request is
-   * redirected to login before the shell renders.
+   * The signed-in subject, or null. Inside the authenticated route group the absence of one is the
+   * public share view on {token}.share.{baseDomain}: every other anonymous request is redirected to
+   * login before the shell renders.
    */
   user: unknown | null;
   /** Whether the session is a guest link session. */
@@ -122,6 +127,20 @@ export interface NavViewer {
   wrappedAvailable?: boolean;
 }
 
+/** What of a viewer decides the pages they are offered, read from `page.data` in one place. */
+export function navViewer(
+  session: Pick<NavViewer, "user" | "isGuestSession" | "isPlatformAdmin">,
+  data: DemoSubjectGrant & { effectivePermissions?: readonly string[] | null }
+): Omit<NavViewer, "tenantCount" | "tenantless" | "wrappedAvailable"> {
+  return {
+    user: session.user,
+    isGuestSession: session.isGuestSession,
+    isPlatformAdmin: session.isPlatformAdmin,
+    canReadTeams: demoSubjectAccess(data).canReadTeams,
+    grantedScopes: data.effectivePermissions ?? [],
+  };
+}
+
 /** Entries a guest link session keeps. */
 const GUEST_NAV: readonly NavItemId[] = ["dashboard", "calendar", "time-spans", "reports"];
 
@@ -130,12 +149,14 @@ const PUBLIC_SHARE_NAV: readonly NavItemId[] = ["dashboard", "reports"];
 
 /** The entries whose scope, if any, the viewer holds. */
 function withinScope(items: NavItem[], viewer: NavViewer): NavItem[] {
-  return items.filter((item) => !item.scope || satisfiesScope(viewer.grantedScopes, item.scope));
+  return items.filter(
+    (item) => !item.scope || satisfiesAllScopes(viewer.grantedScopes, [item.scope].flat())
+  );
 }
 
 /**
- * The navigation a read-only viewer keeps, or `null` when the viewer is a member and gets the
- * full navigation.
+ * The navigation a read-only viewer keeps, or `null` when the viewer is a member and gets the full
+ * navigation.
  *
  * Two read-only viewers reach the app shell: a guest link session, and the public share view.
  * Neither can open anything that writes — those pages land on the login page — and the share is
@@ -159,8 +180,8 @@ export function readOnlyNav(items: NavItem[], viewer: NavViewer): NavItem[] | nu
 const THERAPY_SETTINGS_HREFS: readonly string[] = ["/settings/profile", "/settings/patient"];
 
 /**
- * The therapy timeline, grouped with the profile and patient record pages for a member who may
- * read therapy settings. Anyone else gets the timeline alone, as a plain entry.
+ * The therapy timeline, grouped with the profile and patient record pages for a member who may read
+ * therapy settings. Anyone else gets the timeline alone, as a plain entry.
  */
 function therapyNav(viewer: NavViewer): NavItem {
   const timeline = { href: "/time-spans", icon: ChartGantt };
@@ -264,9 +285,17 @@ export function buildAppNavigation(viewer: NavViewer): NavItem[] {
       icon: Utensils,
     },
     {
+      id: "notes",
+      title: "Notes",
+      href: "/notes",
+      icon: StickyNote,
+      scope: "treatments.read",
+    },
+    {
       id: "tools",
       title: "Tools",
       icon: Wrench,
+      scope: SECTION_ACCESS.tools,
       children: [{ title: "Packing", href: "/tools/packing", icon: Wrench }],
     }
   );
@@ -288,7 +317,7 @@ export function buildAppNavigation(viewer: NavViewer): NavItem[] {
       id: "trackers",
       title: "Trackers",
       icon: Timer,
-      scope: "alerts.read",
+      scope: SECTION_ACCESS.trackers,
       children: [
         { title: "Trackers", href: "/trackers", icon: Timer },
         { title: "Notifications", href: "/notifications", icon: Inbox },
@@ -304,34 +333,21 @@ export function buildAppNavigation(viewer: NavViewer): NavItem[] {
       id: "legacy",
       title: "Legacy",
       icon: Archive,
-      children: [
-        { title: "Move from Nightscout", href: "/settings/migration", icon: Import },
-        {
-          title: "Compatibility",
-          href: "/compatibility",
-          icon: CheckCircle,
-          strict: true,
-        },
-        {
-          title: "Test endpoint compatibility",
-          href: "/compatibility/test",
-          icon: TestTube,
-        },
-      ],
+      children: [{ title: "Move from Nightscout", href: "/settings/migration", icon: Import }],
     },
-    ...visibleSettingsGroups(viewer).map(
-      (group): NavItem => ({
-        id: SETTINGS_NAV_IDS[group.id],
-        title: group.title,
-        icon: SETTINGS_NAV_ICONS[group.id],
-        children: group.links
-          .filter((link) => !THERAPY_SETTINGS_HREFS.includes(link.href))
-          .map(({ title, href, icon, strict }) => ({ title, href, icon, strict })),
-      })
-    )
+    ...visibleSettingsGroups(viewer).map((group): NavItem => ({
+      id: SETTINGS_NAV_IDS[group.id],
+      title: group.title,
+      icon: SETTINGS_NAV_ICONS[group.id],
+      children: group.links
+        .filter((link) => !THERAPY_SETTINGS_HREFS.includes(link.href))
+        .map(({ title, href, icon, strict }) => ({ title, href, icon, strict })),
+    }))
   );
 
-  const visible = withinScope(items, viewer).filter((item) => !item.children || item.children.length > 0);
+  const visible = withinScope(items, viewer).filter(
+    (item) => !item.children || item.children.length > 0
+  );
 
   // See tenantless-navigation for why the tenant-scoped pages come out.
   if (viewer.tenantless) {
@@ -339,4 +355,24 @@ export function buildAppNavigation(viewer: NavViewer): NavItem[] {
   }
 
   return visible;
+}
+
+/**
+ * Whether the sidebar of a read-only viewer leads to an address, or `null` for a member. Any other
+ * list of pages holds itself to it, so it offers such a viewer nothing the menu withholds. An entry
+ * leads to the pages below its own too, unless it is `strict`.
+ */
+export function readOnlyMenu(
+  viewer: ReturnType<typeof navViewer>
+): ((href: string) => boolean) | null {
+  if (viewer.user && !viewer.isGuestSession) return null;
+
+  const links = buildAppNavigation({ ...viewer, tenantCount: 0, tenantless: false }).flatMap(
+    (item): Pick<NavItem, "href" | "strict">[] => [item, ...(item.children ?? [])]
+  );
+  return (href) =>
+    links.some(
+      (link) =>
+        link.href === href || (!!link.href && !link.strict && href.startsWith(`${link.href}/`))
+    );
 }

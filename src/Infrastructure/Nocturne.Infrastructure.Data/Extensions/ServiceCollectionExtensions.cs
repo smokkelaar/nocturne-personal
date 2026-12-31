@@ -18,6 +18,7 @@ using Nocturne.Core.Contracts.Alerts;
 using Nocturne.Core.Contracts.Auth;
 using Nocturne.Core.Contracts.Audit;
 using Nocturne.Core.Contracts.Connectors;
+using Nocturne.Core.Contracts.DeviceStatuses;
 using Nocturne.Core.Contracts.Entries;
 using Nocturne.Core.Contracts.Events;
 using Nocturne.Core.Contracts.Health;
@@ -27,9 +28,11 @@ using Nocturne.Core.Contracts.Identity;
 using Nocturne.Core.Contracts.Platform;
 using Nocturne.Core.Contracts.Uploads;
 using Nocturne.Core.Contracts;
+using Nocturne.Core.Contracts.Analytics;
 using Nocturne.Core.Contracts.Glucose;
 using Nocturne.Core.Contracts.Reports;
 using Nocturne.Core.Contracts.Treatments;
+using Nocturne.Core.Contracts.V4;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Infrastructure.Data.Interceptors;
 using Nocturne.Infrastructure.Data.Repositories;
@@ -110,6 +113,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<TenantConnectionInterceptor>();
         services.TryAddSingleton<MutationAuditInterceptor>();
         services.TryAddSingleton<PreparedStatementRepairInterceptor>();
+        services.TryAddSingleton<KeyRingSecret>();
 
         // Audit config cache (singleton — uses IDbContextFactory internally)
         services.TryAddSingleton<ITenantAuditConfigCache, TenantAuditConfigCache>();
@@ -151,6 +155,11 @@ public static class ServiceCollectionExtensions
                     options.EnableDetailedErrors();
                 }
 
+                if (config.LogLocksOutOfOrder)
+                {
+                    options.LogLocksOutOfOrder(sp.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(LockOrder)));
+                }
+
                 options.EnableServiceProviderCaching();
                 options.AddInterceptors(
                     sp.GetRequiredService<TenantConnectionInterceptor>(),
@@ -188,6 +197,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IReaderCachePartition, ReaderCachePartition>();
 
         services.AddScoped<IDuplicateLinker, DuplicateLinker>();
+        services.AddScoped<IDuplicateGroupReader, DuplicateGroupReader>();
         services.AddScoped<IRecordChangePublisher, Repositories.V4.RecordChangePublisher>();
         services.AddScoped<DuplicateReconciler>();
         services.AddScoped<IDuplicateReconciler>(sp => sp.GetRequiredService<DuplicateReconciler>());
@@ -200,6 +210,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ISettingsRepository, SettingsRepository>();
         services.AddScoped<IMyFitnessPalMatchingSettingsRepository, MyFitnessPalMatchingSettingsRepository>();
         services.AddScoped<IExerciseAdjustmentRepository, ExerciseAdjustmentRepository>();
+        services.AddScoped<IGlucoseProcessingSettingsRepository, GlucoseProcessingSettingsRepository>();
         services.AddTransient<IOAuthTokenRepository, OAuthTokenRepository>();
         services.AddTransient<IOAuthGrantRepository, OAuthGrantRepository>();
         services.AddTransient<IOAuthClientRepository, OAuthClientRepository>();
@@ -218,16 +229,19 @@ public static class ServiceCollectionExtensions
         services.AddTransient<IRoleRepository, RoleRepository>();
         services.AddTransient<IPasskeyCredentialRepository, PasskeyCredentialRepository>();
         services.AddTransient<ISpentPasskeyChallengeRepository, SpentPasskeyChallengeRepository>();
+        services.AddTransient<IPendingIdentityLinkRepository, PendingIdentityLinkRepository>();
         services.AddTransient<ITotpCredentialRepository, TotpCredentialRepository>();
         services.AddTransient<ITrustedDeviceRepository, TrustedDeviceRepository>();
         services.AddTransient<IRecoveryCodeRepository, RecoveryCodeRepository>();
         services.AddTransient<IConnectorConfigurationRepository, ConnectorConfigurationRepository>();
+        services.AddTransient<IUnreadRecordRepository, UnreadRecordRepository>();
         services.AddTransient<IGoogleHealthGrantHolderRepository, GoogleHealthGrantHolderRepository>();
         services.AddTransient<IGoogleHealthWorkStore, GoogleHealthWorkRepository>();
         services.AddTransient<IConnectorResetJobRepository, ConnectorResetJobRepository>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddTransient<IJobLedger, JobLedgerRepository>();
         services.AddTransient<IDeletionAttribution, DeletionAttributionRepository>();
+        services.AddTransient<IDeletedTreatmentsReader, DeletedTreatmentsReader>();
         services.AddTransient<ITenantUsageReader, TenantUsageReader>();
         services.AddTransient<IPageViewCountStore, PageViewCountRepository>();
         services.AddScoped<SourceOwnedDataRepository>();
@@ -235,23 +249,11 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ISourceOwnedDataPurge>(sp => sp.GetRequiredService<SourceOwnedDataRepository>());
         services.AddScoped<IDemoDataPurge, DemoDataPurgeRepository>();
         services.AddScoped<ICollectionLastModifiedReader, CollectionLastModifiedReader>();
+        services.AddScoped<IDataOverviewReader, DataOverviewReader>();
 
         // Register avatar storage
         services.AddScoped<IAvatarStore, DatabaseAvatarStore>();
 
-        return services;
-    }
-
-    /// <summary>
-    /// Add discrepancy analysis repository services
-    /// </summary>
-    /// <param name="services">Service collection</param>
-    /// <returns>Service collection for chaining</returns>
-    public static IServiceCollection AddDiscrepancyAnalysisRepository(
-        this IServiceCollection services
-    )
-    {
-        services.AddScoped<IDiscrepancyAnalysisRepository, DiscrepancyAnalysisRepository>();
         return services;
     }
 
@@ -266,6 +268,8 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ICalibrationRepository, CalibrationRepository>();
         services.AddScoped<IBolusRepository, BolusRepository>();
         services.AddScoped<IBasalInjectionRepository, BasalInjectionRepository>();
+        services.AddScoped<ISitePlacementRepository, SitePlacementRepository>();
+        services.AddScoped<IAidConfigurationRepository, AidConfigurationRepository>();
         services.AddScoped<ITempBasalRepository, TempBasalRepository>();
         services.AddScoped<IProfileActivationRepository, ProfileActivationRepository>();
         services.AddScoped<ICarbIntakeRepository, CarbIntakeRepository>();
@@ -275,7 +279,14 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IBolusCalculationRepository, BolusCalculationRepository>();
         services.AddScoped<IDecomposedTreatmentKeys, DecomposedTreatmentKeys>();
         services.AddScoped<IDecomposedEntryKeys, DecomposedEntryKeys>();
+        services.AddScoped<IDecomposedDeviceStatusKeys, DecomposedDeviceStatusKeys>();
+        services.AddScoped<ICorrelationIdRepair, CorrelationIdRepair>();
+        services.AddScoped<ILegacyIdCaseBackfill, LegacyIdCaseBackfill>();
+        services.AddScoped<IWireHashBackfill, WireHashBackfill>();
         services.AddScoped<IWriteBackSentRecords>(sp => sp.GetRequiredService<IDecomposedTreatmentKeys>());
+        services.AddScoped<IWriteBackSentIds<DeviceStatus>, DeviceStatusSentIds>();
+        services.AddScoped<IWriteBackSentIds<Food>, FoodSentIds>();
+        services.AddScoped<IWriteBackSentIds<Profile>, ProfileSentIds>();
         services.AddScoped<IDeviceRepository, DeviceRepository>();
 
         services.AddScoped<ILabHbA1cResultRepository, LabHbA1cResultRepository>();
@@ -294,6 +305,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ICarbRatioScheduleRepository, CarbRatioScheduleRepository>();
         services.AddScoped<ISensitivityScheduleRepository, SensitivityScheduleRepository>();
         services.AddScoped<ITargetRangeScheduleRepository, TargetRangeScheduleRepository>();
+        services.AddScoped<IRemoteControlRegistrationRepository, RemoteControlRegistrationRepository>();
 
         services.AddScoped<IPatientRecordRepository, PatientRecordRepository>();
         services.AddScoped<IPatientDeviceRepository, PatientDeviceRepository>();
@@ -310,6 +322,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IAlertTrackerRepository, AlertTrackerRepository>();
         services.AddScoped<IEvaluatedReadingStore, AlertEvaluatedReadingRepository>();
         services.AddScoped<IAlertRuleRepository, AlertRuleRepository>();
+        services.AddScoped<IAlertInviteRepository, AlertInviteRepository>();
         services.AddScoped<IDndWindowRepository, DndWindowRepository>();
         services.AddScoped<ITenantAlertSettingsRepository, TenantAlertSettingsRepository>();
         services.AddScoped<ITrackerRepository, TrackerRepository>();
@@ -325,12 +338,15 @@ public static class ServiceCollectionExtensions
     {
         services.AddScoped<IStateSpanRepository, StateSpanRepository>();
         services.AddScoped<ISleepSessionRepository, SleepSessionRepository>();
-        services.AddScoped<IActivityDedupRepository, ActivityDedupRepository>();
+        services.AddScoped<IDecomposedActivityKeys, DecomposedActivityKeys>();
         services.AddScoped<IActivityRecordRepository, ActivityRecordRepository>();
         services.AddScoped<IHeartRateRepository, HeartRateRepository>();
         services.AddScoped<IObservedHealthSeriesRepository<StepCount>, StepCountRepository>();
+        services.AddScoped<IObservedHealthSeriesRepository<FluidIntake>, FluidIntakeRepository>();
         services.AddScoped<IBodyWeightRepository, BodyWeightRepository>();
         services.AddScoped<IHealthSeriesRepository<BodyWeight>>(sp => sp.GetRequiredService<IBodyWeightRepository>());
+        services.AddScoped<IHealthSourceRepository, HealthSourceRepository>();
+        services.AddScoped<ICopiedRowRepository, CopiedRowRepository>();
         services.AddScoped<IHealthRecordTransactions, HealthRecordTransactions>();
         return services;
     }
@@ -355,6 +371,7 @@ public static class ServiceCollectionExtensions
     {
         services.AddScoped<IFirstPartyTokenRepository, EfFirstPartyTokenRepository>();
         services.AddScoped<IInAppNotificationRepository, InAppNotificationRepository>();
+        services.AddScoped<INotificationBellMuteRepository, NotificationBellMuteRepository>();
         services.AddScoped<ICompressionLowRepository, CompressionLowRepository>();
         services.AddScoped<ISystemEventRepository, SystemEventRepository>();
         return services;
@@ -376,16 +393,27 @@ public static class ServiceCollectionExtensions
     /// <summary>
     /// Persists Data Protection keys to <see cref="NocturneDbContext"/> so the key ring
     /// survives container restarts (<see cref="NocturneDbXmlRepository"/>). Call this on the builder
-    /// returned by <c>services.AddDataProtection()</c>.
+    /// returned by <c>services.AddDataProtection()</c>. New keys are encrypted with
+    /// <see cref="KeyRingSecret"/> when it is set; <see cref="KeyRingProtection"/> brings the keys
+    /// already stored under it.
     /// </summary>
     public static IDataProtectionBuilder PersistKeysToNocturneDb(
         this IDataProtectionBuilder builder)
     {
+        builder.Services.TryAddSingleton<KeyRingSecret>();
         builder.Services.AddSingleton<IConfigureOptions<KeyManagementOptions>>(services =>
             new ConfigureOptions<KeyManagementOptions>(options =>
+            {
                 options.XmlRepository = new NocturneDbXmlRepository(
                     services.GetRequiredService<IDbContextFactory<NocturneDbContext>>(),
-                    services.GetRequiredService<ILogger<NocturneDbXmlRepository>>())));
+                    services.GetRequiredService<ILogger<NocturneDbXmlRepository>>());
+
+                var secret = services.GetRequiredService<KeyRingSecret>();
+                if (secret.IsConfigured)
+                {
+                    options.XmlEncryptor = new KeyRingXmlEncryption(secret);
+                }
+            }));
         return builder;
     }
 }

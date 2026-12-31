@@ -38,7 +38,19 @@ public class OidcProviderRepositoryTests : IDisposable
         ClientSecretEncrypted: [1, 2, 3], Scopes: ["openid", "email"], ClaimMappingsJson: "{\"a\":\"b\"}", DefaultRoles: ["readable"]);
 
     [Fact]
-    public async Task ACreatedProviderReadsBackAsStoredAndIsFoundByIssuerWithOrWithoutASlash()
+    public async Task OnlyTheRelayRowIsFoundAsTheRelay()
+    {
+        await Providers().CreateAsync(Keycloak(), CancellationToken.None);
+        await Providers().SaveNocturneRelayAsync("https://relay.example/api/v1/signin", "instance-1", enabled: true, Now, CancellationToken.None);
+
+        (await Providers().FindNocturneRelayAsync("https://relay.example/api/v1/signin/", CancellationToken.None))
+            .Should().BeEquivalentTo(new { ProviderType = OidcProvider.NocturneRelayType, ClientId = "instance-1" });
+        (await Providers().FindNocturneRelayAsync("https://issuer.example", CancellationToken.None))
+            .Should().BeNull("another provider's row is not the relay's");
+    }
+
+    [Fact]
+    public async Task ACreatedProviderReadsBackAsStored()
     {
         var wanted = Guid.CreateVersion7();
         var id = await Providers().CreateAsync(Keycloak(wanted), CancellationToken.None);
@@ -47,15 +59,71 @@ public class OidcProviderRepositoryTests : IDisposable
         var provider = await Providers().GetAsync(id, CancellationToken.None);
         provider.Should().BeEquivalentTo(new
         {
-            Name = "Keycloak", ProviderType = "oidc", IssuerUrl = "https://issuer.example", ClientId = "nocturne",
-            ClientSecretEncrypted = new byte[] { 1, 2, 3 }, ClaimMappingsJson = "{\"a\":\"b\"}", IsEnabled = true,
+            Name = "Keycloak",
+            ProviderType = "oidc",
+            IssuerUrl = "https://issuer.example",
+            ClientId = "nocturne",
+            ClientSecretEncrypted = new byte[] { 1, 2, 3 },
+            ClaimMappingsJson = "{\"a\":\"b\"}",
+            IsEnabled = true,
         });
         provider!.Scopes.Should().Equal("openid", "email");
         provider.DefaultRoles.Should().Equal("readable");
-        (await Providers().FindByIssuerAsync("https://issuer.example/", CancellationToken.None))!.Id.Should().Be(id);
-        (await Providers().FindByIssuerAsync("https://issuer.example", CancellationToken.None))!.Id.Should().Be(id);
-        (await Providers().FindByIssuerAsync("https://other.example", CancellationToken.None)).Should().BeNull();
         (await Providers().LastModifiedAsync(CancellationToken.None)).Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task OnAUnitAProviderIsFoundByItsStoredIssuerAndOtherwiseStoredWithItsIssuerInThatForm()
+    {
+        var stored = await Providers().CreateAsync(Keycloak(), CancellationToken.None);
+        var wanted = Guid.CreateVersion7();
+        Guid found, created;
+        await using (var unit = DbUnitOfWork.Own(_db.CreateContext(Guid.Empty)))
+        {
+            var providers = new OidcProviderRepository(unit);
+            found = await providers.FindOrCreateByIssuerAsync(
+                Keycloak(Guid.CreateVersion7()) with { IssuerUrl = " https://issuer.example/ " }, CancellationToken.None);
+            created = await providers.FindOrCreateByIssuerAsync(
+                new NewOidcProvider("Other", "oidc", " https://other.example/ ", "", Id: wanted), CancellationToken.None);
+            await unit.Context.SaveChangesAsync();
+        }
+
+        found.Should().Be(stored);
+        created.Should().Be(wanted);
+        (await Providers().GetAsync(wanted, CancellationToken.None))!.IssuerUrl.Should().Be("https://other.example");
+        (await Providers().ListAsync(enabledOnly: false, CancellationToken.None)).Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task OnAUnitALegacyRowWhoseIssuerHasASlashIsFoundAndARowInStoredFormIsPreferred()
+    {
+        var legacy = await Providers().CreateAsync(Keycloak() with { IssuerUrl = "https://legacy.example/ " }, CancellationToken.None);
+        await Providers().CreateAsync(Keycloak() with { IssuerUrl = "https://both.example/" }, CancellationToken.None);
+        var stored = await Providers().CreateAsync(Keycloak() with { IssuerUrl = "https://both.example" }, CancellationToken.None);
+        Guid foundLegacy, foundStored;
+        await using (var unit = DbUnitOfWork.Own(_db.CreateContext(Guid.Empty)))
+        {
+            var providers = new OidcProviderRepository(unit);
+            foundLegacy = await providers.FindOrCreateByIssuerAsync(
+                Keycloak(Guid.CreateVersion7()) with { IssuerUrl = "https://legacy.example" }, CancellationToken.None);
+            foundStored = await providers.FindOrCreateByIssuerAsync(
+                Keycloak(Guid.CreateVersion7()) with { IssuerUrl = "https://both.example/" }, CancellationToken.None);
+            await unit.Context.SaveChangesAsync();
+        }
+
+        foundLegacy.Should().Be(legacy);
+        foundStored.Should().Be(stored);
+        (await Providers().ListAsync(enabledOnly: false, CancellationToken.None)).Should().HaveCount(3);
+    }
+
+    [Fact]
+    public async Task FindingOrCreatingByIssuerOffAUnitIsRefused()
+    {
+        var act = () => Providers().FindOrCreateByIssuerAsync(Keycloak(), CancellationToken.None);
+
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("Only a unit's transaction holds the sync lock until the new row commits.");
+        (await Providers().ListAsync(enabledOnly: false, CancellationToken.None)).Should().BeEmpty();
     }
 
     [Fact]
@@ -70,7 +138,7 @@ public class OidcProviderRepositoryTests : IDisposable
     }
 
     [Fact]
-    public async Task AnEditKeepsTheSecretUnlessItBringsOne()
+    public async Task AnEditKeepsTheSecretUnlessItBringsOneOrRemovesIt()
     {
         var id = await Providers().CreateAsync(Keycloak(), CancellationToken.None);
         await AgeAsync(id);
@@ -80,15 +148,64 @@ public class OidcProviderRepositoryTests : IDisposable
         kept!.UpdatedAt.Should().BeAfter(Past);
         kept.Should().BeEquivalentTo(new
         {
-            Name = "KC", ProviderType = "oauth2", OAuth2SettingsJson = "{\"token\":\"t\"}", ClientId = "client2",
-            ClientSecretEncrypted = new byte[] { 1, 2, 3 }, IsEnabled = false, DisplayOrder = 3,
+            Name = "KC",
+            ProviderType = "oauth2",
+            OAuth2SettingsJson = "{\"token\":\"t\"}",
+            ClientId = "client2",
+            ClientSecretEncrypted = new byte[] { 1, 2, 3 },
+            IsEnabled = false,
+            DisplayOrder = 3,
         });
 
         var replaced = await Providers().UpdateAsync(id, new OidcProviderEdit(
             "KC", "oauth2", null, "https://issuer.example", "client2", [9], ["read"], "{}", ["admin"], true, 3), CancellationToken.None);
         replaced!.ClientSecretEncrypted.Should().Equal(9);
+
+        await Providers().UpdateAsync(id, new OidcProviderEdit(
+            "KC", "oauth2", null, "https://issuer.example", "client2", null, ["read"], "{}", ["admin"], true, 3,
+            RemovesClientSecret: true), CancellationToken.None);
+        (await Providers().GetAsync(id, CancellationToken.None))!.ClientSecretEncrypted.Should().BeNull();
         (await Providers().UpdateAsync(Guid.CreateVersion7(), new OidcProviderEdit("x", "oidc", null, "i", "c", null, [], "{}", [], true, 0), CancellationToken.None))
             .Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ASecretMarkedUnreadableStaysMarkedUntilAnEditBringsAnother()
+    {
+        var id = await Providers().CreateAsync(Keycloak(), CancellationToken.None);
+        OidcProviderEdit Edit(byte[]? secret) => new(
+            "KC", "oidc", null, "https://issuer.example", "nocturne", secret, ["openid"], "{}", [], true, 0);
+
+        (await Providers().ReplaceSecretAsync(id, [1, 2, 3], [1, 2, 3], unreadable: true, CancellationToken.None)).Should().BeTrue();
+        (await Providers().UpdateAsync(id, Edit(null), CancellationToken.None))!.ClientSecretUnreadable.Should().BeTrue();
+
+        (await Providers().UpdateAsync(id, Edit([9]), CancellationToken.None))!.ClientSecretUnreadable.Should().BeFalse();
+        (await Providers().GetAsync(id, CancellationToken.None))!.ClientSecretUnreadable.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ACheckOfASecretReplacedMeanwhileWritesNothing()
+    {
+        var id = await Providers().CreateAsync(Keycloak(), CancellationToken.None);
+
+        (await Providers().ReplaceSecretAsync(id, [7, 7, 7], [8], unreadable: true, CancellationToken.None)).Should().BeFalse();
+
+        (await Providers().GetAsync(id, CancellationToken.None)).Should().BeEquivalentTo(
+            new { ClientSecretEncrypted = new byte[] { 1, 2, 3 }, ClientSecretUnreadable = false });
+    }
+
+    [Fact]
+    public async Task AnEditClearsAMarkMadeAfterItReadTheRow()
+    {
+        var id = await Providers().CreateAsync(Keycloak(), CancellationToken.None);
+        await using var editing = _db.CreateContext(Guid.Empty);
+        (await editing.OidcProviders.SingleAsync(p => p.Id == id)).ClientSecretUnreadable.Should().BeFalse();
+        await Providers().ReplaceSecretAsync(id, [1, 2, 3], [1, 2, 3], unreadable: true, CancellationToken.None);
+
+        await new OidcProviderRepository(new SuppliedContextFactory(() => editing)).UpdateAsync(id, new OidcProviderEdit(
+            "KC", "oidc", null, "https://issuer.example", "nocturne", [9], ["openid"], "{}", [], true, 0), CancellationToken.None);
+
+        (await Providers().GetAsync(id, CancellationToken.None))!.ClientSecretUnreadable.Should().BeFalse();
     }
 
     [Fact]
@@ -99,17 +216,81 @@ public class OidcProviderRepositoryTests : IDisposable
 
         (await Providers().SetEnabledAsync(id, true, CancellationToken.None)).Should().BeTrue();
         (await Providers().GetAsync(id, CancellationToken.None))!.UpdatedAt.Should().BeAfter(Past);
-        (await Providers().CacheDiscoveryDocumentAsync(id, "{\"issuer\":\"x\"}", Now, CancellationToken.None)).Should().BeTrue();
+        (await Providers().CacheDiscoveryDocumentAsync(id, "https://issuer.example", "{\"issuer\":\"x\"}", Now, CancellationToken.None)).Should().BeTrue();
         (await Providers().GetAsync(id, CancellationToken.None)).Should().BeEquivalentTo(new
         {
-            IsEnabled = true, DiscoveryDocumentJson = "{\"issuer\":\"x\"}", DiscoveryCachedAt = (DateTime?)Now,
+            IsEnabled = true,
+            DiscoveryDocumentJson = "{\"issuer\":\"x\"}",
+            DiscoveryCachedAt = (DateTime?)Now,
         });
 
         (await Providers().DeleteAsync(id, CancellationToken.None)).Should().BeTrue();
         (await Providers().GetAsync(id, CancellationToken.None)).Should().BeNull();
         (await Providers().DeleteAsync(id, CancellationToken.None)).Should().BeFalse();
         (await Providers().SetEnabledAsync(id, true, CancellationToken.None)).Should().BeFalse();
-        (await Providers().CacheDiscoveryDocumentAsync(id, "{}", Now, CancellationToken.None)).Should().BeFalse();
+        (await Providers().CacheDiscoveryDocumentAsync(id, "https://issuer.example", "{}", Now, CancellationToken.None)).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("https://issuer.example", true)]
+    [InlineData("https://other.example", false)]
+    public async Task AnEditKeepsTheDiscoveryDocumentOnlyWithItsIssuer(string issuer, bool kept)
+    {
+        var id = await Providers().CreateAsync(Keycloak(), CancellationToken.None);
+        await Providers().CacheDiscoveryDocumentAsync(id, "https://issuer.example", "{}", Now, CancellationToken.None);
+
+        var edited = await Providers().UpdateAsync(id, new OidcProviderEdit(
+            "KC", "oidc", null, issuer, "nocturne", null, ["openid"], "{}", [], true, 0), CancellationToken.None);
+
+        edited!.DiscoveryDocumentJson.Should().Be(kept ? "{}" : null);
+        edited.DiscoveryCachedAt.Should().Be(kept ? Now : null);
+        // A read that began before the edit ends after it.
+        (await Providers().CacheDiscoveryDocumentAsync(id, "https://issuer.example", "{ }", Now, CancellationToken.None))
+            .Should().Be(kept);
+    }
+
+    [Fact]
+    public async Task AnEditThatMovesTheIssuerDropsADocumentKeptAfterItReadTheRow()
+    {
+        var id = await Providers().CreateAsync(Keycloak(), CancellationToken.None);
+        await using var editing = _db.CreateContext(Guid.Empty);
+        (await editing.OidcProviders.SingleAsync(p => p.Id == id)).DiscoveryDocumentJson.Should().BeNull();
+        await Providers().CacheDiscoveryDocumentAsync(id, "https://issuer.example", "{}", Now, CancellationToken.None);
+
+        await new OidcProviderRepository(new SuppliedContextFactory(() => editing)).UpdateAsync(id, new OidcProviderEdit(
+            "KC", "oidc", null, "https://other.example", "nocturne", null, ["openid"], "{}", [], true, 0), CancellationToken.None);
+
+        (await Providers().GetAsync(id, CancellationToken.None)).Should().BeEquivalentTo(
+            new { IssuerUrl = "https://other.example", DiscoveryDocumentJson = (string?)null, DiscoveryCachedAt = (DateTime?)null });
+    }
+
+    [Fact]
+    public async Task ADocumentIsNotKeptForAnIssuerThatMovedAfterTheRowWasRead()
+    {
+        var id = await Providers().CreateAsync(Keycloak(), CancellationToken.None);
+        await using var keeping = _db.CreateContext(Guid.Empty);
+        (await keeping.OidcProviders.SingleAsync(p => p.Id == id)).IssuerUrl.Should().Be("https://issuer.example");
+        await Providers().UpdateAsync(id, new OidcProviderEdit(
+            "KC", "oidc", null, "https://other.example", "nocturne", null, ["openid"], "{}", [], true, 0), CancellationToken.None);
+
+        (await new OidcProviderRepository(new SuppliedContextFactory(() => keeping))
+            .CacheDiscoveryDocumentAsync(id, "https://issuer.example", "{}", Now, CancellationToken.None)).Should().BeFalse();
+
+        (await Providers().GetAsync(id, CancellationToken.None))!.DiscoveryDocumentJson.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ASyncThatMovesTheIssuerDropsTheDiscoveryDocument()
+    {
+        var id = Guid.CreateVersion7();
+        NewOidcProvider Configured(string issuer) => new("Keycloak", "oidc", issuer, "nocturne", Id: id, Scopes: ["openid"], DefaultRoles: []);
+        await Providers().CreateAsync(Configured("https://issuer.example"), CancellationToken.None);
+        await Providers().CacheDiscoveryDocumentAsync(id, "https://issuer.example", "{}", Now, CancellationToken.None);
+
+        await Providers().SyncConfiguredAsync([Configured("https://other.example")], Now, CancellationToken.None);
+
+        (await Providers().GetAsync(id, CancellationToken.None)).Should().BeEquivalentTo(
+            new { IssuerUrl = "https://other.example", DiscoveryDocumentJson = (string?)null, DiscoveryCachedAt = (DateTime?)null });
     }
 
     [Fact]
@@ -144,8 +325,11 @@ public class OidcProviderRepositoryTests : IDisposable
         var kept = await Providers().GetAsync(keep, CancellationToken.None);
         kept.Should().BeEquivalentTo(new
         {
-            Name = "Keycloak 2", ClientId = "renamed", DisplayOrder = 7,
-            ClientSecretEncrypted = new byte[] { 1, 2, 3 }, ClaimMappingsJson = "{\"a\":\"b\"}",
+            Name = "Keycloak 2",
+            ClientId = "renamed",
+            DisplayOrder = 7,
+            ClientSecretEncrypted = new byte[] { 1, 2, 3 },
+            ClaimMappingsJson = "{\"a\":\"b\"}",
         }, "the sync carries no secret or claim mapping, so the stored ones stay");
         kept!.Scopes.Should().Equal("openid");
         (await Providers().GetAsync(stale, CancellationToken.None)).Should().BeEquivalentTo(new { IsEnabled = false });
@@ -153,7 +337,11 @@ public class OidcProviderRepositoryTests : IDisposable
         kept.UpdatedAt.Should().NotBe(Now, "the save stamps a row whose columns changed, over the caller's time");
         (await Providers().GetAsync(added, CancellationToken.None)).Should().BeEquivalentTo(new
         {
-            Name = "GitHub", ProviderType = "oauth2", OAuth2SettingsJson = "{\"token\":\"t\"}", Icon = "github", IsEnabled = true,
+            Name = "GitHub",
+            ProviderType = "oauth2",
+            OAuth2SettingsJson = "{\"token\":\"t\"}",
+            Icon = "github",
+            IsEnabled = true,
         });
 
         var noId = () => Providers().SyncConfiguredAsync([new NewOidcProvider("x", "oidc", "i", "c")], Now, CancellationToken.None);

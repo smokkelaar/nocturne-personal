@@ -5,6 +5,7 @@ using Moq;
 using Nocturne.Connectors.Core.Interfaces;
 using Nocturne.Connectors.Core.Models;
 using Nocturne.Connectors.Glooko.Configurations;
+using Nocturne.Core.Models.Connectors;
 using Xunit;
 
 namespace Nocturne.Connectors.Glooko.Tests.Services;
@@ -98,6 +99,7 @@ public class GlookoConnectorServiceFaultTests
 
         result.Success.Should().BeFalse();
         result.Message.Should().Be("Sync failed while fetching data");
+        result.Reason.Should().Be(ConnectorSyncReason.FetchFailed);
         result.Errors.Should().ContainSingle().Which.Should().Be("Failed to fetch Profiles");
     }
 
@@ -168,7 +170,14 @@ public class GlookoConnectorServiceFaultTests
     private static RecordingGlookoConnectorService ProfileBlockService(Exception failure)
     {
         var publisher = new Mock<IConnectorPublisher>();
-        publisher.SetupGet(p => p.IsAvailable).Throws(failure);
+        var startsRun = true;
+        publisher.SetupGet(p => p.IsAvailable).Returns(() =>
+        {
+            if (!startsRun)
+                throw failure;
+            startsRun = false;
+            return true;
+        });
         return GlookoSyncHarness.Service(new GlookoEndpointHandler(), publisher: publisher.Object);
     }
 

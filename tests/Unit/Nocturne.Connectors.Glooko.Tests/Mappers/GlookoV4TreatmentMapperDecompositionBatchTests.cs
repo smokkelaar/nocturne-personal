@@ -5,6 +5,7 @@ using Nocturne.Connectors.Glooko.Configurations;
 using Nocturne.Connectors.Glooko.Mappers;
 using Nocturne.Connectors.Glooko.Models;
 using Nocturne.Core.Models.V4;
+using Nocturne.Tests.Shared.Connectors;
 using Xunit;
 
 namespace Nocturne.Connectors.Glooko.Tests.Mappers;
@@ -17,7 +18,7 @@ public class GlookoV4TreatmentMapperDecompositionBatchTests
     {
         var logger = Mock.Of<ILogger>();
         var config = new GlookoConnectorConfiguration();
-        var timeMapper = new GlookoTimeMapper(config, logger);
+        var timeMapper = OneZoneGlookoTime.Unzoned(config, logger);
         _mapper = new GlookoV4TreatmentMapper("glooko-connector", timeMapper, logger);
     }
 
@@ -69,6 +70,7 @@ public class GlookoV4TreatmentMapperDecompositionBatchTests
         var batchId = batches[0].Id;
         boluses[0].CorrelationId.Should().Be(batchId);
         carbs[0].CorrelationId.Should().Be(batchId);
+        _mapper.MapBatchData(batchData).batches[0].Id.Should().Be(batchId, "every sync names the same group");
     }
 
     [Fact]
@@ -122,6 +124,13 @@ public class GlookoV4TreatmentMapperDecompositionBatchTests
                     InsulinDelivered = 2.5,
                     CarbsInput = 30,
                 },
+                new GlookoBolus
+                {
+                    Timestamp = "2026-04-28T13:00:00Z",
+                    PumpTimestamp = "2026-04-28T13:00:00Z",
+                    InsulinDelivered = 0,
+                    CarbsInput = 15,
+                },
             ]
         };
 
@@ -134,6 +143,32 @@ public class GlookoV4TreatmentMapperDecompositionBatchTests
     #endregion
 
     #region V3 MapV3Boluses
+
+    [Fact]
+    public void MapV3Boluses_AutomaticBolus_IsAnAlgorithmBolus()
+    {
+        var graphData = new GlookoV3GraphResponse
+        {
+            Series = new GlookoV3Series
+            {
+                AutomaticBolus =
+                [
+                    new GlookoV3BolusDataPoint
+                    {
+                        X = new DateTimeOffset(2026, 4, 28, 10, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds(),
+                        Y = 0.4,
+                        Data = new GlookoV3BolusData { DeliveredUnits = 0.4 }
+                    }
+                ]
+            }
+        };
+
+        var (boluses, _, _) = _mapper.MapV3Boluses(graphData);
+
+        var bolus = boluses.Should().ContainSingle().Subject;
+        bolus.Automatic.Should().BeTrue();
+        bolus.Kind.Should().Be(BolusKind.Algorithm);
+    }
 
     [Fact]
     public void MapV3Boluses_BolusWithCarbs_CreatesDecompositionBatch()
@@ -192,6 +227,7 @@ public class GlookoV4TreatmentMapperDecompositionBatchTests
         var batchId = batches[0].Id;
         boluses[0].CorrelationId.Should().Be(batchId);
         carbs[0].CorrelationId.Should().Be(batchId);
+        _mapper.MapV3Boluses(graphData).batches[0].Id.Should().Be(batchId, "every sync names the same group");
     }
 
     [Fact]
@@ -217,6 +253,27 @@ public class GlookoV4TreatmentMapperDecompositionBatchTests
 
         batches.Should().BeEmpty();
         boluses[0].CorrelationId.Should().BeNull();
+    }
+
+    [Fact]
+    public void MapV3Boluses_MultipleBoluses_CreatesBatchPerCorrelatedBolus()
+    {
+        var graphData = new GlookoV3GraphResponse
+        {
+            Series = new GlookoV3Series
+            {
+                DeliveredBolus =
+                [
+                    new GlookoV3BolusDataPoint { X = 1777370400, Data = new GlookoV3BolusData { DeliveredUnits = 3.0, CarbsInput = 40 } },
+                    new GlookoV3BolusDataPoint { X = 1777377600, Data = new GlookoV3BolusData { DeliveredUnits = 5.0, CarbsInput = 60 } },
+                ]
+            }
+        };
+
+        var (_, _, batches) = _mapper.MapV3Boluses(graphData);
+
+        batches.Should().HaveCount(2);
+        batches.Select(b => b.Id).Should().OnlyHaveUniqueItems();
     }
 
     [Fact]

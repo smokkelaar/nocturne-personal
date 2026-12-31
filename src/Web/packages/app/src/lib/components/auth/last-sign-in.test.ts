@@ -1,9 +1,5 @@
 import { describe, it, expect } from "vitest";
-import {
-  isLastUsed,
-  parseLastSignIn,
-  withLastUsedFirst,
-} from "./last-sign-in";
+import { isLastUsed, isLastUsedChoice, parseLastSignIn, withLastUsedFirst } from "./last-sign-in";
 
 /**
  * The wire values here are the ones `SessionCookieExtensions.SetLastSignInCookie` writes. Both
@@ -58,9 +54,7 @@ describe("isLastUsed", () => {
     const hint = parseLastSignIn(`oidc:${PROVIDER_ID}`);
 
     expect(isLastUsed(hint, "oidc", PROVIDER_ID)).toBe(true);
-    expect(isLastUsed(hint, "oidc", "0000ffff-0000-0000-0000-000000000000")).toBe(
-      false
-    );
+    expect(isLastUsed(hint, "oidc", "0000ffff-0000-0000-0000-000000000000")).toBe(false);
   });
 
   it("matches a provider id whatever case it is written in", () => {
@@ -95,10 +89,7 @@ describe("withLastUsedFirst", () => {
   ];
 
   it("moves the last-used provider to the front", () => {
-    const ordered = withLastUsedFirst(
-      providers,
-      parseLastSignIn(`oidc:${PROVIDER_ID}`)
-    );
+    const ordered = withLastUsedFirst(providers, parseLastSignIn(`oidc:${PROVIDER_ID}`));
 
     expect(ordered.map((p) => p.name)).toEqual(["Beta", "Alpha", "Gamma"]);
   });
@@ -117,5 +108,37 @@ describe("withLastUsedFirst", () => {
     withLastUsedFirst(providers, parseLastSignIn(`oidc:${PROVIDER_ID}`));
 
     expect(providers.map((p) => p.name)).toEqual(["Alpha", "Beta", "Gamma"]);
+  });
+
+  it("leaves the order alone when the provider is several choices, as Nocturne Relay is", () => {
+    const relay = [
+      { id: "aaaaaaaa-0000-0000-0000-000000000000", name: "Alpha" },
+      { id: PROVIDER_ID, name: "GitHub", upstream: "github" },
+      { id: PROVIDER_ID, name: "Discord", upstream: "discord" },
+    ];
+
+    expect(
+      withLastUsedFirst(relay, parseLastSignIn(`oidc:${PROVIDER_ID}`)).map((p) => p.name)
+    ).toEqual(["Alpha", "GitHub", "Discord"]);
+  });
+});
+
+describe("isLastUsedChoice", () => {
+  const hint = parseLastSignIn(`oidc:${PROVIDER_ID}`);
+
+  it("names the one choice of the provider the hint names", () => {
+    const choices = [{ id: PROVIDER_ID }, { id: "aaaaaaaa-0000-0000-0000-000000000000" }];
+
+    expect(isLastUsedChoice(hint, choices[0], choices)).toBe(true);
+    expect(isLastUsedChoice(hint, choices[1], choices)).toBe(false);
+  });
+
+  it("names no choice when the provider is several", () => {
+    const choices = [
+      { id: PROVIDER_ID, upstream: "github" },
+      { id: PROVIDER_ID, upstream: "discord" },
+    ];
+
+    expect(choices.some((c) => isLastUsedChoice(hint, c, choices))).toBe(false);
   });
 });

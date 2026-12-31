@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { transformChartData } from "@nocturne/charts/core";
+import { GLUCOSE_NEUTRAL_COLOR, transformChartData } from "@nocturne/charts/core";
 import type { Entry } from "#lib/websocket/types.js";
 import { mergeRealtimeGlucose } from "./merge-glucose";
 
@@ -24,6 +24,16 @@ describe("mergeRealtimeGlucose", () => {
       [1_000, 60, "var(--glucose-low)"],
       [2_000, 120, "var(--glucose-in-range)"],
       [3_000, 300, "var(--glucose-very-high)"],
+    ]);
+  });
+
+  it("draws the readings in one neutral colour while the given thresholds are not known", () => {
+    const points = mergeRealtimeGlucose(null, entries, 1_000, 3_000, null);
+
+    expect(points.map((p) => [p.sgv, p.color])).toEqual([
+      [60, GLUCOSE_NEUTRAL_COLOR],
+      [120, GLUCOSE_NEUTRAL_COLOR],
+      [300, GLUCOSE_NEUTRAL_COLOR],
     ]);
   });
 
@@ -65,5 +75,95 @@ describe("mergeRealtimeGlucose", () => {
       [2_000, 95],
       [3_000, 300],
     ]);
+  });
+
+  it("starts a run at a live reading further from the one before it than the server's gap limit", () => {
+    const minute = 60_000;
+    const chartData = transformChartData({
+      maxBasalRate: 0,
+      maxIob: 0,
+      minIob: 0,
+      maxCob: 0,
+      thresholds,
+      glucoseGapLimitMinutes: 15,
+      glucoseData: [{ time: 0, sgv: 90 }],
+    } as Parameters<typeof transformChartData>[0]);
+    const live: Entry[] = [
+      { _id: "x", type: "sgv", mills: 15 * minute, sgv: 100 },
+      { _id: "y", type: "sgv", mills: 31 * minute, sgv: 110 },
+      { _id: "z", type: "sgv", mills: 36 * minute, sgv: 115 },
+    ];
+
+    const points = mergeRealtimeGlucose(chartData, live, 0, 60 * minute);
+
+    expect(points.map((p) => [p.time.getTime() / minute, p.startsRun === true])).toEqual([
+      [0, false],
+      [15, false],
+      [31, true],
+      [36, false],
+    ]);
+  });
+
+  describe("with a gap a missed read left", () => {
+    const minute = 60_000;
+    const at = (minutes: number): Entry => ({
+      _id: `m-${minutes}`,
+      type: "sgv",
+      mills: minutes * minute,
+      sgv: 100,
+    });
+    const runStarts = (minutes: number[], gap: { from: number; to: number } | null) =>
+      mergeRealtimeGlucose(
+        null,
+        minutes.map(at),
+        0,
+        200 * minute,
+        thresholds,
+        gap && { fromMs: gap.from * minute, toMs: gap.to * minute }
+      )
+        .filter((p) => p.startsRun)
+        .map((p) => p.time.getTime() / minute);
+
+    it("starts a run at the first reading after it", () => {
+      expect(runStarts([0, 5, 60, 65], { from: 5, to: 58 })).toEqual([60]);
+    });
+
+    it("draws the same readings as one run without it", () => {
+      expect(runStarts([0, 5, 60, 65], null)).toEqual([]);
+    });
+
+    it("leaves a break in the data outside it as it is", () => {
+      expect(runStarts([0, 40, 45, 90], { from: 45, to: 88 })).toEqual([90]);
+      expect(runStarts([0, 5, 40, 80], { from: 0, to: 5 })).toEqual([]);
+    });
+
+    it("keeps the line through live readings that fill it", () => {
+      expect(runStarts([0, 5, 10, 15, 20, 25], { from: 0, to: 20 })).toEqual([]);
+    });
+
+    it("keeps the line of a sensor that sends every 15 minutes, and breaks it at a hole", () => {
+      expect(runStarts([0, 15, 30, 45], { from: 0, to: 50 })).toEqual([]);
+      expect(runStarts([0, 15, 30, 45, 106, 121], { from: 0, to: 110 })).toEqual([106]);
+    });
+
+    it("keeps the line over two readings a 5-minute sensor missed, and breaks it over three", () => {
+      expect(runStarts([0, 5, 10, 25, 30], { from: 0, to: 30 })).toEqual([]);
+      expect(runStarts([0, 5, 10, 30, 35], { from: 0, to: 30 })).toEqual([30]);
+    });
+
+    it("breaks at a hole while the gap has no known end", () => {
+      expect(runStarts([0, 5, 60, 65], { from: 5, to: Infinity })).toEqual([60]);
+    });
+  });
+
+  it("keeps the side of the sensor's range a live reading was past", () => {
+    const live: Entry[] = [
+      { _id: "h", type: "sgv", mills: 1_000, sgv: 401, outsideSensorRange: "Above" },
+      { _id: "i", type: "sgv", mills: 2_000, sgv: 401 },
+    ];
+
+    const points = mergeRealtimeGlucose(null, live, 0, 10_000, thresholds);
+
+    expect(points.map((p) => p.outsideSensorRange)).toEqual(["Above", undefined]);
   });
 });

@@ -12,14 +12,18 @@ using Moq;
 using Nocturne.API.Filters;
 using Nocturne.API.Reports;
 using Nocturne.API.Reports.Datasets;
+using Nocturne.API.Services.Alerts;
 using Nocturne.API.Services.Analytics;
 using Nocturne.API.Services.Caching;
+using Nocturne.API.Services.Demo;
 using Nocturne.API.Services.Platform;
 using Nocturne.API.Services.Identity;
 using Nocturne.API.Tests.Infrastructure;
+using Nocturne.API.Tests.Services.Profiles.Resolvers;
 using Nocturne.API.Tests.TestDoubles;
 using Nocturne.Tests.Shared.Logging;
 using Nocturne.Core.Clinical.Statistics;
+using Nocturne.Core.Constants;
 using Nocturne.Core.Contracts.Analytics;
 using Nocturne.Core.Contracts.Audit;
 using Nocturne.Core.Contracts.Devices;
@@ -80,17 +84,20 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
         Task? ReadFailsAfter = null,
         Exception? Defect = null,
         PumpSnapshot[]? Pumps = null,
-        OnBoardFigures? OnBoard = null);
+        OnBoardFigures? OnBoard = null,
+        DiabetesPopulation? Group = null);
 
     private sealed class Harness
     {
         private int _glucoseReads;
+        private int _requestTargetGroupReads;
         private int _requestGlucoseReads;
         private readonly AsyncLocal<bool> _onRequest = new();
         private int _pumpReads;
         private int _latestReads;
         private int _scheduleReads;
         private int _roundTrips;
+        private readonly List<(int Count, TaskCompletionSource Reached)> _atOnceWaits = [];
         private int _glucoseReadsAtOnce;
         private int _mostGlucoseReadsAtOnce;
         private readonly ReadAccessLogWriter _writer;
@@ -104,6 +111,15 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
         public ReportSpecValidator Validator { get; }
 
         public int GlucoseReads => _glucoseReads;
+
+        /// <summary>
+        /// The target group reads made on the call path of a pass that <see cref="CountReadsAsRequest"/> marks, each one
+        /// database round trip. The background reads a pass starts are not counted.
+        /// </summary>
+        public int TargetGroupReads => _requestTargetGroupReads;
+
+        /// <summary>When set, reading a person's target group fails as the database fails.</summary>
+        public bool TargetGroupFails { get; set; }
 
         /// <summary>The glucose reads made on the call path of a pass that <see cref="CountReadsAsRequest"/> marks.</summary>
         public int RequestGlucoseReads => _requestGlucoseReads;
@@ -146,10 +162,27 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
         public Func<Task>? DuringGlucoseRead { get; set; }
 
         /// <summary>The most glucose reads that were running at one time.</summary>
-        public int MostGlucoseReadsAtOnce => Volatile.Read(ref _mostGlucoseReadsAtOnce);
+        public int MostGlucoseReadsAtOnce
+        {
+            get
+            {
+                lock (_atOnceWaits)
+                    return _mostGlucoseReadsAtOnce;
+            }
+        }
 
-        /// <summary>The glucose reads running now.</summary>
-        public int GlucoseReadsAtOnce => Volatile.Read(ref _glucoseReadsAtOnce);
+        /// <summary>Completes once <paramref name="count"/> glucose reads run at one time.</summary>
+        public Task GlucoseReadsAtOnceReach(int count)
+        {
+            lock (_atOnceWaits)
+            {
+                if (_mostGlucoseReadsAtOnce >= count)
+                    return Task.CompletedTask;
+                var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _atOnceWaits.Add((count, reached));
+                return reached.Task;
+            }
+        }
 
         /// <summary>When set, reading this person's pump snapshots fails as the database fails.</summary>
         public Guid? PumpFailsFor { get; set; }
@@ -191,7 +224,7 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
             services.AddSingleton<TimeProvider>(Time);
             services.AddSingleton(auditConfig.Object);
             services.AddSingleton(_writer);
-            services.AddScoped(_ => Mock.Of<IAuditContext>(a => a.SubjectId == Viewer && a.SubjectName == "Viewer" && a.AuthType == "Session"));
+            services.AddScoped<IAuditContext>(_ => new TestAuditActor { SubjectId = Viewer, SubjectName = "Viewer", AuthType = "Session" });
             services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
             services.AddScoped(sp => Pumps(sp.GetRequiredService<ITenantAccessor>().TenantId));
             services.AddSingleton(Mock.Of<IUploaderSnapshotRepository>());
@@ -206,6 +239,20 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
             services.AddScoped(sp => DoublesOf(sp).Glucose);
             services.AddScoped(sp => DoublesOf(sp).Latest);
             services.AddScoped(sp => DoublesOf(sp).TargetRanges);
+            services.AddScoped(sp =>
+            {
+                var group = Data.GetValueOrDefault(sp.GetRequiredService<ITenantAccessor>().TenantId)?.Group ?? TargetGroups.Default;
+                var records = new Mock<IPatientRecordRepository>();
+                records.Setup(r => r.GetTargetPopulationAsync(It.IsAny<CancellationToken>())).Returns(() =>
+                {
+                    if (_onRequest.Value)
+                        Interlocked.Increment(ref _requestTargetGroupReads);
+                    return TargetGroupFails
+                        ? Task.FromException<DiabetesPopulation>(new NpgsqlException("connection refused"))
+                        : Task.FromResult(group);
+                });
+                return records.Object;
+            });
             services.AddAnalyticsReaders();
 
             var root = services.BuildServiceProvider();
@@ -221,7 +268,7 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
         {
             var evaluator = new FlagFactEvaluator(
                 ReportSpecValidatorTests.Registry, Validator, Reads, Request,
-                Mock.Of<IAuditContext>(a => a.SubjectId == viewer && a.SubjectName == "Viewer" && a.AuthType == "Session"),
+                new TestAuditActor { SubjectId = viewer, SubjectName = "Viewer", AuthType = "Session" },
                 new HttpContextAccessor(), Time);
             Owners.Add(evaluator, this);
             return evaluator;
@@ -241,7 +288,8 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
             contexts.Setup(f => f.CreateDbContextAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() =>
             {
                 var context = new Mock<NocturneDbContext>(
-                    new DbContextOptionsBuilder<NocturneDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options) { CallBase = true };
+                    new DbContextOptionsBuilder<NocturneDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options)
+                { CallBase = true };
                 context.Setup(c => c.SaveChangesAsync(It.IsAny<CancellationToken>()))
                     .Callback(() => _rows.AddRange(context.Object.ChangeTracker.Entries<ReadAccessLogEntity>().Select(e => e.Entity)))
                     .ReturnsAsync(1);
@@ -301,11 +349,13 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
 
         private async Task<IEnumerable<SensorGlucose>> Counted(Func<Task> during, Func<IReadOnlyList<SensorGlucose>> readings)
         {
-            var atOnce = Interlocked.Increment(ref _glucoseReadsAtOnce);
-            int most;
-            while (atOnce > (most = Volatile.Read(ref _mostGlucoseReadsAtOnce))
-                && Interlocked.CompareExchange(ref _mostGlucoseReadsAtOnce, atOnce, most) != most)
+            lock (_atOnceWaits)
             {
+                _glucoseReadsAtOnce++;
+                _mostGlucoseReadsAtOnce = Math.Max(_mostGlucoseReadsAtOnce, _glucoseReadsAtOnce);
+                foreach (var wait in _atOnceWaits.Where(w => w.Count <= _glucoseReadsAtOnce))
+                    wait.Reached.SetResult();
+                _atOnceWaits.RemoveAll(w => w.Count <= _glucoseReadsAtOnce);
             }
             try
             {
@@ -314,7 +364,8 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
             }
             finally
             {
-                Interlocked.Decrement(ref _glucoseReadsAtOnce);
+                lock (_atOnceWaits)
+                    _glucoseReadsAtOnce--;
             }
         }
 
@@ -350,7 +401,7 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
         private ICanonicalGlucoseService Latest(Guid tenant)
         {
             var canonical = new Mock<ICanonicalGlucoseService>();
-            canonical.Setup(c => c.GetLatestAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() =>
+            canonical.Setup(c => c.GetLatestUsableAsync(It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>())).ReturnsAsync(() =>
             {
                 Interlocked.Increment(ref _latestReads);
                 Interlocked.Increment(ref _roundTrips);
@@ -364,16 +415,16 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
 
         private IActiveProfileResolver Profiles()
         {
-            var profiles = new Mock<IActiveProfileResolver>();
-            profiles.Setup(p => p.GetProfileNameAsync(It.IsAny<long>(), It.IsAny<CancellationToken>()))
-                .Callback(() => Interlocked.Increment(ref _roundTrips)).ReturnsAsync("Default");
+            var profiles = ActiveProfileResolverMock.WithDefault();
+            profiles.Setup(p => p.GetPermanentActiveAtAsync(It.IsAny<long>(), It.IsAny<CancellationToken>()))
+                .Callback(() => Interlocked.Increment(ref _roundTrips)).ReturnsAsync(new ActiveProfileAt("Default", null));
             return profiles.Object;
         }
 
         private ITargetRangeScheduleRepository TargetRanges(Guid tenant)
         {
             var ranges = new Mock<ITargetRangeScheduleRepository>();
-            ranges.Setup(r => r.GetActiveAtAsync("Default", It.IsAny<DateTime>(), It.IsAny<CancellationToken>())).ReturnsAsync(() =>
+            ranges.Setup(r => r.GetByProfileNameAsync("Default", It.IsAny<CancellationToken>())).ReturnsAsync(() =>
             {
                 Interlocked.Increment(ref _scheduleReads);
                 Interlocked.Increment(ref _roundTrips);
@@ -382,15 +433,13 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
                 if (ScheduleDefect is { } defect)
                     throw defect;
                 return Data.TryGetValue(tenant, out var person) && person.Schedule is { } schedule
-                    ? new TargetRangeSchedule
+                    ? [new TargetRangeSchedule
                     {
                         ProfileName = "Default",
                         Entries = [.. schedule.Select(e => new TargetRangeEntry { Time = e.Time, Low = e.Low, High = e.High })],
-                    }
-                    : null;
+                    }]
+                    : Array.Empty<TargetRangeSchedule>();
             });
-            ranges.Setup(r => r.GetByProfileNameAsync("Default", It.IsAny<CancellationToken>()))
-                .Callback(() => Interlocked.Increment(ref _roundTrips)).ReturnsAsync([]);
             return ranges.Object;
         }
 
@@ -441,14 +490,14 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
                     credentialLimitTo24Hours, person.MembershipLimitTo24Hours, person.EffectivePermissions);
                 await using var scope = TenantOverviewService.OpenTenantScope(TheRequest(evaluator), person.Tenant, clamped, "test");
                 var latest = live && !clamped
-                    ? await scope.ServiceProvider.GetRequiredService<ICanonicalGlucoseService>().GetLatestAsync(cancellationToken)
+                    ? await scope.ServiceProvider.GetRequiredService<ICanonicalGlucoseService>().GetLatestUsableAsync(DateTime.UnixEpoch, DateTime.MaxValue, cancellationToken)
                     : null;
                 var pump = devices ? await NewestPumpAsync(person, scope.ServiceProvider, cancellationToken) : null;
                 var onBoard = Scope.Satisfies(person.AllowedScopes, Scope.TreatmentsRead)
                     ? Owners.TryGetValue(evaluator, out var owner) ? owner.Data[person.Tenant.Id].OnBoard : null
                     : null;
                 judged.Add(await judging.JudgeAsync(
-                    person, scope.ServiceProvider, new FlagLiveReads(latest, [], pump, onBoard), [.. conditions.Select((_, i) => i)],
+                    person, scope.ServiceProvider, new FlagLiveReads(latest, [], pump, onBoard, null), [.. conditions.Select((_, i) => i)],
                     cancellationToken));
             }
             judging.Finish();
@@ -516,10 +565,8 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
                 Mock.Of<IPatientDeviceRepository>(),
                 services.GetRequiredService<IStatisticsService>(),
                 services.GetRequiredService<TenantClockResolver>(),
-                Mock.Of<IActiveProfileResolver>(),
-                services.GetRequiredService<ITargetRangeScheduleRepository>(),
-                insulinDelivery: null!,
-                Time,
+                services.GetRequiredService<ITargetRangeResolver>(),
+                InsulinDeliveryReaders.Over(time: Time),
                 NullLogger<RangeAnalyticsReader>.Instance);
             return await reader.ReadAsync(from.UtcDateTime, to.UtcDateTime, DiabetesPopulation.Type1Adult, null, CancellationToken.None);
         }
@@ -535,6 +582,19 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
                 spec, new ReportRunContext(false, person.AllowedScopes, scope.ServiceProvider, new ReportReadLog()), CancellationToken.None);
             return report.Panels.Single().Rows.Single();
         }
+    }
+
+    [Fact]
+    public void The_demo_clinics_rising_rule_flags_a_rise_faster_than_the_double_up_arrow_and_not_one_at_it()
+    {
+        var rule = DemoClinicSeeds.TeamRules.Single(r => r.Field == CurrentStatusDataset.GlucoseRate);
+        var condition = new Harness().Condition(rule.Dataset, rule.Field, rule.Days, FlagComparison.Above, rule.Value, "mg/dL/min");
+        const decimal justAbove = GlucoseConstants.DoubleArrowMgdlPerMinute + 0.01m;
+
+        rule.Comparison.Should().Be(FlagRuleComparison.Above);
+        ReadingTrend.BucketOf(justAbove).Should().Be(TrendBucket.RisingFast);
+        condition.Matches((double)justAbove).Should().BeTrue();
+        condition.Matches((double)GlucoseConstants.DoubleArrowMgdlPerMinute).Should().BeFalse("a rise at the arrow's rate is not faster than it");
     }
 
     private static FlagFactCondition TimeBelow(Harness harness, int days = 14, double value = 5) =>
@@ -560,6 +620,29 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void A_figure_is_read_from_a_decimal_and_one_that_is_not_finite_is_no_data()
+    {
+        var condition = TimeBelowOwnRange(new Harness());
+        FlagJudgement Judged(object figure, object low) => FlagFactEvaluator.JudgeOf(condition, new FlagFigures(
+            new Dictionary<string, object?>
+            {
+                [condition.Field.Name] = figure,
+                [condition.Fact.BoundFields!.Low] = low,
+                [condition.Fact.BoundFields!.High] = 180m,
+                [condition.Fact.CoverageField!] = 90m,
+            },
+            new ReportWindow(0, 1), Start, new ReportReadLog()));
+
+        var read = Judged(7.5m, 70m);
+        (read.Outcome, read.Value, read.Coverage).Should().Be((FlagOutcome.Matched, 7.5, 90.0));
+        read.Bound.Should().Be(new FlagBound(70, 180, false));
+
+        var notFinite = Judged(double.PositiveInfinity, double.NaN);
+        (notFinite.Outcome, notFinite.Matches, notFinite.Value).Should().Be((FlagOutcome.NoData, false, (double?)null));
+        notFinite.Bound.Should().BeNull();
+    }
+
+    [Fact]
     public async Task A_dataset_the_evaluator_does_not_know_has_the_facts_it_takes_judged_on_the_overviews_reads()
     {
         var harness = new Harness();
@@ -570,13 +653,14 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
             Dataset = dataset,
             Parameters = new CurrentStatusParameters(),
             Field = dataset.Fields.Single(f => f.Name == field),
+            Glucose = FlagFactGlucose.None,
             Days = null,
             Comparison = FlagComparison.Above,
             Value = 100,
         };
         var taken = Of(LiveFactDouble.Taken);
         var kept = Of(LiveFactDouble.Kept);
-        var live = new FlagLiveReads(new SensorGlucose { Timestamp = Start.UtcDateTime, Mgdl = 140 }, null, null, null);
+        var live = new FlagLiveReads(new SensorGlucose { Timestamp = Start.UtcDateTime, Mgdl = 140 }, null, null, null, null);
         await using var scope = TenantOverviewService.OpenTenantScope(harness.Request, person.Tenant, historyClamped: false, "test");
 
         FlagFactEvaluator.JudgedOnOwnReads(taken).Should().BeTrue();
@@ -651,6 +735,45 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
         judged[0].Value.Should().Be((double)statistics["timeBelow"]!).And.BeGreaterThan(0);
         judged[1].Value.Should().Be((double)statistics["cv"]!).And.BeGreaterThan(0);
         judged[2].Value.Should().Be((double)now["hoursSinceReading"]!).And.Be(0.8);
+    }
+
+    [Fact]
+    public async Task Each_person_is_judged_against_the_consensus_range_of_their_own_target_group()
+    {
+        var harness = new Harness();
+        var adult = harness.Follow(new Person(_ => 66, TimeSpan.FromDays(15)));
+        var pregnant = harness.Follow(new Person(_ => 66, TimeSpan.FromDays(15), Group: DiabetesPopulation.PregnancyType1));
+        var below = harness.Condition("glucose_statistics", "timeBelow", 14, FlagComparison.Above, 50, "%");
+        var inRange = harness.Condition("glucose_statistics", "timeInRangePercent", 14, FlagComparison.Above, 50, "%");
+
+        var adultJudged = await harness.JudgeAsync(adult, below, inRange);
+        var pregnantJudged = await harness.JudgeAsync(pregnant, below, inRange);
+
+        adultJudged[0].Value.Should().Be(100);
+        adultJudged[0].Matches.Should().BeTrue();
+        adultJudged[1].Value.Should().Be(0);
+        adultJudged[0].ConsensusRange.Should().Be(new FlagBound(70, 180, false));
+        pregnantJudged[0].Value.Should().Be(0);
+        pregnantJudged[0].Matches.Should().BeFalse();
+        pregnantJudged[1].Value.Should().Be(100);
+        pregnantJudged[0].ConsensusRange.Should().Be(new FlagBound(63, 140, false));
+    }
+
+    [Fact]
+    public async Task A_change_of_target_group_applies_to_the_next_judging_though_the_figures_are_kept()
+    {
+        var harness = new Harness();
+        var person = harness.Follow(new Person(_ => 66, TimeSpan.FromDays(15)));
+        var inRange = harness.Condition("glucose_statistics", "timeInRangePercent", 14, FlagComparison.Above, 50, "%");
+
+        var before = (await harness.JudgeAsync(person, inRange)).Single();
+        harness.Data[person.Tenant.Id] = harness.Data[person.Tenant.Id] with { Group = DiabetesPopulation.PregnancyType1 };
+        var after = (await harness.JudgeAsync(person, inRange)).Single();
+
+        before.ConsensusRange.Should().Be(new FlagBound(70, 180, false));
+        before.Value.Should().Be(0);
+        after.ConsensusRange.Should().Be(new FlagBound(63, 140, false));
+        after.Value.Should().Be(100);
     }
 
     [Fact]
@@ -1047,7 +1170,7 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
         harness.GlucoseReads.Should().Be(2, "a caller with the same scopes is served the wider keep");
 
         var rows = await harness.AuditRowsAsync();
-        rows.Single(r => r.ActorSubjectId == other).EntityType.Should().Be("glucose", "the narrower caller was served no profile values");
+        rows.Single(r => r.ActorSubjectId == other).EntityType.Should().Be("glucose,target_group", "the narrower caller was served no profile values");
     }
 
     [Fact]
@@ -1102,7 +1225,7 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
         var row = (await harness.AuditRowsAsync()).Should().ContainSingle().Subject;
         (row.TenantId, row.ActorSubjectId, row.ActorName, row.AuthType, row.Endpoint, row.StatusCode)
             .Should().Be((person.Tenant.Id, Viewer, "Viewer", "Session", FlagFactEvaluator.AuditEndpoint, 200));
-        row.EntityType.Should().Be("glucose,profiles");
+        row.EntityType.Should().Be("glucose,target_group,profiles");
         row.RecordCount.Should().Be(14 * 288 + 1, "the 14 days' readings and the latest one");
         JsonSerializer.Deserialize<Dictionary<string, string[]>>(row.QueryParametersJson!)!["facts"].Should().Equal(
             "glucose_statistics.timeBelowOwnRange over 14 days", "glucose_statistics.timeBelow over 14 days", "current_status.hoursSinceReading now");
@@ -1143,7 +1266,25 @@ public partial class FlagFactEvaluatorTests(ITestOutputHelper output)
         again[1].State.Should().Be(FlagPersonState.Failed, "the failure is kept, so the person is not read again on every call");
         harness.GlucoseReads.Should().Be(2);
         harness.Log.Errors.Should().ContainSingle("the failure is logged once for the keep it makes");
+        harness.Reads.Counts.Should().Be(new FlagFactReadCounts(Kept: 1, Failed: 1, Died: 0, Reading: 0, Waiting: 0));
         (await harness.AuditRowsAsync()).Should().ContainSingle().Which.TenantId.Should().Be(served.Tenant.Id);
+    }
+
+    [Fact]
+    public async Task A_read_that_ends_cancelled_keeps_nothing_so_its_person_stays_pending_and_is_counted_as_died()
+    {
+        var harness = new Harness { ScheduleDefect = new OperationCanceledException() };
+        var person = harness.Follow(new Person(Pattern, TimeSpan.FromDays(15), AllDay(80, 160)), Therapy);
+        IReadOnlyList<FlagFactCondition> conditions = [TimeBelowOwnRange(harness)];
+
+        await Harness.JudgeOnceAsync(harness.Evaluator, [person], conditions, false, CancellationToken.None);
+        await harness.Reads.WhenIdleAsync();
+        var (judged, pending) = await Harness.JudgeOnceAsync(harness.Evaluator, [person], conditions, false, CancellationToken.None);
+        await harness.Reads.WhenIdleAsync();
+
+        judged.Single().State.Should().Be(FlagPersonState.Pending);
+        pending.Should().Be(1);
+        harness.Reads.Counts.Should().Be(new FlagFactReadCounts(Kept: 0, Failed: 0, Died: 2, Reading: 0, Waiting: 0));
     }
 
     [Fact]

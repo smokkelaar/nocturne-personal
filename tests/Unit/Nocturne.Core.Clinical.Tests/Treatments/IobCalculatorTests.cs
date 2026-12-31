@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Nocturne.Core.Clinical.Treatments;
 using Nocturne.Core.Contracts.Profiles.Resolvers;
 using Nocturne.Core.Contracts.Repositories;
@@ -35,7 +36,7 @@ public class IobCalculatorTests
 
         var sensitivityResolver = new Mock<ISensitivityResolver>();
         sensitivityResolver
-            .Setup(s => s.GetSensitivityAsync(It.IsAny<long>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .Setup(s => s.FindSensitivityAsync(It.IsAny<long>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DefaultSensitivity);
 
         _basalSegments = MockBasalSegments.Flat(DefaultBasalRate);
@@ -73,7 +74,7 @@ public class IobCalculatorTests
             Insulin = 2.0,
         };
 
-        var result = _calculator.CalcBolus(bolus, now);
+        var result = _calculator.CalcBolus(bolus, now).Value();
 
         Assert.True(result.IobContrib > 0, "2U bolus 30 min ago should have non-zero IOB");
         Assert.True(result.IobContrib < 2.0, "IOB should be less than full dose after 30 min");
@@ -90,7 +91,7 @@ public class IobCalculatorTests
             Insulin = 2.0,
         };
 
-        var result = _calculator.CalcBolus(bolus, now);
+        var result = _calculator.CalcBolus(bolus, now).Value();
 
         Assert.Equal(0.0, result.IobContrib);
     }
@@ -115,7 +116,7 @@ public class IobCalculatorTests
             },
         };
 
-        var result = _calculator.CalcBolus(bolus, now);
+        var result = _calculator.CalcBolus(bolus, now).Value();
 
         Assert.True(result.IobContrib > 0, "Bolus 4hrs ago with DIA=6 should still be active");
     }
@@ -130,7 +131,7 @@ public class IobCalculatorTests
             Insulin = 0.0,
         };
 
-        var result = _calculator.CalcBolus(bolus, now);
+        var result = _calculator.CalcBolus(bolus, now).Value();
 
         Assert.Equal(0.0, result.IobContrib);
         Assert.Equal(0.0, result.ActivityContrib);
@@ -162,11 +163,11 @@ public class IobCalculatorTests
             Insulin = 2.5,
         };
 
-        var viaAsync = _calculator.CalcBolus(bolus, now);
-        var viaSnapshot = _calculator.CalcBolus(bolus, MatchingSnapshot(), now);
+        var viaAsync = _calculator.CalcBolus(bolus, now).Value();
+        var viaSnapshot = _calculator.CalcBolus(bolus, MatchingSnapshot(), now).Value();
 
         Assert.Equal(viaAsync.IobContrib, viaSnapshot.IobContrib, 9);
-        Assert.Equal(viaAsync.ActivityContrib, viaSnapshot.ActivityContrib, 9);
+        Assert.Equal(viaAsync.ActivityContrib!.Value, viaSnapshot.ActivityContrib!.Value, 9);
 
         // And it must not touch the async resolvers.
         _basalSegments.Verify(b => b.GetSegmentsAsync(It.IsAny<long>(), It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Never);
@@ -183,7 +184,7 @@ public class IobCalculatorTests
         };
 
         var viaAsync = _calculator.FromBoluses(boluses, now);
-        var viaSnapshot = _calculator.FromBoluses(boluses, MatchingSnapshot(), now);
+        var viaSnapshot = _calculator.FromBoluses(boluses, MatchingSnapshot(), now, now);
 
         Assert.Equal(viaAsync.Iob!.Value, viaSnapshot.Iob!.Value, 9);
         Assert.Equal(viaAsync.Activity!.Value, viaSnapshot.Activity!.Value, 9);
@@ -297,6 +298,251 @@ public class IobCalculatorTests
         Assert.Equal(0.0, result.Iob);
         Assert.Equal("OpenAPS", result.Source);
         Assert.NotNull(result.TreatmentIob);
+    }
+
+    [Fact]
+    public async Task CalculateTotalAsync_LoopDeviceIob_ReportsTheIobTimestampNotTheStatusTime()
+    {
+        var iobAt = DateTimeOffset.FromUnixTimeMilliseconds(Now - 4 * Minute).ToString("O");
+        _apsSnapshotRepo
+            .Setup(r => r.GetAsync(It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new ApsSnapshot
+                {
+                    Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(Now - 2 * Minute).UtcDateTime,
+                    AidAlgorithm = AidAlgorithm.Loop,
+                    Iob = 1.5,
+                    Device = "device-1",
+                    LoopJson = $$$"""{"iob":{"iob":1.5,"timestamp":"{{{iobAt}}}"}}""",
+                },
+            });
+
+        var result = await _calculator.CalculateTotalAsync([], null, PumpSuspensions.None, Now);
+
+        Assert.True(result.ReportedByDevice);
+        Assert.Equal("device-1", result.Device);
+        Assert.Equal(Now - 4 * Minute, result.Mills);
+    }
+
+    [Fact]
+    public async Task CalculateTotalAsync_DeviceIob_ComesFromTheSnapshotWithTheLatestIobTime_NotTheLatestStatus()
+    {
+        _apsSnapshotRepo
+            .Setup(r => r.GetAsync(It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                OpenApsIobSnapshot(statusMinutesAgo: 1, iobMinutesAgo: 8, iob: 1.1),
+                OpenApsIobSnapshot(statusMinutesAgo: 5, iobMinutesAgo: 5, iob: 2.2),
+            });
+
+        var result = await _calculator.CalculateTotalAsync([], null, PumpSuspensions.None, Now);
+
+        Assert.Equal((2.2, Now - 5 * Minute), (result.Iob, result.Mills));
+    }
+
+    [Fact]
+    public async Task CalculateTotalAsync_DeviceIob_TakesThePumpIobOfAnotherStatusComputedLater()
+    {
+        var status = Guid.NewGuid();
+        _apsSnapshotRepo
+            .Setup(r => r.GetAsync(It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { OpenApsIobSnapshot(statusMinutesAgo: 1, iobMinutesAgo: 6, iob: 1.5, correlationId: status) });
+        _pumpSnapshotRepo
+            .Setup(r => r.GetAsync(It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new PumpSnapshot { Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(Now - Minute).UtcDateTime, Iob = 0.9, CorrelationId = status },
+                new PumpSnapshot { Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(Now - 3 * Minute).UtcDateTime, Iob = 0.7, Device = "pump://x" },
+            });
+
+        var result = await _calculator.CalculateTotalAsync([], null, PumpSuspensions.None, Now);
+
+        Assert.Equal((0.7, "Pump", "pump://x", Now - 3 * Minute), (result.Iob, result.Source, result.Device, result.Mills));
+    }
+
+    [Fact]
+    public async Task GetDeviceIobAsync_ReadsTheNewestPumpSnapshotsFirst()
+    {
+        _pumpSnapshotRepo
+            .Setup(r => r.GetAsync(It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<int>(), true, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { new PumpSnapshot { Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(Now - Minute).UtcDateTime, Iob = 0.7 } });
+
+        var result = await _calculator.CalculateTotalAsync([], null, PumpSuspensions.None, Now);
+
+        Assert.Equal((0.7, "Pump"), (result.Iob, result.Source));
+    }
+
+    [Fact]
+    public async Task CalculateTotalAsync_DeviceIob_WithNoTimeOfItsOwn_IsDatedByItsStatus()
+    {
+        _apsSnapshotRepo
+            .Setup(r => r.GetAsync(It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { new ApsSnapshot { Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(Now - 20 * Minute).UtcDateTime, AidAlgorithm = AidAlgorithm.OpenAps, Iob = 1.2 } });
+
+        var result = await _calculator.CalculateTotalAsync([], null, PumpSuspensions.None, Now);
+
+        Assert.Equal((1.2, Now - 20 * Minute), (result.Iob, result.Mills));
+    }
+
+    private static ApsSnapshot OpenApsIobSnapshot(int statusMinutesAgo, int iobMinutesAgo, double iob, Guid? correlationId = null) => new()
+    {
+        Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(Now - statusMinutesAgo * Minute).UtcDateTime,
+        AidAlgorithm = AidAlgorithm.OpenAps,
+        Iob = iob,
+        CorrelationId = correlationId,
+        AdditionalProperties = new Dictionary<string, object?>
+        {
+            [ApsStoredColumns.OpenApsExtrasKey] = JsonSerializer.SerializeToElement(new
+            {
+                iob = new { time = DateTimeOffset.FromUnixTimeMilliseconds(Now - iobMinutesAgo * Minute).ToString("O") },
+            }),
+        },
+    };
+
+    [Theory]
+    [InlineData(AidAlgorithm.OpenAps, 0.0123)]
+    [InlineData(AidAlgorithm.AndroidAps, 0.0123)]
+    [InlineData(AidAlgorithm.Trio, 0.0123)]
+    [InlineData(AidAlgorithm.Loop, null)]
+    public async Task CalculateTotalAsync_DeviceIob_CarriesTheActivityAnOpenApsDeviceReported(AidAlgorithm algorithm, double? expected)
+    {
+        var result = await CalculateWithDeviceActivityAsync(algorithm, 0.0123);
+
+        Assert.True(result.ReportedByDevice);
+        Assert.Equal(expected, result.DeviceActivity);
+        Assert.Null(result.Activity);
+        Assert.Equal(0.31, result.BasalIob);
+        Assert.Equal(algorithm == AidAlgorithm.Loop ? null : 0.31, result.DeviceBasaliob);
+    }
+
+    [Fact]
+    public async Task CalculateTotalAsync_DeviceIobWithAnActivityThatIsNotANumber_HasNone()
+    {
+        var result = await CalculateWithDeviceActivityAsync(AidAlgorithm.OpenAps, "x");
+
+        Assert.True(result.ReportedByDevice);
+        Assert.Null(result.DeviceActivity);
+    }
+
+    private async Task<IobResult> CalculateWithDeviceActivityAsync(AidAlgorithm algorithm, object activity)
+    {
+        _apsSnapshotRepo
+            .Setup(r => r.GetAsync(It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new ApsSnapshot
+                {
+                    Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(Now - 2 * Minute).UtcDateTime,
+                    AidAlgorithm = algorithm,
+                    Iob = 1.5,
+                    BasalIob = 0.31,
+                    AdditionalProperties = new Dictionary<string, object?>
+                    {
+                        [ApsStoredColumns.OpenApsExtrasKey] = new Dictionary<string, object?>
+                        {
+                            ["iob"] = new Dictionary<string, object?> { ["activity"] = activity },
+                        },
+                    },
+                },
+            });
+
+        return await _calculator.CalculateTotalAsync([], null, PumpSuspensions.None, Now);
+    }
+
+    [Fact]
+    public async Task CalculateTotalAsync_OpenApsDeviceIobWithNoActivity_HasNone()
+    {
+        _apsSnapshotRepo
+            .Setup(r => r.GetAsync(It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new ApsSnapshot
+                {
+                    Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(Now - 2 * Minute).UtcDateTime,
+                    AidAlgorithm = AidAlgorithm.OpenAps,
+                    Iob = 1.5,
+                },
+            });
+
+        var result = await _calculator.CalculateTotalAsync([], null, PumpSuspensions.None, Now);
+
+        Assert.True(result.ReportedByDevice);
+        Assert.Null(result.Activity);
+        Assert.Null(result.DeviceActivity);
+    }
+
+    [Theory]
+    [InlineData(AidAlgorithm.Loop, """{"iob":{"iob":1.5}}""")]
+    [InlineData(AidAlgorithm.Loop, "not json")]
+    [InlineData(AidAlgorithm.OpenAps, null)]
+    public async Task CalculateTotalAsync_DeviceIobWithNoIobTimestamp_ReportsTheStatusTime(AidAlgorithm algorithm, string? loopJson)
+    {
+        _apsSnapshotRepo
+            .Setup(r => r.GetAsync(It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new ApsSnapshot
+                {
+                    Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(Now - 2 * Minute).UtcDateTime,
+                    AidAlgorithm = algorithm,
+                    Iob = 1.5,
+                    LoopJson = loopJson,
+                },
+            });
+
+        var result = await _calculator.CalculateTotalAsync([], null, PumpSuspensions.None, Now);
+
+        Assert.Equal(Now - 2 * Minute, result.Mills);
+    }
+
+    [Theory]
+    [InlineData(4, 6, -4)]
+    [InlineData(4, null, -4)]
+    [InlineData(null, 6, -6)]
+    public async Task CalculateTotalAsync_OpenApsDeviceIob_ReportsTheIobTimeBeforeItsTimestamp(
+        int? timeMinutesAgo, int? timestampMinutesAgo, int expectedMinutes)
+    {
+        var iob = new Dictionary<string, string>();
+        if (timeMinutesAgo is { } t)
+            iob["time"] = DateTimeOffset.FromUnixTimeMilliseconds(Now - t * Minute).ToString("O");
+        if (timestampMinutesAgo is { } ts)
+            iob["timestamp"] = DateTimeOffset.FromUnixTimeMilliseconds(Now - ts * Minute).ToString("O");
+
+        var result = await CalculateFromOpenApsIobAsync(
+            new Dictionary<string, object?> { ["uploaded:openaps"] = JsonSerializer.SerializeToElement(new { iob }) });
+
+        Assert.Equal(Now + expectedMinutes * Minute, result.Mills);
+    }
+
+    [Theory]
+    [InlineData("""{"iob":{"time":5,"timestamp":null}}""")]
+    [InlineData("""{"iob":"x"}""")]
+    [InlineData("""{"other":{}}""")]
+    public async Task CalculateTotalAsync_OpenApsDeviceIobWithNoStoredTime_ReportsTheStatusTime(string stored)
+    {
+        var result = await CalculateFromOpenApsIobAsync(
+            new Dictionary<string, object?> { ["uploaded:openaps"] = JsonSerializer.Deserialize<JsonElement>(stored) });
+
+        Assert.Equal(Now - 2 * Minute, result.Mills);
+    }
+
+    private async Task<IobResult> CalculateFromOpenApsIobAsync(Dictionary<string, object?> additionalProperties)
+    {
+        _apsSnapshotRepo
+            .Setup(r => r.GetAsync(It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new ApsSnapshot
+                {
+                    Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(Now - 2 * Minute).UtcDateTime,
+                    AidAlgorithm = AidAlgorithm.OpenAps,
+                    Iob = 1.5,
+                    AdditionalProperties = additionalProperties,
+                },
+            });
+
+        return await _calculator.CalculateTotalAsync([], null, PumpSuspensions.None, Now);
     }
 
     [Fact]
@@ -597,13 +843,13 @@ public class IobCalculatorTests
 
     private static TempBasal Temp(long start, long? end, double rate, double? scheduledRate = null,
         TempBasalOrigin origin = TempBasalOrigin.Algorithm) => new()
-    {
-        StartTimestamp = DateTimeOffset.FromUnixTimeMilliseconds(start).UtcDateTime,
-        EndTimestamp = end is { } e ? DateTimeOffset.FromUnixTimeMilliseconds(e).UtcDateTime : null,
-        Rate = rate,
-        ScheduledRate = scheduledRate,
-        Origin = origin,
-    };
+        {
+            StartTimestamp = DateTimeOffset.FromUnixTimeMilliseconds(start).UtcDateTime,
+            EndTimestamp = end is { } e ? DateTimeOffset.FromUnixTimeMilliseconds(e).UtcDateTime : null,
+            Rate = rate,
+            ScheduledRate = scheduledRate,
+            Origin = origin,
+        };
 
     private static PumpSuspensions Suspended(long start, long end) => PumpSuspensions.Of(
     [
@@ -702,7 +948,7 @@ public class IobCalculatorTests
             .ReturnsAsync(DefaultDIA);
         var sensitivity = new Mock<ISensitivityResolver>();
         sensitivity
-            .Setup(s => s.GetSensitivityAsync(It.IsAny<long>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .Setup(s => s.FindSensitivityAsync(It.IsAny<long>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DefaultSensitivity);
         var noSchedule = MockBasalSegments.None();
         var calculator = new IobCalculator(
@@ -730,16 +976,16 @@ public class IobCalculatorTests
         // 0.922216 / 6 = 0.153703, and activity 95 / 6 * 30 / 6750 = 0.070370.
         var start = Now - 30 * Minute;
 
-        var temp = NetBasal([Temp(start, start + 5 * Minute, rate: 3.0)]);
+        var temp = NetBasal([Temp(start, start + 5 * Minute, rate: 3.0)]).Value();
         var bolus = _calculator.CalcBolus(
             new Bolus { Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(start).UtcDateTime, Insulin = 1.0 / 6 },
             MatchingSnapshot(),
-            Now);
+            Now).Value();
 
         Assert.Equal(0.154, temp.BasalIob);
         Assert.Equal(0.070370, temp.Activity!.Value, 6);
         Assert.Equal(Math.Round(bolus.IobContrib, 3), temp.BasalIob);
-        Assert.Equal(bolus.ActivityContrib, temp.Activity!.Value, 12);
+        Assert.Equal(bolus.ActivityContrib!.Value, temp.Activity!.Value, 12);
     }
 
     [Fact]
@@ -944,7 +1190,8 @@ public class IobCalculatorTests
         BolusAt(Now, 1.0, new TreatmentInsulinContext { Dia = dia, Peak = peak });
 
     private IobContribution MinutesAfter(Bolus bolus, double minutes) =>
-        _calculator.CalcBolus(bolus, MatchingSnapshot(), bolus.Mills + (long)Math.Round(minutes * Minute));
+        _calculator.CalcBolus(bolus, MatchingSnapshot(), bolus.Mills + (long)Math.Round(minutes * Minute))
+        ?? throw new InvalidOperationException("the bolus has no contribution");
 
     public static TheoryData<int, double> RecordPeaksAndDias()
     {
@@ -964,7 +1211,7 @@ public class IobCalculatorTests
         var bolus = BolusWithPeak(peak, dia);
         var end = Math.Max(dia, 5) * 60;
         var steepest = Enumerable.Range(0, (int)end * 10)
-            .Max(tenths => MinutesAfter(bolus, tenths / 10.0).ActivityContrib) / DefaultSensitivity;
+            .Max(tenths => MinutesAfter(bolus, tenths / 10.0).ActivityContrib!.Value) / DefaultSensitivity;
 
         Assert.Equal(1.0, MinutesAfter(bolus, 0).IobContrib, 9);
         for (var minute = 0; minute < end + 30; minute++)
@@ -986,7 +1233,7 @@ public class IobCalculatorTests
         foreach (var minute in new[] { 10.0, 45, 90, 180, 280 })
         {
             var slope = MinutesAfter(bolus, minute - 0.5).IobContrib - MinutesAfter(bolus, minute + 0.5).IobContrib;
-            var activity = MinutesAfter(bolus, minute).ActivityContrib;
+            var activity = MinutesAfter(bolus, minute).ActivityContrib!.Value;
 
             Assert.Equal(slope * DefaultSensitivity, activity, activity * 1e-3);
         }
@@ -1043,7 +1290,7 @@ public class IobCalculatorTests
         };
 
         var basal = NetBasal([temp]);
-        var asBoluses = _calculator.FromBoluses(chunks, MatchingSnapshot(), Now);
+        var asBoluses = _calculator.FromBoluses(chunks, MatchingSnapshot(), Now, Now);
 
         Assert.True(basal.BasalIob > 0);
         Assert.Equal(asBoluses.Iob, basal.BasalIob!.Value);
@@ -1064,8 +1311,9 @@ public class IobCalculatorTests
                      _calculator.CalcBolus(bolus, MatchingSnapshot(), Now),
                  })
         {
+            Assert.NotNull(result);
             Assert.Equal(0.922216, result.IobContrib, 12);
-            Assert.Equal(95.0 * 30 / 6750, result.ActivityContrib, 12);
+            Assert.Equal(95.0 * 30 / 6750, result.ActivityContrib!.Value, 12);
         }
     }
 
@@ -1080,8 +1328,8 @@ public class IobCalculatorTests
         var bolus = new Bolus { Timestamp = delivered.UtcDateTime, Insulin = 2.0 };
         var atFixedInstant = delivered.AddMinutes(45).ToUnixTimeMilliseconds();
 
-        var first = _calculator.CalcBolus(bolus, atFixedInstant);
-        var second = _calculator.CalcBolus(bolus, atFixedInstant);
+        var first = _calculator.CalcBolus(bolus, atFixedInstant).Value();
+        var second = _calculator.CalcBolus(bolus, atFixedInstant).Value();
 
         Assert.InRange(first.IobContrib, 0.01, 1.99);
         Assert.Equal(first.IobContrib, second.IobContrib);
@@ -1106,9 +1354,60 @@ public class IobCalculatorTests
 
     #endregion
 
+    #region No sensitivity
+
+    [Fact]
+    public async Task NoSensitivity_IobStaysKnown_AndActivityIsUnknown_AsyncPath()
+    {
+        List<Bolus> boluses = [BolusAt(Now - 60 * Minute, 2.0)];
+        List<TempBasal> temps = [Temp(Now - 30 * Minute, Now, rate: 2.0)];
+
+        var known = await CalculatorWithDia(DefaultDIA).CalculateTotalAsync(boluses, temps, PumpSuspensions.None, Now);
+        var noSensitivity = await CalculatorWithDia(DefaultDIA, sensitivityValue: null)
+            .CalculateTotalAsync(boluses, temps, PumpSuspensions.None, Now);
+
+        Assert.NotNull(known.Activity);
+        Assert.Equal(known.Iob, noSensitivity.Iob);
+        Assert.Equal(known.BolusIob, noSensitivity.BolusIob);
+        Assert.Equal(known.BasalIob, noSensitivity.BasalIob);
+        Assert.Null(noSensitivity.Activity);
+    }
+
+    [Fact]
+    public void NoSensitivity_IobStaysKnown_AndActivityIsUnknown_SnapshotPath()
+    {
+        List<Bolus> boluses = [BolusAt(Now - 60 * Minute, 2.0)];
+        List<TempBasal> temps = [Temp(Now - 30 * Minute, Now, rate: 2.0)];
+        var noSensitivity = new TherapySnapshot(
+            DefaultDIA, 30.0, null, null, 0, sensitivityEntries: null, carbRatioEntries: null);
+
+        var known = _calculator.FromBoluses(boluses, MatchingSnapshot(), Now, Now);
+        var bolus = _calculator.FromBoluses(boluses, noSensitivity, Now, Now);
+        var basal = _calculator.FromTempBasals(temps, noSensitivity, (_, _) => DefaultBasalRate, Now, Now);
+
+        Assert.NotNull(known.Activity);
+        Assert.Equal(known.Iob, bolus.Iob);
+        Assert.Null(bolus.Activity);
+        Assert.NotNull(basal.BasalIob);
+        Assert.Null(basal.Activity);
+    }
+
+    [Fact]
+    public async Task NoSensitivity_NoInsulin_IsAKnownZeroActivity()
+    {
+        var result = await CalculatorWithDia(DefaultDIA, sensitivityValue: null)
+            .CalculateTotalAsync([], null, PumpSuspensions.None, Now);
+
+        Assert.Equal(0.0, result.Iob);
+        Assert.Equal(0.0, result.Activity);
+    }
+
+    #endregion
+
     #region No insulin action time
 
-    private IobCalculator CalculatorWithDia(double? dia, Mock<IBasalSegmentService>? basal = null)
+    private IobCalculator CalculatorWithDia(
+        double? dia, Mock<IBasalSegmentService>? basal = null, double? sensitivityValue = DefaultSensitivity)
     {
         var therapySettings = new Mock<ITherapySettingsResolver>();
         therapySettings
@@ -1116,8 +1415,8 @@ public class IobCalculatorTests
             .ReturnsAsync(dia);
         var sensitivity = new Mock<ISensitivityResolver>();
         sensitivity
-            .Setup(s => s.GetSensitivityAsync(It.IsAny<long>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(DefaultSensitivity);
+            .Setup(s => s.FindSensitivityAsync(It.IsAny<long>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(sensitivityValue);
         return new IobCalculator(
             therapySettings.Object,
             sensitivity.Object,
@@ -1225,6 +1524,111 @@ public class IobCalculatorTests
     }
 
     [Fact]
+    public async Task NoDia_TheLastBolusIsStillNamed()
+    {
+        var result = await CalculatorWithDia(null).CalculateFromTreatmentsAsync(
+            [BolusAt(Now - 60 * Minute, 2.0), BolusAt(Now - 30 * Minute, 3.0)], null, PumpSuspensions.None, Now);
+
+        Assert.Null(result.Iob);
+        Assert.Equal(3.0, result.LastBolus!.Insulin);
+    }
+
+    [Fact]
+    public async Task TheLastBolus_IsTheNewestThatStillActs()
+    {
+        var calculator = CalculatorWithDia(3.0);
+
+        var acting = await calculator.CalculateFromTreatmentsAsync(
+            [BolusAt(Now - 20 * 60 * Minute, 2.0), BolusAt(Now - 60 * Minute, 3.0)], null, PumpSuspensions.None, Now);
+        var none = await calculator.CalculateFromTreatmentsAsync(
+            [BolusAt(Now - 20 * 60 * Minute, 2.0), BolusAt(Now - 4 * 60 * Minute, 3.0)], null, PumpSuspensions.None, Now);
+
+        Assert.Equal(3.0, acting.LastBolus!.Insulin);
+        Assert.Null(none.LastBolus);
+    }
+
+    [Fact]
+    public async Task NoDia_AnOldBolusBesideOneWithItsOwnCurve_LeavesTheTotalKnown()
+    {
+        var acting = BolusAt(Now - 60 * Minute, 1.0, FiveHourContext);
+
+        var result = await CalculatorWithDia(null).CalculateTotalAsync(
+            [BolusAt(Now - 8 * 60 * Minute - 1, 4.0), acting], null, PumpSuspensions.None, Now);
+        var atEightHours = await CalculatorWithDia(null).CalculateTotalAsync(
+            [BolusAt(Now - 8 * 60 * Minute, 4.0), acting], null, PumpSuspensions.None, Now);
+
+        Assert.InRange(result.Iob!.Value, 0.01, 0.99);
+        Assert.Null(atEightHours.Iob);
+    }
+
+    [Fact]
+    public async Task NetBasalSteps_CoverTheTimeAskedFor_InFiveMinuteStepsFromTheStartOfTheTemp()
+    {
+        var steps = await CalculatorWithDia(3.0).NetBasalStepsAsync(
+            [Temp(Now - 22 * Minute, Now + 30 * Minute, rate: 3)], PumpSuspensions.None, Now, since: Now - 12 * Minute);
+
+        Assert.Equal(
+            [(-12, 5.0, 2.0), (-7, 5.0, 2.0), (-2, 2.0, 2.0)],
+            steps.Select(s => ((int)((s.Start - Now) / Minute), s.Minutes, s.AboveSchedule)));
+    }
+
+    [Fact]
+    public async Task NetBasalSteps_BeforeATempStarts_AreNone()
+    {
+        var calculator = CalculatorWithDia(3.0);
+
+        Assert.Empty(await calculator.NetBasalStepsAsync([], PumpSuspensions.None, Now, Now - 60 * Minute));
+        Assert.Empty(await calculator.NetBasalStepsAsync(
+            [Temp(Now, Now + 30 * Minute, rate: 3)], PumpSuspensions.None, Now, Now - 60 * Minute));
+    }
+
+    [Fact]
+    public async Task NetBasalSteps_MeasureALongExtendedBolusAgainstTheRateItBeganOn()
+    {
+        // It began at 09:10 on 1 U/h, before the time asked for, and the schedule rose at 10:00.
+        var schedule = MockBasalSegments.Of(
+            new ScheduleEntry { TimeAsSeconds = 0, Value = 1 }, new ScheduleEntry { TimeAsSeconds = 10 * 3600, Value = 2 });
+        var temp = Temp(Now - 360 * Minute, end: null, rate: 1.5, origin: TempBasalOrigin.ExtendedBolus);
+
+        var steps = await CalculatorWithDia(3.0, schedule).NetBasalStepsAsync(
+            [temp], PumpSuspensions.None, Now, since: Now - 180 * Minute);
+
+        Assert.Equal(36, steps.Count);
+        Assert.All(steps, s => Assert.Equal(0.5, s.AboveSchedule));
+    }
+
+    [Fact]
+    public async Task ASecondReading_ReadsTheScheduleUnderItsOwnTemps_AndUpToItsOwnTime()
+    {
+        var calculator = CalculatorWithDia(3.0);
+        List<TempBasal> later = [Temp(Now - 30 * Minute, end: null, rate: 3)];
+        List<TempBasal> earlier = [Temp(Now - 90 * Minute, end: null, rate: 3)];
+
+        await calculator.CalculateFromTreatmentsAsync([], later, PumpSuspensions.None, Now - 20 * Minute);
+        var laterTime = await calculator.CalculateFromTreatmentsAsync([], later, PumpSuspensions.None, Now);
+        var earlierTemp = await calculator.CalculateFromTreatmentsAsync([], earlier, PumpSuspensions.None, Now);
+
+        async Task<double?> AloneAsync(List<TempBasal> temps) =>
+            (await CalculatorWithDia(3.0).CalculateFromTreatmentsAsync([], temps, PumpSuspensions.None, Now)).BasalIob;
+        Assert.Equal(await AloneAsync(later), laterTime.BasalIob);
+        Assert.Equal(await AloneAsync(earlier), earlierTemp.BasalIob);
+        Assert.True(earlierTemp.BasalIob > laterTime.BasalIob);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(75)]
+    public void InsulinActivity_IsInProportionToTheUnits(int? peak)
+    {
+        var context = peak is { } own ? new TreatmentInsulinContext { Dia = 5, Peak = own } : null;
+        double Activity(double units) =>
+            _calculator.CalcBolus(BolusAt(Now - 60 * Minute, units, context), MatchingSnapshot(), Now)!.ActivityContrib!.Value;
+
+        Assert.True(Activity(1) > 0);
+        Assert.Equal(4 * Activity(1), Activity(4), 9);
+    }
+
+    [Fact]
     public async Task NoDia_ATempWithItsOwnCurve_IsKnown()
     {
         var temp = Temp(Now - 30 * Minute, Now, rate: 0);
@@ -1243,7 +1647,7 @@ public class IobCalculatorTests
         var scheduled = new ScheduledBasal([new BasalSegment(Now - 24 * 60 * Minute, Now + 1, 1.0, 1.0, "Default")], []);
 
         Assert.Null(_calculator.CalcBolus(bolus, SnapshotWithoutDia(), Now));
-        Assert.Null(_calculator.FromBoluses([bolus], SnapshotWithoutDia(), Now).Iob);
+        Assert.Null(_calculator.FromBoluses([bolus], SnapshotWithoutDia(), Now, Now).Iob);
         Assert.Null(_calculator.FromTempBasals(
             [Temp(Now - 30 * Minute, Now, rate: 0)], SnapshotWithoutDia(), scheduled.Under, Now, Now).Iob);
     }
@@ -1253,8 +1657,8 @@ public class IobCalculatorTests
     {
         var bolus = BolusAt(Now - 60 * Minute, 1.0, FiveHourContext);
 
-        var withoutDia = _calculator.FromBoluses([bolus], SnapshotWithoutDia(), Now);
-        var withDia = _calculator.FromBoluses([bolus], MatchingSnapshot(), Now);
+        var withoutDia = _calculator.FromBoluses([bolus], SnapshotWithoutDia(), Now, Now);
+        var withDia = _calculator.FromBoluses([bolus], MatchingSnapshot(), Now, Now);
 
         Assert.NotNull(withoutDia.Iob);
         Assert.Equal(withDia.Iob, withoutDia.Iob);
@@ -1306,7 +1710,7 @@ public class IobCalculatorTests
         var therapySettings = new Mock<ITherapySettingsResolver>();
         var sensitivity = new Mock<ISensitivityResolver>();
         sensitivity
-            .Setup(s => s.GetSensitivityAsync(It.IsAny<long>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .Setup(s => s.FindSensitivityAsync(It.IsAny<long>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DefaultSensitivity);
         var calculator = new IobCalculator(
             therapySettings.Object,
@@ -1351,4 +1755,54 @@ public class IobCalculatorTests
     }
 
     #endregion
+
+    [Theory]
+    [InlineData(1e300)]
+    [InlineData(double.PositiveInfinity)]
+    public void FromBoluses_ADoseNoPumpCanGive_LeavesIobUnknownForAsLongAsItCanAct(double dose)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        Bolus At(double hoursAgo, double insulin) => new()
+        {
+            Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(now - (long)(hoursAgo * 3_600_000)).UtcDateTime,
+            Insulin = insulin,
+        };
+
+        _calculator.FromBoluses([At(1, dose), At(0.5, 2)], now).Iob.Should().BeNull();
+        _calculator.FromBoluses([At(DefaultDIA + 1, dose), At(0.5, 2)], now).Iob
+            .Should().Be(_calculator.FromBoluses([At(0.5, 2)], now).Iob).And.BeGreaterThan(0);
+    }
+
+    [Theory]
+    [InlineData(1e300)]
+    [InlineData(double.PositiveInfinity)]
+    public void AnActionTimeNoInsulinHas_ReadsAsNotSet(double dia)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var bolus = new Bolus { Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(now - 5 * 3_600_000L).UtcDateTime, Insulin = 5 };
+        var snapshot = new TherapySnapshot(
+            dia: dia, carbsPerHour: null, timezone: null, ccpPercentage: null, ccpTimeshiftMs: 0, sensitivityEntries: null, carbRatioEntries: null);
+
+        _calculator.FromBoluses([bolus], snapshot, now, now).Iob.Should().BeNull();
+        IobCalculator.CurveDia(new TreatmentInsulinContext { Dia = dia }, 4).Should().Be(4);
+        IobCalculator.CurveDia(new TreatmentInsulinContext { Dia = dia, Peak = 55 }, 4).Should().Be(4);
+    }
+
+    [Fact]
+    public void ATempBasalNoPumpCanRun_LeavesIobUnknownForAsLongAsItCanAct()
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var snapshot = new TherapySnapshot(
+            dia: 4, carbsPerHour: null, timezone: null, ccpPercentage: null, ccpTimeshiftMs: 0, sensitivityEntries: null, carbRatioEntries: null);
+        TempBasal Ended(double hoursAgo) => new()
+        {
+            StartTimestamp = DateTimeOffset.FromUnixTimeMilliseconds(now - (long)((hoursAgo + 1) * 3_600_000)).UtcDateTime,
+            EndTimestamp = DateTimeOffset.FromUnixTimeMilliseconds(now - (long)(hoursAgo * 3_600_000)).UtcDateTime,
+            Rate = 1e300,
+        };
+        double? Net(double hoursAgo) => _calculator.FromTempBasals([Ended(hoursAgo)], snapshot, (_, _) => 1, now, now).Iob;
+
+        Net(1).Should().BeNull();
+        Net(5).Should().Be(0);
+    }
 }

@@ -7,10 +7,14 @@ using Nocturne.API.Reports;
 using Nocturne.API.Reports.Datasets;
 using Nocturne.Core.Clinical.Statistics;
 using Nocturne.Core.Contracts.Analytics;
+using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Authorization;
+using Nocturne.Core.Models.Services;
+using Nocturne.Core.Models.V4;
 using Xunit;
 using static Nocturne.API.Tests.Reports.ReportSpecValidatorTests;
+using static Nocturne.API.Tests.Reports.ReportSpecs;
 
 namespace Nocturne.API.Tests.Reports;
 
@@ -23,23 +27,17 @@ public class ReportSpecRunnerTests
         public override DateTimeOffset GetUtcNow() => now;
     }
 
-    private static ReportSpec Spec(string json, IReportDatasetRegistry? registry = null) =>
-        new ReportSpecValidator(registry ?? Registry, new FixedTime(Now)).Validate(JsonDocument.Parse(json).RootElement) is { IsValid: true } v
-            ? v.Spec!
-            : throw new InvalidOperationException("The test spec is not valid: "
-                + string.Join("; ", new ReportSpecValidator(registry ?? Registry, new FixedTime(Now)).Validate(JsonDocument.Parse(json).RootElement).Errors));
-
     /// <summary>One reading every <paramref name="spacingMinutes"/> minutes over the window, with IOB, COB and basal series, a bolus and spans.</summary>
     private static DashboardChartData ChartData(long from, long to, int spacingMinutes = 5)
     {
         var data = new DashboardChartData
         {
-            Thresholds = new ChartThresholdsDto { Low = 70, High = 180, VeryLow = 54, VeryHigh = 250, GlucoseYMax = 300 },
+            Thresholds = new ChartThresholdsDto { Low = 70, High = 180, VeryLow = 54, VeryHigh = 250 },
         };
         for (var t = from; t <= to; t += spacingMinutes * 60_000)
         {
             var i = (t - from) / (spacingMinutes * 60_000);
-            data.GlucoseData.Add(new GlucosePointDto { Time = t, Sgv = 100 + i % 50, Direction = "Flat" });
+            data.GlucoseData.Add(new GlucosePointDto { Time = t, Sgv = 100 + i % 50, Direction = "Flat", StartsRun = i == 2 });
             data.IobSeries.Add(new TimeSeriesPoint { Timestamp = t, Value = 1.5 });
             data.CobSeries.Add(new TimeSeriesPoint { Timestamp = t, Value = 20 });
             data.BasalSeries.Add(new BasalPoint { Timestamp = t, Rate = 0.8 });
@@ -48,6 +46,15 @@ public class ReportSpecRunnerTests
         data.PumpModeSpans.Add(new ChartStateSpanDto { Id = "m", State = "Automatic", StartMills = from - 3_600_000, EndMills = null, Color = ChartColor.PumpModeAutomatic });
         data.OverrideSpans.Add(new ChartStateSpanDto { Id = "o", State = "Exercise", StartMills = from + 600_000, EndMills = from + 1_200_000, Color = ChartColor.Override });
         return data;
+    }
+
+    /// <summary>The readings <see cref="ChartData"/> draws over the same times.</summary>
+    private static IEnumerable<SensorGlucose> Readings(DateTime from, DateTime to, int spacingMinutes)
+    {
+        var step = spacingMinutes * 60_000L;
+        var first = new DateTimeOffset(from).ToUnixTimeMilliseconds();
+        for (var t = first + (step - first % step) % step; t <= new DateTimeOffset(to).ToUnixTimeMilliseconds(); t += step)
+            yield return new SensorGlucose { Id = Guid.NewGuid(), Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(t).UtcDateTime, Mgdl = 100 + t / step % 50 };
     }
 
     private static (ReportSpecRunner Runner, ReportRunContext Context, ReportReadLog ReadLog, Mock<IChartDataService> Chart) Arrange(
@@ -61,8 +68,18 @@ public class ReportSpecRunnerTests
             .Setup(c => c.GetDashboardChartDataAsync(It.IsAny<long>(), It.IsAny<long>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((long from, long to, int _, bool _, CancellationToken _) => ChartData(from, to, spacingMinutes));
 
+        var glucose = new Mock<ISensorGlucoseRepository>();
+        glucose
+            .Setup(g => g.GetForAnalyticsAsync(
+                It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), null, null, It.IsAny<int>(), 0, false,
+                It.IsAny<DateTime?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>(), null, GlucoseStreams.Canonical))
+            .ReturnsAsync((DateTime? from, DateTime? to, string? _, string? _, int limit, int _, bool _,
+                DateTime? after, Guid? _, CancellationToken _, Guid? _, GlucoseStreams _) =>
+                Readings(from!.Value, to!.Value, spacingMinutes).Where(r => after is null || r.Timestamp > after).Take(limit));
+
         var services = new ServiceCollection()
             .AddSingleton(chartData.Object)
+            .AddSingleton(glucose.Object)
             .AddSingleton<IStatisticsService>(new StatisticsService(TimeProvider.System))
             .AddSingleton<IHttpContextAccessor>(new HttpContextAccessor { HttpContext = new DefaultHttpContext() })
             .BuildServiceProvider();
@@ -70,6 +87,56 @@ public class ReportSpecRunnerTests
         var readLog = new ReportReadLog();
         var context = new ReportRunContext(false, scopes.ToHashSet(), services, readLog, clamped);
         return (new ReportSpecRunner(registry, new FixedTime(Now)), context, readLog, chartData);
+    }
+
+    [Fact]
+    public async Task A_layer_of_the_basal_rate_beside_glucose_gives_the_highest_rate_its_axis_reaches_to()
+    {
+        var (runner, context, _, chart) = Arrange(Registry, Scope.GlucoseRead, Scope.TreatmentsRead);
+        chart.Setup(c => c.GetDashboardChartDataAsync(It.IsAny<long>(), It.IsAny<long>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((long from, long to, int _, bool _, CancellationToken _) =>
+            {
+                var data = ChartData(from, to);
+                data.BasalSeries[3].Rate = 1080;
+                data.BasalSeries[3].IsMomentary = true;
+                return data;
+            });
+
+        var layer = (await runner.RunAsync(Spec("""
+            { "version": 1, "range": { "hours": 6 }, "panels": [ { "kind": "chart", "tracks": [ { "layers": [
+              { "dataset": { "name": "glucose_series" }, "mark": "line", "bindings": { "x": "time", "y": ["basalRate"] } } ] } ] } ] }
+            """), context, CancellationToken.None)).Panels.Single().Tracks[0].Layers[0];
+
+        layer.Rows.Select(r => r["basalRate"]).Should().Contain(1080d);
+        layer.Fields.Single(f => f.Name == "basalRate").AxisMax.Should().Be(0.8);
+    }
+
+    [Theory]
+    [InlineData(false, "%", 7.0)]
+    [InlineData(true, "mmol/mol", 53.0)]
+    public async Task An_hba1c_layer_is_drawn_and_named_in_the_callers_hba1c_unit(bool mmolMol, string unit, double value)
+    {
+        var overview = new Mock<IDataOverviewService>();
+        overview.Setup(o => o.GetEHbA1cTimelineAsync(It.IsAny<int>(), null, It.IsAny<CancellationToken>())).ReturnsAsync(new EHbA1cTimelineResponse
+        {
+            Year = 2026,
+            Points = [new EHbA1cPoint { Date = "2026-10-28", EstimatedA1cPercent = 7, WeightedAverageGlucoseMgdl = 154 }],
+        });
+        var services = new ServiceCollection().AddSingleton(overview.Object).BuildServiceProvider();
+        var context = new ReportRunContext(false, new HashSet<string> { Scope.GlucoseRead }, services, new ReportReadLog(), Zone: TimeZoneInfo.Utc,
+            A1cMmolMol: mmolMol);
+        var spec = Spec("""
+            { "version": 1, "range": { "hours": 72 }, "panels": [
+              { "kind": "chart", "tracks": [ { "id": "a1c", "layers": [
+                { "id": "ehba1c", "dataset": { "name": "ehba1c" }, "mark": "line", "bindings": { "x": "day", "y": ["ehba1c"] } } ] } ] } ] }
+            """);
+
+        var layer = (await new ReportSpecRunner(Registry, new FixedTime(Now)).RunAsync(spec, context, CancellationToken.None))
+            .Panels.Single().Tracks[0].Layers[0];
+
+        layer.Unit.Should().Be(unit);
+        layer.Fields.Single(f => f.Name == "ehba1c").Unit.Should().Be(unit);
+        layer.Rows.Single()["ehba1c"].Should().Be(value);
     }
 
     [Fact]
@@ -91,6 +158,37 @@ public class ReportSpecRunnerTests
     }
 
     [Fact]
+    public async Task A_reading_past_the_range_of_the_sensor_carries_its_word_and_no_flat_arrow()
+    {
+        var (runner, context, _, chart) = Arrange(Registry, Scope.GlucoseRead);
+        chart
+            .Setup(c => c.GetDashboardChartDataAsync(It.IsAny<long>(), It.IsAny<long>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((long from, long to, int _, bool _, CancellationToken _) =>
+            {
+                var data = ChartData(from, to);
+                data.GlucoseData[0].OutsideSensorRange = SensorRangeSide.Above;
+                data.GlucoseData[1].OutsideSensorRange = SensorRangeSide.Below;
+                data.GlucoseData[1].Direction = "SingleDown";
+                return data;
+            });
+        var spec = Spec("""
+            { "version": 1, "range": { "hours": 1 }, "panels": [
+              { "kind": "table", "dataset": { "name": "glucose_series" }, "bindings": { "columns": ["time", "glucose", "glucoseMgdl", "direction"] } },
+              { "kind": "chart", "tracks": [ { "layers": [ { "dataset": { "name": "glucose_series" }, "mark": "line", "bindings": { "x": "time", "y": ["glucose"] } } ] } ] } ] }
+            """);
+
+        var panels = (await runner.RunAsync(spec, context, CancellationToken.None)).Panels;
+
+        var panel = panels[0];
+        panels[1].Tracks[0].Layers[0].Rows.Take(3).Select(r => r.GetValueOrDefault(ReportField.SensorRangeWord)).Should().Equal("HIGH", "LOW", null);
+        panel.Rows.Take(3).Select(r => (r.GetValueOrDefault(ReportField.SensorRangeWord), r["direction"]))
+            .Should().Equal(("HIGH", null), ("LOW", "SingleDown"), (null, "Flat"));
+        panel.Rows[0]["glucoseMgdl"].Should().Be(100.0, "the stand-in still draws the line");
+        panel.Fields.Where(f => f.WordField == ReportField.SensorRangeWord).Select(f => f.Name).Should().Equal("glucose", "glucoseMgdl");
+        panel.Fields.Should().NotContain(f => f.Name == ReportField.SensorRangeWord);
+    }
+
+    [Fact]
     public async Task With_the_scope_the_fields_carry_the_series_at_each_reading()
     {
         var (runner, context, readLog, _) = Arrange(Registry, Scope.GlucoseRead, Scope.TreatmentsRead);
@@ -106,6 +204,31 @@ public class ReportSpecRunnerTests
             .And.Contain(new KeyValuePair<string, object?>("cob", 20.0))
             .And.Contain(new KeyValuePair<string, object?>("basalRate", 0.8));
         readLog.Datasets.Should().Contain(["glucose", "treatments"]);
+    }
+
+    [Fact]
+    public async Task A_basal_gap_is_null_at_each_reading_in_it_and_is_not_audited_as_a_record()
+    {
+        var (runner, context, readLog, chart) = Arrange(Registry, Scope.GlucoseRead, Scope.TreatmentsRead);
+        chart
+            .Setup(c => c.GetDashboardChartDataAsync(It.IsAny<long>(), It.IsAny<long>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((long from, long to, int _, bool _, CancellationToken _) =>
+            {
+                var data = ChartData(from, to);
+                data.IobSeries.Clear();
+                data.CobSeries.Clear();
+                data.BasalSeries = [new BasalPoint { Timestamp = from, Origin = BasalDeliveryOrigin.Unknown }];
+                return data;
+            });
+        var spec = Spec("""
+            { "version": 1, "range": { "hours": 1 }, "panels": [
+              { "kind": "table", "dataset": { "name": "glucose_series" }, "bindings": { "columns": ["glucose", "basalRate"] } } ] }
+            """);
+
+        var panel = (await runner.RunAsync(spec, context, CancellationToken.None)).Panels.Single();
+
+        panel.Rows.Should().NotBeEmpty().And.OnlyContain(r => r["basalRate"] == null);
+        readLog.Datasets.Should().NotContain("treatments");
     }
 
     [Fact]
@@ -212,6 +335,45 @@ public class ReportSpecRunnerTests
         kept.Select(r => r.Sgv).Should().Equal(100, 105, 110);
     }
 
+    [Fact]
+    public void Downsampling_keeps_the_start_of_a_run_only_after_a_gap_of_a_slot_or_more()
+    {
+        List<GlucosePointDto> readings =
+        [
+            new() { Time = 0 },
+            new() { Time = 20 * 60_000L, StartsRun = true, OutsideSensorRange = SensorRangeSide.Above },
+            new() { Time = 80 * 60_000L, StartsRun = true },
+        ];
+
+        GlucoseSeriesDataset.Downsample(readings, 0, 20).Select(r => r.StartsRun).Should().Equal(false, true, true);
+        GlucoseSeriesDataset.Downsample(readings, 0, 21).Select(r => (r.Time / 60_000, r.StartsRun)).Should().Equal((0, false), (80, true));
+        GlucoseSeriesDataset.Downsample(readings.Skip(1), 25 * 60_000L, 60).Should().ContainSingle();
+        GlucoseSeriesDataset.Downsample(readings.Skip(1), 0, 21)[0].OutsideSensorRange.Should().Be(SensorRangeSide.Above);
+        readings[1].StartsRun.Should().BeTrue("the readings are those of a cached read");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("\"grid\": 5, ")]
+    public async Task A_glucose_line_is_sent_with_the_rows_its_runs_start_at(string grid)
+    {
+        var (runner, context, _, _) = Arrange(Registry, Scope.GlucoseRead, Scope.TreatmentsRead);
+        var spec = Spec($$"""
+            { "version": 1, "range": { "hours": 1 }, "panels": [
+              { "kind": "chart", {{grid}}"tracks": [ { "layers": [
+                { "dataset": { "name": "glucose_series" }, "mark": "line", "bindings": { "x": "time", "y": ["glucose"] } },
+                { "dataset": { "name": "glucose_series" }, "mark": "line", "bindings": { "x": "time", "y": ["iob"] } } ] } ] } ] }
+            """);
+
+        var layers = (await runner.RunAsync(spec, context, CancellationToken.None)).Panels.Single().Tracks.Single().Layers;
+
+        layers[1].Fields.Select(f => f.Name).Should().Equal("time", "iob");
+        var layer = layers[0];
+        layer.Fields.Single(f => f.Name == "glucose").RunField.Should().Be(ReportField.StartsRunField);
+        layer.Rows.Select((row, i) => (Starts: row[ReportField.StartsRunField], i)).Where(r => r.Starts is not null)
+            .Should().Equal(("yes", 2));
+    }
+
     private static string GlucoseChart(int hours) => ReportTemplatesJson(ReportTemplates.GlucoseSpec(hours));
 
     private static string ReportTemplatesJson(object spec) => JsonSerializer.Serialize(spec);
@@ -310,6 +472,24 @@ public class ReportSpecRunnerTests
         markers.Should().Equal(
             new ReportMarker(1000, ReportMarkerKind.Bolus, 2.5, true),
             new ReportMarker(2000, ReportMarkerKind.Carbs, 30));
+    }
+
+    [Fact]
+    public void A_marker_is_read_from_any_number_type_and_never_from_a_value_that_is_not_finite()
+    {
+        var markers = ReportSpecRunner.Markers(
+            [
+                new Dictionary<string, object?> { ["time"] = 1000m, ["insulin"] = 2.5m },
+                new Dictionary<string, object?> { ["time"] = 2000L, ["insulin"] = 1.5f },
+                new Dictionary<string, object?> { ["time"] = 3000L, ["insulin"] = double.PositiveInfinity },
+                new Dictionary<string, object?> { ["time"] = double.NaN, ["insulin"] = 4.0 },
+            ],
+            new ReportLayerBindings { X = "time", Y = ["insulin"] },
+            new TreatmentsDataset().Fields);
+
+        markers.Should().Equal(
+            new ReportMarker(1000, ReportMarkerKind.Bolus, 2.5),
+            new ReportMarker(2000, ReportMarkerKind.Bolus, 1.5));
     }
 
     [Fact]
@@ -474,7 +654,8 @@ public class ReportSpecRunnerTests
         await runner.RunAsync(spec, context, CancellationToken.None);
 
         readLog.Datasets.Should().BeEquivalentTo("glucose", "treatments");
-        readLog.RecordCount.Should().Be(37 * 4, "37 readings and the IOB, COB and basal point at each");
+        readLog.RecordCount.Should().Be(37 * 5,
+            "37 readings for the line and again for its summary, which reads them as statistics do, and the IOB, COB and basal point at each");
     }
 
     [Fact]
@@ -529,7 +710,7 @@ public class ReportSpecRunnerTests
         result.Summary.Should().StartWith("Two panels\n\n[a] Glucose\n[Glucose]\nGlucose from 2026-10-29 10:00")
             .And.Contain("\n\n[b] Glucose readings\nGlucose from");
         var layer = result.Panels[0].Tracks[0].Layers[0];
-        layer.Fields.Select(f => f.Name).Should().Equal("time", "glucose");
+        layer.Fields.Select(f => f.Name).Should().Equal("time", "glucose", ReportField.StartsRunField);
         layer.Fields.Single(f => f.Name == "glucose").Unit.Should().Be("mg/dL");
         result.Panels[0].Thresholds.Should().Be(new ReportThresholds(54, 70, 180, 250, 1));
     }

@@ -26,12 +26,20 @@
 
 <div class="flex flex-wrap items-center justify-end gap-2 text-white">
   {#if wakeLock === "held"}
-    <span class="inline-flex items-center gap-1.5 text-sm text-white/80" data-testid="clock-wake-lock" data-state={wakeLock}>
+    <span
+      class="inline-flex rounded bg-black/80 px-2 py-1 items-center gap-1.5 text-sm text-white/80"
+      data-testid="clock-wake-lock"
+      data-state={wakeLock}
+    >
       <Sun class="size-4" aria-hidden="true" />
       Screen stays on
     </span>
   {:else}
-    <span class="inline-flex max-w-xs items-start gap-1.5 text-sm text-white/80" data-testid="clock-wake-lock" data-state={wakeLock}>
+    <span
+      class="inline-flex rounded bg-black/80 px-2 py-1 max-w-xs items-start gap-1.5 text-sm text-white/80"
+      data-testid="clock-wake-lock"
+      data-state={wakeLock}
+    >
       <MoonStar class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
       <span>
         Screen can sleep.
@@ -47,7 +55,10 @@
 
   {#if showsAlerts}
     {#if sound === "unavailable"}
-      <span class="text-sm text-white/80" data-testid="clock-sound-unavailable">
+      <span
+        class="rounded bg-black/80 px-2 py-1 text-sm text-white/80"
+        data-testid="clock-sound-unavailable"
+      >
         The browser did not start the sound.
       </span>
       <Button variant="overlay" size="sm" onclick={onSoundOn}>
@@ -71,7 +82,7 @@
           Sound on this screen
           <span class="text-white/60" aria-hidden="true">{sound === "on" ? "On" : "Off"}</span>
         </Button>
-        <span id="clock-sound-limits" class="text-xs text-white/70">
+        <span id="clock-sound-limits" class="rounded bg-black/80 px-2 py-1 text-xs text-white/70">
           Sound plays only while this page is open and the screen is on.
         </span>
       </div>

@@ -21,7 +21,7 @@ public class LoopMaximumBasalRateStepsTests
     };
 
     private static Step<double>[] Steps(long from, long to, params TherapySettings[] newestFirst) =>
-        [.. LoopAnalysisService.MaximumBasalRateSteps(
+        [.. LoopMaximumBasalRate.Steps(
             [new ProfileSpan("Default", from, to, null)],
             new Dictionary<string, TherapySettings[]> { ["Default"] = newestFirst },
             to).Steps];
@@ -43,6 +43,17 @@ public class LoopMaximumBasalRateStepsTests
         var steps = Steps(3 * Day, 10 * Day, Version(5 * Day, null), Version(2 * Day, 2));
 
         steps.Should().Equal(new Step<double>(3 * Day, 5 * Day, 2));
+    }
+
+    [Fact]
+    public void AProfilesMaximumEndsWhenTheProfileDoes()
+    {
+        var steps = LoopMaximumBasalRate.Steps(
+            [new ProfileSpan("Default", 0, Day, null), new ProfileSpan("Other", Day, 2 * Day, null)],
+            new Dictionary<string, TherapySettings[]> { ["Default"] = [Version(0, 3)], ["Other"] = [Version(0, null)] },
+            2 * Day).Steps;
+
+        steps.Should().Equal(new Step<double>(0, Day, 3));
     }
 
     [Fact]

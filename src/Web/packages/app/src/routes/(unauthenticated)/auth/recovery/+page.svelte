@@ -4,14 +4,19 @@
   import { Button } from "#lib/components/ui/button/index.js";
   import { Input } from "#lib/components/ui/input/index.js";
   import { FormError, FormField } from "#lib/forms/index.js";
-  import { errorStatus } from "#lib/forms/submit-error.js";
+  import { redeemRetryMessage } from "#lib/components/auth/redeem-retry.svelte.js";
   import ShieldAlert from "@lucide/svelte/icons/shield-alert";
   import KeyRound from "@lucide/svelte/icons/key-round";
   import Loader2 from "@lucide/svelte/icons/loader-circle";
-  import { getAuthStatus, recoveryModeRedeem } from "#lib/api/generated/passkeys.generated.remote.js";
+  import {
+    getAuthStatus,
+    recoveryModeRedeem,
+  } from "#lib/api/generated/passkeys.generated.remote.js";
   import { goto, replaceState } from "$app/navigation";
   import { resolve } from "$app/paths";
+  import { recoveryEnrolmentAddress } from "#lib/navigation/recovery-enrolment.js";
   import { page } from "$app/state";
+  import { isHandedOffSession } from "#lib/components/auth/handed-off-session.js";
   import RecoveryNextStep from "#lib/components/auth/RecoveryNextStep.svelte";
   import LockedOutMembers from "#lib/components/members/LockedOutMembers.svelte";
 
@@ -28,8 +33,8 @@
   let codeRefused = $state(false);
 
   /**
-   * Spends the recovery code. It names the account itself, so nobody types a username here:
-   * the page that follows enrols onto whichever account the code was issued for.
+   * Spends the recovery code. It names the account itself, so nobody types a username here: the
+   * page that follows enrols onto whichever account the code was issued for.
    */
   async function redeem() {
     if (isRedeeming || !code.trim()) return;
@@ -40,12 +45,15 @@
     try {
       const { username } = await recoveryModeRedeem({ code: code.trim() });
 
-      await goto(resolve(`auth/recovery/passkey?${new URLSearchParams({ username: username ?? "" })}`), { replace: true });
-    } catch(err) {
-      codeRefused = errorStatus(err) !== 429;
-      errorMessage = codeRefused
-        ? "That recovery code or link has expired or was already used."
-        : "Too many attempts. Wait a minute, then try again.";
+      // eslint-disable-next-line svelte/no-navigation-without-resolve -- a resolved route plus its query
+      await goto(recoveryEnrolmentAddress(username ?? ""), { replace: true });
+    } catch (err) {
+      const retryReason = redeemRetryMessage(
+        err,
+        "Nocturne could not check the recovery code or link. Wait a minute and try again."
+      );
+      codeRefused = retryReason === null;
+      errorMessage = retryReason ?? "That recovery code or link has expired or was already used.";
     } finally {
       isRedeeming = false;
     }
@@ -72,7 +80,9 @@
 <div class="flex min-h-screen flex-col items-center justify-center gap-4 p-4">
   <Card.Root class="w-full max-w-md">
     <Card.Header class="text-center">
-      <div class="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-full bg-warning/10">
+      <div
+        class="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-full bg-warning/10"
+      >
         <ShieldAlert class="h-6 w-6 text-warning" />
       </div>
       <Card.Title class="text-xl">Recover your account</Card.Title>
@@ -84,11 +94,7 @@
 
     <Card.Content class="space-y-4">
       <form class="space-y-4" onsubmit={handleSubmit}>
-        <FormField
-          label="Recovery code from your administrator"
-          id="recovery-mode-code"
-          required
-        >
+        <FormField label="Recovery code from your administrator" id="recovery-mode-code" required>
           {#snippet control(field)}
             <Input
               {...field}
@@ -122,14 +128,13 @@
     </Card.Content>
 
     <Card.Footer class="justify-center">
-      <a
-        href={resolve('auth/login')}
-        class="text-xs text-muted-foreground hover:underline"
-      >Sign in with your own recovery code instead</a>
+      <a href={resolve("auth/login")} class="text-xs text-muted-foreground hover:underline">
+        Sign in with your own recovery code instead
+      </a>
     </Card.Footer>
   </Card.Root>
 
   {#if page.data.isAuthenticated}
-    <LockedOutMembers signInRequired={page.data.isHandedOffSession === true} />
+    <LockedOutMembers signInRequired={isHandedOffSession()} />
   {/if}
 </div>

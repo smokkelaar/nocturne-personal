@@ -21,13 +21,17 @@
   import { teamProblemMessages } from "#lib/teams/problem-messages.svelte.js";
   import TeamsUnavailable from "#lib/components/teams/TeamsUnavailable.svelte";
   import { FormError } from "#lib/forms/index.js";
+  import { inviteRetryMessage } from "#lib/components/auth/redeem-retry.svelte.js";
+  import RetryLinkButton from "#lib/components/auth/RetryLinkButton.svelte";
 
   interface Props {
     title: string;
     refused: boolean;
     token: string;
     /** The invite read; undefined when there is no token or the visitor is refused. */
-    invite: { readonly current: T | undefined; readonly error: unknown } | undefined;
+    invite:
+      | { readonly current: T | undefined; readonly error: unknown; refresh(): Promise<void> }
+      | undefined;
     accept: () => Promise<{ teamId?: string }>;
     /** Who invited the person and to what, for an invite they can accept. */
     invited: Snippet<[T]>;
@@ -39,15 +43,24 @@
 
   const invite = $derived(inviteQuery?.current);
 
+  const retryReason = $derived(inviteRetryMessage(inviteQuery?.error));
+
   const unusableReason = $derived.by(() => {
     if (!token) return "This link has no invite token. Check the link that you were given.";
     const err = inviteQuery?.error;
     if (!err) return null;
+    if (retryReason) return retryReason;
     if (errorStatus(err) === 404) {
       return "This invite link is not valid. Ask the manager who sent it for a new link.";
     }
-    if (errorStatus(err) === 403 && !isSignInRequired(err)) return "Your sign-in cannot join a team.";
-    return describeRemoteError(err, "This invite link cannot be used.", READ_SURFACE, teamProblemMessages());
+    if (errorStatus(err) === 403 && !isSignInRequired(err))
+      return "Your sign-in cannot join a team.";
+    return describeRemoteError(
+      err,
+      "This invite link cannot be used.",
+      READ_SURFACE,
+      teamProblemMessages()
+    );
   });
 
   let accepting = $state(false);
@@ -58,12 +71,14 @@
     acceptError = null;
     try {
       const accepted = await accept();
-      await goto(resolve("/(authenticated)/people/teams/[teamId]", { teamId: accepted.teamId ?? "" }));
+      await goto(
+        resolve("/(authenticated)/people/teams/[teamId]", { teamId: accepted.teamId ?? "" })
+      );
     } catch (err) {
       acceptError = describeSubmitError(
         err,
         "Could not accept the invite. Try again.",
-        teamProblemMessages(),
+        teamProblemMessages()
       );
     } finally {
       accepting = false;
@@ -80,29 +95,44 @@
       </Card.Header>
     {:else if accepting}
       <Card.Header class="space-y-1 text-center">
-        <div class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10">
+        <div
+          class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10"
+        >
           <Loader2 class="h-6 w-6 animate-spin text-primary" />
         </div>
         <Card.Title class="text-2xl font-bold">Joining...</Card.Title>
       </Card.Header>
     {:else if unusableReason}
-      <Card.Header class="space-y-1 text-center">
-        <div class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-destructive/10">
+      <Card.Header class="space-y-1 text-center" aria-live="polite">
+        <div
+          class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-destructive/10"
+        >
           <AlertTriangle class="h-6 w-6 text-destructive" />
         </div>
-        <Card.Title class="text-2xl font-bold">Invite unavailable</Card.Title>
+        <Card.Title class="text-2xl font-bold">
+          {retryReason ? "Could not open the invite" : "Invite unavailable"}
+        </Card.Title>
         <Card.Description>{unusableReason}</Card.Description>
       </Card.Header>
+      {#if retryReason}
+        <Card.Content>
+          <RetryLinkButton query={inviteQuery} class="w-full" size="lg" />
+        </Card.Content>
+      {/if}
     {:else if !invite}
       <Card.Header class="space-y-1 text-center">
-        <div class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10">
+        <div
+          class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10"
+        >
           <Loader2 class="h-6 w-6 animate-spin text-primary" />
         </div>
         <Card.Title class="text-2xl font-bold">Loading invite...</Card.Title>
       </Card.Header>
     {:else if invite.alreadyMember}
       <Card.Header class="space-y-1 text-center">
-        <div class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10">
+        <div
+          class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10"
+        >
           <Check class="h-6 w-6 text-primary" />
         </div>
         <Card.Title class="text-2xl font-bold">You are already a member</Card.Title>
@@ -121,7 +151,9 @@
       </Card.Content>
     {:else}
       <Card.Header class="space-y-1 text-center">
-        <div class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10">
+        <div
+          class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10"
+        >
           <UserPlus class="h-6 w-6 text-primary" />
         </div>
         <Card.Title class="text-2xl font-bold">{title}</Card.Title>

@@ -1,6 +1,8 @@
 <script lang="ts">
-  import SuccessBanner from "#lib/forms/SuccessBanner.svelte";
+  import { createMessageState } from "#lib/hooks/message-state.svelte.js";
+  import MessageBanner from "#lib/forms/MessageBanner.svelte";
   import { indexBy } from "#lib/utils/collections.js";
+  import { ReadFailed, ReadPending } from "#lib/components/shared/index.js";
   import { Button } from "#lib/components/ui/button/index.js";
   import * as Card from "#lib/components/ui/card/index.js";
   import { ConfirmDialog } from "#lib/components/ui/confirm-dialog/index.js";
@@ -9,7 +11,6 @@
   import Trash2 from "@lucide/svelte/icons/trash-2";
   import Check from "@lucide/svelte/icons/check";
   import X from "@lucide/svelte/icons/x";
-  import AlertTriangle from "@lucide/svelte/icons/triangle-alert";
   import LoaderCircle from "@lucide/svelte/icons/loader-circle";
   import Pencil from "@lucide/svelte/icons/pencil";
   import ConnectionTime from "#lib/components/connectors/ConnectionTime.svelte";
@@ -43,20 +44,13 @@
   let editLabel = $state("");
   let isSaving = $state<string | null>(null);
   let isRevoking = $state<string | null>(null);
-  let errorMessage = $state<string | null>(null);
-  let successMessage = $state<{ text: string; wash: boolean } | null>(null);
 
-  function clearMessages() {
-    setTimeout(() => {
-      successMessage = null;
-      errorMessage = null;
-    }, 3000);
-  }
+  const message = createMessageState({ clearAfterMs: 3000 });
 
   function startEdit(id: string, currentLabel: string | undefined) {
     editingId = id;
     editLabel = currentLabel ?? "";
-    errorMessage = null;
+    message.clear();
   }
 
   function cancelEdit() {
@@ -66,15 +60,13 @@
 
   async function saveRename(id: string) {
     isSaving = id;
-    errorMessage = null;
+    message.clear();
     try {
       await rename({ id, request: { label: editLabel.trim() || null } });
-      successMessage = { text: "Device renamed.", wash: true };
+      message.success("Device renamed.", { wash: true });
       editingId = null;
-      clearMessages();
     } catch (err) {
-      errorMessage = describeSubmitError(err, "Failed to rename device. Try again.");
-      clearMessages();
+      message.error(describeSubmitError(err, "Failed to rename device. Try again."));
     } finally {
       isSaving = null;
     }
@@ -82,14 +74,12 @@
 
   async function handleRevoke(id: string) {
     isRevoking = id;
-    errorMessage = null;
+    message.clear();
     try {
       await revoke(id);
-      successMessage = { text: "Device revoked.", wash: false };
-      clearMessages();
+      message.success("Device revoked.", { wash: false });
     } catch (err) {
-      errorMessage = describeSubmitError(err, "Failed to revoke device. Try again.");
-      clearMessages();
+      message.error(describeSubmitError(err, "Failed to revoke device. Try again."));
     } finally {
       isRevoking = null;
     }
@@ -100,25 +90,17 @@
   <Card.Header>
     <h2 class="font-semibold leading-none">Devices</h2>
     <Card.Description>
-      Apps registered to receive alerts and actuations, such as the desktop
-      Companion
+      Apps registered to receive alerts and actuations, such as the desktop Companion
     </Card.Description>
   </Card.Header>
   <Card.Content class="space-y-4">
-    {#if errorMessage}
-      <div
-        class="flex items-start gap-3 rounded-md border border-destructive/20 bg-destructive/5 p-3"
-      >
-        <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
-        <p class="text-sm text-destructive">{errorMessage}</p>
-      </div>
-    {/if}
+    <MessageBanner message={message.current} />
 
-    {#if successMessage}
-      <SuccessBanner wash={successMessage.wash}>{successMessage.text}</SuccessBanner>
-    {/if}
-
-    {#if devices.length === 0}
+    {#if devicesQuery.current === undefined && devicesQuery.error}
+      <ReadFailed compact message="Could not load the devices. Reload the page to try again." />
+    {:else if devicesQuery.current === undefined}
+      <ReadPending />
+    {:else if devices.length === 0}
       <p class="text-sm text-muted-foreground">
         No registered devices. A paired app, such as the Companion, shows here.
       </p>
@@ -206,8 +188,7 @@
                       </Button>
                     {/snippet}
                     {#snippet description()}
-                      Revoke this device? It will stop receiving alerts until
-                      it re-registers.
+                      Revoke this device? It will stop receiving alerts until it re-registers.
                     {/snippet}
                   </ConfirmDialog>
                 {/if}
@@ -234,11 +215,7 @@
             {/if}
 
             <p class="flex flex-wrap gap-x-4 gap-y-0.5 text-sm text-muted-foreground">
-              <ConnectionTime
-                label="Last seen"
-                at={device.lastSeenAt}
-                now={now.current}
-              />
+              <ConnectionTime label="Last seen" at={device.lastSeenAt} now={now.current} />
               <span>
                 {#if device.appName}
                   Paired through {device.appName}

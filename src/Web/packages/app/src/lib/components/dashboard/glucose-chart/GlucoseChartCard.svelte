@@ -1,14 +1,9 @@
 <script lang="ts">
+  import { page } from "$app/state";
   import { lazyComponent } from "#lib/utils/lazy-component.svelte.js";
   import { findNearbyEntries } from "./engine/nearby-entries";
   import type { EntryRecord } from "#lib/constants/entry-categories.js";
-  import {
-    Card,
-    CardContent,
-    CardHeader,
-    CardTitle,
-  } from "#lib/components/ui/card/index.js";
-  import { Button } from "#lib/components/ui/button/index.js";
+  import { Card, CardContent, CardHeader, CardTitle } from "#lib/components/ui/card/index.js";
   import { Badge } from "#lib/components/ui/badge/index.js";
   import { IsMobile } from "#lib/hooks/is-mobile.svelte.js";
   import { getRealtimeStore } from "#lib/stores/realtime-store.svelte.js";
@@ -31,30 +26,38 @@
   } from "#lib/stores/appearance-store.svelte.js";
   import {
     GlucoseChartView,
+    PredictionDisplayMode as ForecastMode,
     createLegendState,
+    forecastFor,
     plotPadding,
-    type TransformedChartData,
   } from "@nocturne/charts";
   import PredictionSettings from "../PredictionSettings.svelte";
   import MiniOverviewChart from "../MiniOverviewChart.svelte";
   import ZoomIndicator from "./ZoomIndicator.svelte";
+  import type { ChartRead } from "#lib/utils/chart-read.js";
+  import type { ChartDataEngineOptions } from "./engine/chart-data-engine.svelte";
   import { createChartDataEngine } from "./engine/chart-data-engine.svelte";
   import { createPointInspection, syncInspectionDialogs } from "./engine/point-inspection.svelte";
-  import type { PredictionData } from "#lib/api/predictions.remote.js";
+  import { getPredictionStatus, type PredictionData } from "#lib/api/predictions.remote.js";
+  import ForecastOffNote from "#lib/components/shared/ForecastOffNote.svelte";
+  import { activeProfileManager } from "#lib/utils/profile-manager.svelte.js";
   import { PrintMode } from "#lib/components/charts/print/print-mode.svelte.js";
-  import { openDayInReview } from "./day-in-review";
-  import { glucoseChartLabels } from "./chart-labels.svelte";
+  import { chartTimeHref } from "./day-in-review";
+  import { basalMayBeHidden, glucoseChartLabels } from "./chart-labels.svelte";
   import ChartEntryActions from "./ChartEntryActions.svelte";
   import { canLogEvents } from "#lib/components/entries/can-log-events.js";
   import { afterNextPaint } from "#lib/utils/after-next-paint.js";
   import { chartFormat } from "#lib/utils/formatting.js";
+  import { getRecordZone } from "#lib/hooks/record-zone.svelte.js";
   import { writePlotSize } from "./plot-size";
 
   interface Props {
     dateRange?: { from: Date | string; to: Date | string };
-    initialChartData?: TransformedChartData | null;
-    initialWindowStart?: number;
-    streamedHistoricalData?: Promise<TransformedChartData | null>;
+    initialChartData?: ChartRead | null;
+    /** Whether `initialChartData` is still on its way behind the page. */
+    initialDataPending?: boolean;
+    /** Reads the chart's window, for a page that may hold its answer already. */
+    readChartData?: ChartDataEngineOptions["readChartData"];
     externalPredictionData?: PredictionData | null;
     showPredictions?: boolean;
     /** Whether forecasts can be made, as the server found when it rendered the page. */
@@ -65,27 +68,31 @@
     /** Draw fixed examples without API reads, record editing or persisted preferences. */
     staticData?: boolean;
     /**
-     * While true the main plot is left undrawn in its reserved space, and it is drawn a frame
-     * after this turns false. The dashboard holds it until the realtime store's current reading
-     * has landed: the plot is the costliest thing on the page to draw, so drawn in the same
-     * task it delays the current reading's paint behind it.
+     * While true the main plot is left undrawn in its reserved space, and it is drawn a frame after
+     * this turns false. The dashboard holds it until the realtime store's current reading has
+     * landed: the plot is the costliest thing on the page to draw, so drawn in the same task it
+     * delays the current reading's paint behind it.
      */
     deferDrawing?: boolean;
     glucoseUnits?: GlucoseUnits;
     /**
-     * The server's rendering of the plot (`#lib/server/plot-snapshot.js`), shown until the live plot
-     * is drawn.
+     * The server's rendering of the plot (`#lib/server/plot-snapshot.js`), shown until the live
+     * plot is drawn.
      */
     plotSnapshot?: string | null;
     /** Keep the plot's size where the server reads it, to render the next document's snapshot. */
     recordsPlotSize?: boolean;
+    /** The legend's toggles, for a page whose charts share them; the chart's own when left out. */
+    legend?: ReturnType<typeof createLegendState>;
+    /** Heads the card in place of "Blood glucose". */
+    title?: string;
   }
 
   let {
     dateRange,
     initialChartData,
-    initialWindowStart,
-    streamedHistoricalData,
+    initialDataPending = false,
+    readChartData,
     externalPredictionData,
     showPredictions = true,
     initialPredictionsAvailable,
@@ -97,12 +104,19 @@
     glucoseUnits,
     plotSnapshot,
     recordsPlotSize = false,
+    legend = createLegendState(),
+    title,
   }: Props = $props();
 
   const realtimeStore = getRealtimeStore();
+  const zone = getRecordZone();
 
   // svelte-ignore state_referenced_locally
   let plotDrawn = $state(!deferDrawing);
+  // True until the first live plot is complete, and never again: a plot mounted later, as after
+  // printing, must not have the page load's picture over it.
+  // svelte-ignore state_referenced_locally
+  let awaitingFirstPlot = $state(!plotDrawn);
   $effect(() => {
     if (deferDrawing || plotDrawn) return;
     // Whatever ended the deferral paints before the plot is drawn.
@@ -148,47 +162,60 @@
   });
 
   const chartPadding = $derived(
-    nightscout
-      ? { left: 0, right: 0, top: 0, bottom: 30 }
-      : plotPadding(compact, print.active)
+    nightscout ? { left: 0, right: 0, top: 0, bottom: 30 } : plotPadding(compact, print.active)
   );
 
-
   $effect(() => {
-    if (!recordsPlotSize || print.active || plotWidth === 0 || plotHeight === 0 || cardWidth === 0) return;
+    if (!recordsPlotSize || print.active || plotWidth === 0 || plotHeight === 0 || cardWidth === 0)
+      return;
     writePlotSize({ width: plotWidth, height: plotHeight, compact });
   });
 
   // ===== ENGINE =====
   const engine = createChartDataEngine({
-    get dateRange() { return dateRange; },
-    get focusHours() { return defaultFocusHours; },
-    get initialChartData() { return initialChartData; },
-    get initialWindowStart() { return initialWindowStart; },
-    get streamedHistoricalData() { return streamedHistoricalData; },
-    get externalPredictionData() { return externalPredictionData; },
-    get enablePredictions() { return showPredictions; },
-    get initialPredictionsAvailable() { return initialPredictionsAvailable; },
-    get demoMode() { return demoMode; },
-    get staticData() { return staticData; },
+    get dateRange() {
+      return dateRange;
+    },
+    get focusHours() {
+      return defaultFocusHours;
+    },
+    get initialChartData() {
+      return initialChartData;
+    },
+    get initialDataPending() {
+      return initialDataPending;
+    },
+    get readChartData() {
+      return readChartData;
+    },
+    get externalPredictionData() {
+      return externalPredictionData;
+    },
+    get enablePredictions() {
+      return showPredictions;
+    },
+    get staticData() {
+      return staticData;
+    },
+    get initialPredictionsAvailable() {
+      return initialPredictionsAvailable;
+    },
   });
 
   // ===== POINT INSPECTION =====
   const inspection = createPointInspection(
     engine.finders,
-    () => engine.glucoseData,
     {
       iobData: () => engine.iobData,
-      noInsulinActionTime: () => engine.noInsulinActionTime,
+      iobMissingSettings: () => engine.iobMissingSettings,
+      cobMissingSettings: () => engine.cobMissingSettings,
       cobData: () => engine.cobData,
       basalData: () => engine.basalData,
     },
     () => glucoseUnits,
     canLogEvents,
+    () => basalMayBeHidden(page.data)
   );
-
-  // ===== LEGEND STATE =====
-  const legend = createLegendState();
 
   // ===== BRUSH / ZOOM =====
   let brushDomain = $state<[Date, Date] | null>(null);
@@ -217,15 +244,29 @@
   // A printed report is a record of what happened; a forecast made at print
   // time is not part of it.
   const effectiveShowPredictions = $derived(
-    showPredictions && engine.effectiveShowPredictions && !print.active,
+    showPredictions && engine.effectiveShowPredictions && !print.active
   );
+  let predictionModeValue = $state(predictionDisplayMode.current);
+  const predictionOptions = $derived({
+    show: effectiveShowPredictions,
+    displayMode: staticData ? predictionModeValue : predictionDisplayMode.current,
+    enabled: staticData || predictionEnabled.current,
+  });
 
   // The controls' line is held until the prediction status says nothing will fill it.
   const reservePredictionControls = $derived(
-    showPredictions && engine.predictionAvailability !== "unavailable",
+    showPredictions && engine.predictionAvailability !== "unavailable"
   );
 
-  let predictionModeValue = $state(predictionDisplayMode.current);
+  // The engine reads the same status on mount, so this shares its request. A forecast the caller
+  // draws (the APS one) is not the server forecast the status speaks for.
+  const forecastOff = $derived(
+    effectiveShowPredictions &&
+      externalPredictionData === undefined &&
+      engine.predictionAvailability === "available"
+      ? (getPredictionStatus({}).current?.missingSetting ?? null)
+      : null
+  );
 
   function handlePredictionModeChange(value: PredictionDisplayMode) {
     if (value && value !== predictionModeValue) {
@@ -239,7 +280,15 @@
 
   function findAllNearbyEntries(time: Date): EntryRecord[] {
     return findNearbyEntries(
-      [...engine.bolusMarkers, ...engine.carbMarkers, ...engine.deviceEventMarkers],
+      [
+        ...engine.bolusMarkers,
+        ...engine.carbMarkers,
+        ...engine.deviceEventMarkers,
+        ...engine.basalInjectionMarkers.map(({ id, time: at }) => ({ treatmentId: id, time: at })),
+        ...engine.notes
+          .filter((note) => note.standsAlone)
+          .map(({ id, time: at }) => ({ treatmentId: id, time: at })),
+      ],
       time,
       (id) => realtimeStore.findEntryByTreatmentId(id)
     );
@@ -255,31 +304,25 @@
   }
 
   // ===== MINI OVERVIEW DATA =====
-  const miniPredictionData = $derived.by(() => {
-    if (!effectiveShowPredictions || !engine.predictionData?.curves?.main) {
-      return null;
-    }
-    return engine.predictionData.curves.main.map((p) => ({
-      time: new Date(p.timestamp),
-      value: p.value,
-    }));
-  });
-
+  const miniForecast = $derived(
+    forecastFor(predictionOptions, engine.predictionData, ForecastMode.Main) ?? []
+  );
+  const miniAxisMax = $derived(engine.glucoseAxisMaxOver(engine.fullXDomain, miniForecast));
   const miniSelectedDomain = $derived<[Date, Date]>(
     brushDomain ?? [
       engine.displayDateRangeWithPredictions.from,
       engine.displayDateRangeWithPredictions.to,
-    ],
+    ]
   );
 
   const glucoseInspectionDialog = lazyComponent(
-    () => import("./dialogs/GlucoseInspectionDialog.svelte"),
+    () => import("./dialogs/GlucoseInspectionDialog.svelte")
   );
   const deliveryInspectionDialog = lazyComponent(
-    () => import("./dialogs/DeliveryInspectionDialog.svelte"),
+    () => import("./dialogs/DeliveryInspectionDialog.svelte")
   );
   const treatmentInspectionDialog = lazyComponent(
-    () => import("./dialogs/TreatmentInspectionDialog.svelte"),
+    () => import("./dialogs/TreatmentInspectionDialog.svelte")
   );
   syncInspectionDialogs(() => inspection, {
     glucose: glucoseInspectionDialog,
@@ -288,49 +331,61 @@
   });
 </script>
 
+{#snippet snapshot()}
+  <div
+    class="first-reading h-full w-full overflow-hidden"
+    data-testid="plot-snapshot"
+    aria-hidden="true"
+  >
+    <!-- eslint-disable-next-line svelte/no-at-html-tags -- the server's own render of this chart's components, no user input -->
+    {@html plotSnapshot}
+  </div>
+{/snippet}
+
 {#snippet chartBody()}
   {#if !nightscout}
     <CardHeader class="pb-2 px-1 @2xl/chart-card:px-6">
       <div class="flex items-center justify-between flex-wrap gap-2">
         <CardTitle class="flex items-center gap-2">
-          Blood glucose
+          {#if title}{title}{:else}Blood glucose{/if}
           {#if displayDemoMode}
-            <Badge variant="demo">
-              Demo
-            </Badge>
-        {/if}
-      </CardTitle>
+            <Badge variant="demo">Demo</Badge>
+          {/if}
+        </CardTitle>
 
-      <!-- Until the prediction status says there is nothing to show, this slot holds the
+        <!-- Until the prediction status says there is nothing to show, this slot holds the
            controls' space whether or not they render, so the plot does not move when the status
            arrives: min-h-8 is the segmented xs toggle's height (h-7 items in a p-0.5 track), and
            below @lg the controls do not fit beside the title, so the slot takes its own line. -->
-      <div
-        data-testid="prediction-controls"
-        class="flex items-center gap-2 print:hidden {reservePredictionControls
-          ? 'min-h-8 basis-full @lg:basis-auto'
-          : ''}"
-      >
-        {#if staticData}
-          <Button variant="outline" size="sm" onclick={() => handlePredictionModeChange(predictionModeValue === "lines" ? "cone" : "lines")}>{predictionModeValue === "lines" ? "Cone" : "Lines"}</Button>
-        {:else}
-        <PredictionSettings
-          showPredictions={effectiveShowPredictions}
-          predictionMode={predictionModeValue}
-          onPredictionModeChange={handlePredictionModeChange}
-        />
-        {/if}
+        <div
+          data-testid="prediction-controls"
+          class="flex items-center gap-2 print:hidden {reservePredictionControls
+            ? 'min-h-8 basis-full @lg:basis-auto'
+            : ''}"
+        >
+          {#if forecastOff}
+            <ForecastOffNote
+              setting={forecastOff}
+              profileManager={activeProfileManager}
+              class="text-xs text-muted-foreground"
+            />
+          {:else}
+            <PredictionSettings
+              showPredictions={effectiveShowPredictions}
+              predictionMode={predictionModeValue}
+              onPredictionModeChange={handlePredictionModeChange}
+              preview={staticData}
+            />
+          {/if}
+        </div>
       </div>
-    </div>
-  </CardHeader>
+    </CardHeader>
   {/if}
 
   <!-- The bare plot reaches into the page's gutter only while <main> is phone-width, where
        pages pad p-3: a narrow chart on a wide page, e.g. a clock builder preview, stays in
        its box. -->
-  <CardContent
-    class={nightscout ? "p-0" : "p-0 @max-md/main:-mx-2 @2xl/chart-card:p-2"}
-  >
+  <CardContent class={nightscout ? "p-0" : "p-0 @max-md/main:-mx-2 @2xl/chart-card:p-2"}>
     <ZoomIndicator {isZoomed} brushXDomain={brushDomain} onResetZoom={resetZoom} />
 
     <GlucoseChartView
@@ -339,14 +394,17 @@
       {legend}
       glucoseUnits={glucoseUnits ?? glucoseUnitsPreference.current}
       rangePalette={glucoseRangePalette.current}
-      labels={glucoseChartLabels()}
-      format={chartFormat()}
+      labels={glucoseChartLabels(basalMayBeHidden(page.data))}
+      format={{ ...chartFormat(), timeZone: zone.current }}
       printing={print.active}
       padding={chartPadding}
       {brushDomain}
       heightClass={heightClass ?? (nightscout ? "h-(--ns-focus-height)" : undefined)}
       variant={nightscout ? "nightscout" : "default"}
       draw={plotDrawn}
+      scheduleStep={awaitingFirstPlot ? afterNextPaint : undefined}
+      onDrawn={() => (awaitingFirstPlot = false)}
+      placeholder={awaitingFirstPlot && plotSnapshot ? snapshot : undefined}
       bind:plotWidth
       bind:plotHeight
       appearance={{
@@ -358,34 +416,21 @@
         areaMode: chartAreaMode.current,
         areaOpacity: chartAreaOpacity.current,
       }}
-      predictions={{
-        show: effectiveShowPredictions,
-        displayMode: staticData ? predictionModeValue : predictionDisplayMode.current,
-        enabled: staticData || predictionEnabled.current,
-      }}
+      predictions={predictionOptions}
       onMarkerClick={handleMarkerClick}
-      onTimeClick={staticData ? undefined : openDayInReview}
+      timeHref={chartTimeHref()}
     >
-      {#snippet placeholder()}
-        {#if plotSnapshot}
-          <div class="h-full w-full overflow-hidden" data-testid="plot-snapshot" aria-hidden="true">
-            <!-- eslint-disable-next-line svelte/no-at-html-tags -- the server's own render of this chart's components, no user input -->
-            {@html plotSnapshot}
-          </div>
-        {/if}
-      {/snippet}
       {#snippet belowPlot()}
-        {#if engine.glucoseData.length > 0 && engine.thresholds.glucoseYMax !== null}
+        {#if engine.glucoseData.length > 0}
           <MiniOverviewChart
             variant={nightscout ? "nightscout" : "default"}
             data={engine.glucoseData}
             fullXDomain={[engine.fullXDomain.from, engine.fullXDomain.to]}
             selectedXDomain={miniSelectedDomain}
-            yDomain={[0, engine.thresholds.glucoseYMax]}
+            yDomain={[0, miniAxisMax]}
             expanded={true}
             onSelectionChange={(domain) => handleMiniChartBrush(domain)}
-            predictionData={miniPredictionData}
-            showPredictions={effectiveShowPredictions && (staticData || predictionEnabled.current)}
+            forecast={miniForecast}
             {isZoomed}
             thresholds={engine.thresholds}
             lineColorMode={chartLineColorMode.current}
@@ -417,7 +462,7 @@
       {@render chartBody()}
     </div>
   {:else}
-    <Card bareWhenNarrow class="@container">
+    <Card bareWhenNarrow size="compactPrint" class="@container">
       {@render chartBody()}
     </Card>
   {/if}
@@ -426,32 +471,38 @@
 <!-- The picker step of point inspection, marker disambiguation, and the entry editor. -->
 <ChartEntryActions bind:this={entryActions} {inspection} findNearby={findAllNearbyEntries} />
 
-{#if inspection.timestamp && inspection.glucosePoint && inspection.context}
+{#if inspection.timestamp && inspection.context}
   {#if glucoseInspectionDialog.component}
     <glucoseInspectionDialog.component
       {glucoseUnits}
       bind:open={glucoseInspectionDialog.open}
       timestamp={inspection.timestamp}
-      glucoseValue={inspection.glucosePoint.sgv}
-      glucoseColor={inspection.glucosePoint.color}
+      glucoseValue={inspection.glucosePoint?.sgv}
+      outsideSensorRange={inspection.glucosePoint?.outsideSensorRange}
+      glucoseColor={inspection.glucosePoint?.color}
+      invalid={inspection.glucosePoint?.invalid}
+      direction={inspection.glucosePoint?.direction}
       previousGlucoseValue={inspection.context.previousGlucoseValue}
+      minutesSincePrevious={inspection.context.minutesSincePrevious}
       dataSource={inspection.context.dataSource}
       glucoseData={engine.glucoseData}
-      highThreshold={engine.thresholds.high}
-      lowThreshold={engine.thresholds.low}
+      thresholds={engine.thresholds}
       iob={inspection.context.iob}
-      noInsulinActionTime={inspection.context.noInsulinActionTime}
+      iobMissingSettings={inspection.context.iobMissingSettings}
+      cobMissingSettings={inspection.context.cobMissingSettings}
       cob={inspection.context.cob}
       basalRate={inspection.context.basalRate}
       scheduledBasalRate={inspection.context.scheduledBasalRate}
       basalOrigin={inspection.context.basalOrigin}
+      basalCountedByBolus={inspection.context.basalCountedByBolus}
       pumpMode={inspection.context.pumpMode}
       overrideState={inspection.context.overrideState}
       profileName={inspection.context.profileName}
       activityStates={inspection.context.activityStates}
-      hasDeliveryContext={inspection.context.basalRate != null}
-      hasTreatmentContext={inspection.context.nearbyBolus != null ||
-        inspection.context.nearbyCarbs != null}
+      hasDeliveryContext={inspection.context.basalOrigin != null}
+      hasTreatmentContext={
+        inspection.context.nearbyBolus != null || inspection.context.nearbyCarbs != null
+      }
       onClose={closeAllInspections}
       onNavigateDelivery={() => inspection.navigateTo("delivery")}
       onNavigateTreatment={() => inspection.navigateTo("treatment")}
@@ -466,20 +517,22 @@
       basalRate={inspection.context.basalRate}
       scheduledBasalRate={inspection.context.scheduledBasalRate}
       basalOrigin={inspection.context.basalOrigin}
+      basalCountedByBolus={inspection.context.basalCountedByBolus}
       pumpMode={inspection.context.pumpMode}
       overrideState={inspection.context.overrideState}
       profileName={inspection.context.profileName}
       activityStates={inspection.context.activityStates}
       iob={inspection.context.iob}
-      noInsulinActionTime={inspection.context.noInsulinActionTime}
+      iobMissingSettings={inspection.context.iobMissingSettings}
+      cobMissingSettings={inspection.context.cobMissingSettings}
       isStaleBasal={inspection.context.isStaleBasal}
       dataSource={inspection.context.dataSource}
       glucoseData={engine.glucoseData}
-      highThreshold={engine.thresholds.high}
-      lowThreshold={engine.thresholds.low}
+      thresholds={engine.thresholds}
       hasGlucoseContext={true}
-      hasTreatmentContext={inspection.context.nearbyBolus != null ||
-        inspection.context.nearbyCarbs != null}
+      hasTreatmentContext={
+        inspection.context.nearbyBolus != null || inspection.context.nearbyCarbs != null
+      }
       onClose={closeAllInspections}
       onNavigateGlucose={() => inspection.navigateTo("glucose")}
       onNavigateTreatment={() => inspection.navigateTo("treatment")}
@@ -494,19 +547,21 @@
       bolusInsulin={inspection.context.nearbyBolus?.insulin}
       bolusType={inspection.context.nearbyBolus?.bolusType}
       bolusDataSource={inspection.context.nearbyBolus?.dataSource}
+      extendedPartInBasal={legend.basal && inspection.context.nearbyBolus?.extendedPartInBasal}
       carbGrams={inspection.context.nearbyCarbs?.carbs}
       carbLabel={inspection.context.nearbyCarbs?.label}
       carbMealPeriod={inspection.context.nearbyCarbs?.mealPeriod}
       carbDataSource={inspection.context.nearbyCarbs?.dataSource}
       iob={inspection.context.iob}
-      noInsulinActionTime={inspection.context.noInsulinActionTime}
+      iobMissingSettings={inspection.context.iobMissingSettings}
+      cobMissingSettings={inspection.context.cobMissingSettings}
       cob={inspection.context.cob}
-      glucoseValue={inspection.glucosePoint.sgv}
+      glucoseValue={inspection.glucosePoint?.invalid ? undefined : inspection.glucosePoint?.sgv}
+      outsideSensorRange={inspection.glucosePoint?.outsideSensorRange}
       glucoseData={engine.glucoseData}
-      highThreshold={engine.thresholds.high}
-      lowThreshold={engine.thresholds.low}
+      thresholds={engine.thresholds}
       hasGlucoseContext={true}
-      hasDeliveryContext={inspection.context.basalRate != null}
+      hasDeliveryContext={inspection.context.basalOrigin != null}
       onClose={closeAllInspections}
       onNavigateGlucose={() => inspection.navigateTo("glucose")}
       onNavigateDelivery={() => inspection.navigateTo("delivery")}

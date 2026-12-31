@@ -13,22 +13,14 @@
 </script>
 
 {#if help}
-  <section
-    class="rounded-xl border bg-card p-6 space-y-3"
-    aria-labelledby="help-preferences-title"
-  >
-    <h2
-      id="help-preferences-title"
-      class="flex items-center gap-2 font-semibold"
-    >
+  <section class="rounded-xl border bg-card p-6 space-y-3" aria-labelledby="help-preferences-title">
+    <h2 id="help-preferences-title" class="flex items-center gap-2 font-semibold">
       <BookOpen class="size-5" />Documentation & help
     </h2>
     <p class="text-sm text-muted-foreground">
       Choose how to access page help. This preference is saved in this browser.
     </p>
-    <label class="block text-sm font-medium" for="help-visibility">
-      Help visibility
-    </label>
+    <label class="block text-sm font-medium" for="help-visibility">Help visibility</label>
     <Select.Root
       type="single"
       value={help.mode}
@@ -49,12 +41,8 @@
         <Select.Item value="hidden">Hidden</Select.Item>
       </Select.Content>
     </Select.Root>
-    <p class="text-sm text-muted-foreground">
-      When hidden, help can always be enabled again here.
-    </p>
-    <label class="block text-sm font-medium" for="help-layout">
-      Documentation layout
-    </label>
+    <p class="text-sm text-muted-foreground">When hidden, help can always be enabled again here.</p>
+    <label class="block text-sm font-medium" for="help-layout">Documentation layout</label>
     <Select.Root
       type="single"
       value={help.layout}
@@ -73,19 +61,17 @@
     </Select.Root>
     <p class="text-sm text-muted-foreground">
       {#if help.layout === "drawer"}
-        Opens like a transparent book from the boundary between menu and page. Your existing navigation stays in place and browses documentation while help is open.
+        Opens like a transparent book from the boundary between menu and page. Your existing
+        navigation stays in place and browses documentation while help is open.
       {:else if help.layout === "right"}
-        Opens a narrower drawer on the right, with guide navigation inside the
-        panel.
+        Opens a narrower drawer on the right, with guide navigation inside the panel.
       {:else if help.layout === "alongside"}
-        Keeps the page usable beside its guide. On smaller screens, opens a
-        full-width drawer.
+        Keeps the page usable beside its guide. On smaller screens, opens a full-width drawer.
       {:else}
-        Replaces the page content temporarily and uses the existing menu for
-        documentation.
+        Replaces the page content temporarily and uses the existing menu for documentation.
       {/if}
-      Close help with the book beside Nocturne, the close button, or Escape. Your
-      page and its inputs stay in place.
+      Close help with the book beside Nocturne, the close button, or Escape. Your page and its
+      inputs stay in place.
     </p>
     <HelpAppearanceControls />
   </section>

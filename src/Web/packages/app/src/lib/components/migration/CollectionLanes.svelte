@@ -1,8 +1,12 @@
 <script lang="ts">
-  import { formatNumber } from "#lib/utils/formatting.js";
+  import { formatNumber, typedPercent } from "#lib/utils/formatting.js";
   import { plural } from "#lib/utils/plural.js";
   import { SkippedRecordsNote } from "#lib/components/shared/index.js";
   import type { CollectionProgress } from "#lib/api/index.js";
+  import {
+    collectionFailureText,
+    collectionSkipText,
+  } from "#lib/migration/migration-failure-copy.svelte.js";
   import Database from "@lucide/svelte/icons/database";
   import Upload from "@lucide/svelte/icons/upload";
   import Users from "@lucide/svelte/icons/users";
@@ -48,14 +52,17 @@
         migrated: col.documentsMigrated ?? 0,
         failed: col.documentsFailed ?? 0,
         pct: Math.round(col.progressPercentage ?? 0),
-        failureReason: col.failureReason ?? null,
-        skippedReason: col.skippedReason ?? null,
-        isDone: isComplete && !col.failureReason && !col.skippedReason,
+        failureReason: col.failureCause ? collectionFailureText(col.failureCause) : null,
+        skippedReason: col.skipCause ? collectionSkipText(col.skipCause) : null,
+        isDone: isComplete && !col.failureCause && !col.skipCause,
         isActive: !isComplete && key === currentCollection,
         // The source gave no count, so there is no share to show until the pull ends.
         isUncounted: !isComplete && total === 0,
         skippedDeleted: col.recordsSkippedDeleted ?? 0,
         skippedUnsupported: col.documentsSkippedUnsupported ?? 0,
+        skippedEmptyDoses: col.documentsSkippedEmptyDose ?? 0,
+        dosesNotTaken: col.dosesNotTaken ?? 0,
+        skippedUndated: col.documentsSkippedUndated ?? 0,
       };
     })
   );
@@ -64,10 +71,7 @@
 <ul class="flex flex-col divide-y">
   {#each lanes as lane (lane.key)}
     {@const touched = lane.isDone || lane.isActive || lane.migrated > 0}
-    <li
-      class="flex flex-col gap-2 py-3"
-      data-testid="collection-lane-{lane.key}"
-    >
+    <li class="flex flex-col gap-2 py-3" data-testid="collection-lane-{lane.key}">
       <div class="grid grid-cols-[auto_1fr_auto] gap-3 items-center">
         <lane.icon
           class="size-4 {touched ? 'text-primary' : 'text-muted-foreground'}"
@@ -104,10 +108,13 @@
             <Check class="h-4 w-4 text-primary" aria-label="Complete" />
           {:else if lane.isUncounted}
             {#if lane.isActive}
-              <Loader2 class="h-4 w-4 animate-spin text-muted-foreground" aria-label="In progress" />
+              <Loader2
+                class="h-4 w-4 animate-spin text-muted-foreground"
+                aria-label="In progress"
+              />
             {/if}
           {:else}
-            <span class="font-mono text-xs text-muted-foreground">{lane.pct}%</span>
+            <span class="font-mono text-xs text-muted-foreground">{typedPercent(lane.pct)}</span>
           {/if}
         </div>
       </div>
@@ -130,6 +137,9 @@
       <SkippedRecordsNote
         deleted={lane.skippedDeleted}
         unsupported={lane.skippedUnsupported}
+        emptyDoses={lane.skippedEmptyDoses}
+        dosesNotTaken={lane.dosesNotTaken}
+        undated={lane.skippedUndated}
         class="text-xs text-muted-foreground"
       />
 

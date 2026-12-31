@@ -1,4 +1,6 @@
+using Nocturne.Infrastructure.Outbound;
 using System.Text.Json;
+using Nocturne.API.Services.Caching;
 using Nocturne.API.Services.Migration;
 using Nocturne.API.Services.Platform;
 using Nocturne.Core.Contracts.Auth;
@@ -61,6 +63,7 @@ public class UnitsAndTimezoneService(
     IConnectorConfigurationService connectorConfigurations,
     IMigrationJobService migrations,
     ICacheService cache,
+    CacheFlights flights,
     ILogger<UnitsAndTimezoneService> logger) : IUnitsAndTimezoneService
 {
     /// <summary>The connector onboarding saves a Nightscout instance under.</summary>
@@ -93,7 +96,7 @@ public class UnitsAndTimezoneService(
         await subjects.UpdateAsync(ownerSubjectId, new SubjectEdit(Preferences: preferences.Serialize()), ct);
 
         await tenants.SetDefaultGlucoseUnitsAsync(tenantId, glucoseUnits, ct);
-        await cache.RemoveByPatternAsync(StatusService.SystemStatusCacheKey(tenantId.ToString()) + "*", ct);
+        await flights.RemoveByPatternAsync(cache, StatusService.SystemStatusCacheKey(tenantId.ToString()) + "*", ct);
 
         var record = await patientRecords.GetOrCreateAsync(ct);
         record.Timezone = timezone;
@@ -108,6 +111,7 @@ public class UnitsAndTimezoneService(
         if (string.IsNullOrEmpty(source?.Url))
             return (null, false);
 
+        using var reach = PrivateAddressPermit.Enter(source.ApprovedOrigins);
         try
         {
             return (await migrations.ReadDisplaySettingsAsync(source.Url, source.ApiSecret, ct), false);

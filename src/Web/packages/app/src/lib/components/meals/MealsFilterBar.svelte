@@ -1,4 +1,5 @@
 <script lang="ts">
+  import TimeZoneLine from "#lib/components/shared/TimeZoneLine.svelte";
   import DateRangePicker from "#lib/components/ui/date-range-picker.svelte";
   import { Button } from "#lib/components/ui/button/index.js";
   import { Input } from "#lib/components/ui/input/index.js";
@@ -57,20 +58,17 @@
     return uniqueFoods.filter((food) => food.toLowerCase().includes(search));
   });
 
-  const hasActiveFilters = $derived(
-    searchQuery.trim() !== "" || selectedFoods.length > 0
-  );
+  const hasActiveFilters = $derived(searchQuery.trim() !== "" || selectedFoods.length > 0);
 </script>
 
 <Card.Root>
   <Card.Content class="@container space-y-4 p-4">
     <!-- Row 1: Date picker inline -->
     <DateRangePicker defaultDays={1} onDateChange={handleDateChange} />
+    <TimeZoneLine />
 
     <!-- Row 2: All filter controls -->
-    <div
-      class="flex flex-col gap-4 @lg:flex-row @lg:items-center @lg:justify-between"
-    >
+    <div class="flex flex-col gap-4 @lg:flex-row @lg:items-center @lg:justify-between">
       <!-- Left side: All/Unattributed, Search, Food filter -->
       <div class="flex flex-wrap items-center gap-2">
         <!-- All/Unattributed toggle -->
@@ -98,11 +96,7 @@
 
         <!-- Search -->
         <div class="flex-1 min-w-[200px] max-w-sm">
-          <Input
-            type="text"
-            placeholder="Search meals..."
-            bind:value={searchQuery}
-          />
+          <Input type="text" placeholder="Search meals..." bind:value={searchQuery} />
         </div>
 
         <!-- Food Name Filter -->
@@ -122,10 +116,7 @@
           </Popover.Trigger>
           <Popover.Content class="w-[280px] p-0" align="start">
             <Command.Root shouldFilter={false}>
-              <Command.Input
-                placeholder="Search foods..."
-                bind:value={foodFilterSearch}
-              />
+              <Command.Input placeholder="Search foods..." bind:value={foodFilterSearch} />
               <Command.List class="max-h-[200px]">
                 <Command.Empty>No foods found.</Command.Empty>
                 <Command.Group>
@@ -154,12 +145,7 @@
               </Command.List>
               {#if selectedFoods.length > 0}
                 <div class="border-t p-2">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    class="w-full"
-                    onclick={clearFoodFilter}
-                  >
+                  <Button variant="ghost" size="sm" class="w-full" onclick={clearFoodFilter}>
                     <X class="mr-2 h-3 w-3" />
                     Clear filter
                   </Button>
@@ -198,11 +184,7 @@
         {/each}
 
         {#if searchQuery.trim()}
-          <Badge
-            variant="outline"
-            onremove={() => (searchQuery = "")}
-            removeLabel="Clear search"
-          >
+          <Badge variant="outline" onremove={() => (searchQuery = "")} removeLabel="Clear search">
             "{searchQuery}"
           </Badge>
         {/if}

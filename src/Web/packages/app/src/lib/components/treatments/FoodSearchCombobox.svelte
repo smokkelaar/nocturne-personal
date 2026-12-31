@@ -42,19 +42,13 @@
       const name = food.name?.toLowerCase() ?? "";
       const category = food.category?.toLowerCase() ?? "";
       const subcategory = food.subcategory?.toLowerCase() ?? "";
-      return (
-        name.includes(query) ||
-        category.includes(query) ||
-        subcategory.includes(query)
-      );
+      return name.includes(query) || category.includes(query) || subcategory.includes(query);
     });
   });
 
   // Derived: check if search matches any existing food name exactly
   const hasExactMatch = $derived(
-    allFoods.some(
-      (f) => f.name?.toLowerCase() === searchQuery.trim().toLowerCase()
-    )
+    allFoods.some((f) => f.name?.toLowerCase() === searchQuery.trim().toLowerCase())
   );
 </script>
 
@@ -77,11 +71,7 @@
               Favorites
             </div>
             {#each favorites as food (food._id)}
-              <Command.Item
-                value={food._id}
-                onSelect={() => onSelect(food)}
-                class="cursor-pointer"
-              >
+              <Command.Item value={food._id} onSelect={() => onSelect(food)} class="cursor-pointer">
                 <Check
                   class={cn(
                     "mr-2 h-4 w-4",
@@ -90,9 +80,7 @@
                 />
                 <div class="flex-1">
                   <span>{food.name}</span>
-                  <span class="ml-2 text-xs text-muted-foreground">
-                    {food.carbs}g carbs
-                  </span>
+                  <span class="ml-2 text-xs text-muted-foreground">{food.carbs}g carbs</span>
                 </div>
               </Command.Item>
             {/each}
@@ -108,11 +96,7 @@
               Recent
             </div>
             {#each recents as food (food._id)}
-              <Command.Item
-                value={food._id}
-                onSelect={() => onSelect(food)}
-                class="cursor-pointer"
-              >
+              <Command.Item value={food._id} onSelect={() => onSelect(food)} class="cursor-pointer">
                 <Check
                   class={cn(
                     "mr-2 h-4 w-4",
@@ -121,9 +105,7 @@
                 />
                 <div class="flex-1">
                   <span>{food.name}</span>
-                  <span class="ml-2 text-xs text-muted-foreground">
-                    {food.carbs}g carbs
-                  </span>
+                  <span class="ml-2 text-xs text-muted-foreground">{food.carbs}g carbs</span>
                 </div>
               </Command.Item>
             {/each}
@@ -131,20 +113,14 @@
         {/if}
 
         {#if favorites.length === 0 && recents.length === 0}
-          <Command.Empty>
-            Type to search foods or create a new one.
-          </Command.Empty>
+          <Command.Empty>Type to search foods or create a new one.</Command.Empty>
         {/if}
       {:else}
         <!-- Show filtered results and create option -->
         {#if filteredFoods.length > 0}
           <Command.Group>
             {#each filteredFoods as food (food._id)}
-              <Command.Item
-                value={food._id}
-                onSelect={() => onSelect(food)}
-                class="cursor-pointer"
-              >
+              <Command.Item value={food._id} onSelect={() => onSelect(food)} class="cursor-pointer">
                 <Check
                   class={cn(
                     "mr-2 h-4 w-4",
@@ -153,9 +129,7 @@
                 />
                 <div class="flex-1">
                   <span>{food.name}</span>
-                  <span class="ml-2 text-xs text-muted-foreground">
-                    {food.carbs}g carbs
-                  </span>
+                  <span class="ml-2 text-xs text-muted-foreground">{food.carbs}g carbs</span>
                 </div>
                 {#if food.category}
                   <Badge variant="outline">
@@ -174,7 +148,8 @@
               <Command.Item
                 value="__create_new__"
                 onSelect={onCreateNew}
-                variant="create" class="cursor-pointer"
+                variant="create"
+                class="cursor-pointer"
               >
                 <Plus class="mr-2 h-4 w-4" />
                 Create "{searchQuery.trim()}"
@@ -183,7 +158,8 @@
             <Command.Item
               value="__log_without_saving__"
               onSelect={onLogWithoutSaving}
-              variant="muted" class="cursor-pointer"
+              variant="muted"
+              class="cursor-pointer"
             >
               <FileText class="mr-2 h-4 w-4" />
               Log without saving food

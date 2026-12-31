@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
+using Nocturne.API.Services.Legacy;
 using Nocturne.API.Services.Legacy.Socket;
 
 namespace Nocturne.API.Tests.Services.Legacy.Socket;
@@ -20,7 +21,8 @@ public class LegacySocketWriteServiceTests
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 3, 4, 5, 6, 789, TimeSpan.Zero));
         _service = new LegacySocketWriteService(
-            [_treatments, _food], clock, NullLogger<LegacySocketWriteService>.Instance);
+            [_treatments, _food], new DocumentProcessingService(clock, NullLogger<DocumentProcessingService>.Instance),
+            clock, NullLogger<LegacySocketWriteService>.Instance);
     }
 
     private Task<JsonNode> Handle(
@@ -55,6 +57,14 @@ public class LegacySocketWriteServiceTests
         _food.Added.Select(document => document.ToJsonString()).Should().Equal(
             """{"name":"Toast","created_at":"2026-12-03T04:05:06.789Z"}""",
             """{"created_at":"2026-01-01"}""");
+    }
+
+    [Fact]
+    public async Task DbAdd_leaves_a_time_sent_as_null_to_the_documents_other_times()
+    {
+        await Handle(LegacySocketEvent.DbAdd, """{"collection":"food","data":{"created_at":null,"mills":5}}""");
+
+        _food.Added.Should().ContainSingle().Which.ToJsonString().Should().Be("""{"created_at":null,"mills":5}""");
     }
 
     [Fact]
@@ -119,7 +129,7 @@ public class LegacySocketWriteServiceTests
         var answer = await Handle(LegacySocketEvent.DbUpdate, """{"collection":"food","_id":"none","data":{"name":"x"}}""");
 
         answer.ToJsonString().Should().Be("""{"result":"success"}""");
-        _food.Replaced.Should().BeEmpty();
+        _food.Changed.Should().BeEmpty();
     }
 
     [Fact]
@@ -131,8 +141,19 @@ public class LegacySocketWriteServiceTests
             LegacySocketEvent.DbUpdate, """{"collection":"food","_id":"a","data":{"name":"Rye","portion.unit":"g"}}""");
 
         answer.ToJsonString().Should().Be("""{"result":"success"}""");
-        _food.Replaced.Should().ContainSingle().Which.Should().Be(
-            ("a", """{"_id":"a","name":"Rye","portion":{"size":1,"unit":"g"}}"""));
+        _food.Changed.Should().ContainSingle().Which.Should().Be(
+            ("a", """{"name":"Rye","portion":{"size":1,"unit":"g"}}""", ""));
+    }
+
+    [Fact]
+    public async Task DbUpdate_of_a_document_marked_valid_changes_it()
+    {
+        _food.Stored["a"] = """{"_id":"a","name":"Toast","isValid":true}""";
+
+        await Handle(LegacySocketEvent.DbUpdate, """{"collection":"food","_id":"a","data":{"name":"Rye"}}""");
+
+        _food.Changed.Should().ContainSingle();
+        _food.Removed.Should().BeEmpty();
     }
 
     [Fact]
@@ -144,7 +165,19 @@ public class LegacySocketWriteServiceTests
 
         answer.ToJsonString().Should().Be("""{"result":"success"}""");
         _treatments.Removed.Should().Equal("a");
-        _treatments.Replaced.Should().BeEmpty();
+        _treatments.Changed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task DbUpdate_that_marks_the_document_invalid_in_another_case_removes_it()
+    {
+        _treatments.Stored["a"] = """{"_id":"a","eventType":"Note"}""";
+
+        var answer = await Handle(LegacySocketEvent.DbUpdate, """{"collection":"treatments","_id":"a","data":{"IsValid":false}}""");
+
+        answer.ToJsonString().Should().Be("""{"result":"success"}""");
+        _treatments.Removed.Should().Equal("a");
+        _treatments.Changed.Should().BeEmpty();
     }
 
     [Fact]
@@ -155,7 +188,7 @@ public class LegacySocketWriteServiceTests
         var answer = await Handle(LegacySocketEvent.DbUpdate, """{"collection":"food","_id":"a","data":{"name.en":"Rye"}}""");
 
         answer.ToJsonString().Should().Be("""{"result":"Unable to process update"}""");
-        _food.Replaced.Should().BeEmpty();
+        _food.Changed.Should().BeEmpty();
     }
 
     [Fact]
@@ -163,6 +196,17 @@ public class LegacySocketWriteServiceTests
     {
         _food.Stored["a"] = """{"_id":"a","name":"Toast"}""";
         _food.ReplaceThrows = true;
+
+        var answer = await Handle(LegacySocketEvent.DbUpdate, """{"collection":"food","_id":"a","data":{"name":"Rye"}}""");
+
+        answer.ToJsonString().Should().Be("""{"result":"Unable to process update"}""");
+    }
+
+    [Fact]
+    public async Task DbUpdate_the_domain_refuses_with_an_argument_error_is_unable_to_process()
+    {
+        _food.Stored["a"] = """{"_id":"a","name":"Toast"}""";
+        _food.ReplaceRefusesWithArgument = true;
 
         var answer = await Handle(LegacySocketEvent.DbUpdate, """{"collection":"food","_id":"a","data":{"name":"Rye"}}""");
 
@@ -189,7 +233,7 @@ public class LegacySocketWriteServiceTests
             LegacySocketEvent.DbUpdateUnset, """{"collection":"food","_id":"a","data":{"notes":1,"srvModified":1}}""");
 
         answer.ToJsonString().Should().Be("""{"result":"success"}""");
-        _food.Replaced.Should().ContainSingle().Which.Should().Be(("a", """{"_id":"a","name":"Toast","srvModified":1}"""));
+        _food.Changed.Should().ContainSingle().Which.Should().Be(("a", "{}", "notes"));
     }
 
     [Fact]
@@ -202,19 +246,34 @@ public class LegacySocketWriteServiceTests
     }
 
     [Fact]
-    public async Task DbAdd_of_a_document_the_collection_refuses_stores_none_of_the_message()
+    public async Task DbAdd_of_a_document_the_collection_refuses_stores_the_rest_of_the_message()
     {
         var scopes = new HashSet<string> { "glucose.readwrite" };
         _food.Permits = (_, document) => document!["name"]!.GetValue<string>() != "refused";
 
+        _food.Answer = document => [new LegacySocketStored((JsonObject)document.DeepClone(), Written: true)];
+
         var answer = await Handle(
-            LegacySocketEvent.DbAdd, """{"collection":"food","data":[{"name":"kept"},{"name":"refused"}]}""",
+            LegacySocketEvent.DbAdd, """{"collection":"food","data":[{"name":"kept"},{"name":"refused"},{"name":"also kept"}]}""",
             Reads with { WriteScopes = scopes });
+
+        answer.AsArray().Select(stored => stored!["name"]!.GetValue<string>()).Should().Equal("kept", "also kept");
+        _food.Added.Select(document => document["name"]!.GetValue<string>()).Should().Equal("kept", "also kept");
+        _food.Asked.Should().AllSatisfy(asked => asked.Should().Match<(string? Id, string? Document, IReadOnlySet<string> Scopes)>(
+            a => a.Id == null && ReferenceEquals(a.Scopes, scopes)));
+    }
+
+    [Theory]
+    [InlineData("""{"name":"refused"}""")]
+    [InlineData("""[{"name":"refused"},{"name":"refused"}]""")]
+    public async Task DbAdd_of_nothing_the_collection_permits_is_not_permitted(string data)
+    {
+        _food.Permits = (_, _) => false;
+
+        var answer = await Handle(LegacySocketEvent.DbAdd, $$"""{"collection":"food","data":{{data}}}""");
 
         answer.ToJsonString().Should().Be("""{"result":"Not permitted"}""");
         _food.Added.Should().BeEmpty();
-        _food.Asked.Should().AllSatisfy(asked => asked.Should().Match<(string? Id, string? Document, IReadOnlySet<string> Scopes)>(
-            a => a.Id == null && ReferenceEquals(a.Scopes, scopes)));
     }
 
     [Fact]
@@ -226,7 +285,7 @@ public class LegacySocketWriteServiceTests
         var answer = await Handle(LegacySocketEvent.DbUpdate, """{"collection":"food","_id":"a","data":{"name":"Jam"}}""");
 
         answer.ToJsonString().Should().Be("""{"result":"Not permitted"}""");
-        _food.Replaced.Should().BeEmpty();
+        _food.Changed.Should().BeEmpty();
         _food.Asked.Should().ContainSingle().Which.Should().Match<(string? Id, string? Document, IReadOnlySet<string> Scopes)>(
             a => a.Id == "a" && a.Document == """{"_id":"a","name":"Jam"}""");
     }
@@ -243,8 +302,7 @@ public class LegacySocketWriteServiceTests
 
         answer.ToJsonString().Should().Be("""{"result":"Not permitted"}""");
         _food.Removed.Should().BeEmpty();
-        _food.Asked.Should().ContainSingle().Which.Should().Match<(string? Id, string? Document, IReadOnlySet<string> Scopes)>(
-            a => a.Id == "a" && a.Document == null);
+        _food.Asked.Should().ContainSingle().Which.Document.Should().BeNull();
     }
 
     [Fact]
@@ -268,7 +326,67 @@ public class LegacySocketWriteServiceTests
         var answer = await Handle(socketEvent, $$"""{"collection":"food","_id":"a","data":{{data}}}""");
 
         answer.ToJsonString().Should().Be("""{"result":"Unable to process update"}""");
-        _food.Replaced.Should().BeEmpty();
+        _food.Changed.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(LegacySocketEvent.DbUpdate, """{"$set":{"name":"Rye"}}""", false)]
+    [InlineData(LegacySocketEvent.DbUpdate, """{"$set":{"name":"Rye"},"name":"Jam"}""", false)]
+    [InlineData(LegacySocketEvent.DbUpdate, """{"name":"Jam","tags.$":1}""", false)]
+    [InlineData(LegacySocketEvent.DbUpdate, """{"tags.$x":1}""", true)]
+    [InlineData(LegacySocketEvent.DbUpdate, """{"tags.$[]":1}""", false)]
+    [InlineData(LegacySocketEvent.DbUpdate, """{"tags.$[x]":1}""", false)]
+    [InlineData(LegacySocketEvent.DbUpdate, """{"tags":{"$x":1}}""", true)]
+    [InlineData(LegacySocketEvent.DbUpdate, """{"a$b":1}""", true)]
+    [InlineData(LegacySocketEvent.DbUpdateUnset, """{"$set":1}""", true)]
+    [InlineData(LegacySocketEvent.DbUpdateUnset, """{"tags.$":1}""", false)]
+    public async Task An_update_by_an_operator_is_answered_as_MongoDB_takes_it(
+        LegacySocketEvent socketEvent, string data, bool processed)
+    {
+        _food.Stored["a"] = """{"_id":"a","name":"Toast","tags":{}}""";
+
+        var answer = await Handle(socketEvent, $$"""{"collection":"food","_id":"a","data":{{data}}}""");
+        var missing = await Handle(socketEvent, $$"""{"collection":"food","_id":"none","data":{{data}}}""");
+
+        answer.ToJsonString().Should().Be(processed ? """{"result":"success"}""" : """{"result":"Unable to process update"}""");
+        _food.Changed.Should().HaveCount(processed ? 1 : 0);
+        missing.ToJsonString().Should().Be("""{"result":"success"}""");
+    }
+
+    [Theory]
+    [InlineData("a")]
+    [InlineData("none")]
+    public async Task An_update_of_a_path_with_an_empty_part_is_unable_to_process(string id)
+    {
+        _food.Stored["a"] = """{"_id":"a","name":"Toast"}""";
+
+        foreach (var path in new[] { "", "o.", ".o", "o..b" })
+        {
+            foreach (var socketEvent in new[] { LegacySocketEvent.DbUpdate, LegacySocketEvent.DbUpdateUnset })
+            {
+                (await Handle(socketEvent, $$$"""{"collection":"food","_id":"{{{id}}}","data":{"{{{path}}}":1}}"""))
+                    .ToJsonString().Should().Be("""{"result":"Unable to process update"}""");
+            }
+        }
+
+        _food.Changed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task DbAdd_stores_and_answers_the_text_without_its_scripts_in_the_order_it_was_sent()
+    {
+        _food.Answer = document => [new LegacySocketStored(new JsonObject { ["_id"] = "a" }, Written: true)];
+
+        var answer = await Handle(
+            LegacySocketEvent.DbAdd,
+            """{"collection":"food","data":{"name":"<script>x</script><b>hi</b>","n":1,"deep":{"t":["<script>x</script>y"]},"created_at":"2026-01-01"}}""");
+
+        const string stored = """{"name":"<b>hi</b>","n":1,"deep":{"t":["y"]},"created_at":"2026-01-01"}""";
+        JsonNode.DeepEquals(_food.Added.Single(), JsonNode.Parse(stored)).Should().BeTrue();
+        _food.Added.Single().Select(field => field.Key).Should().Equal("name", "n", "deep", "created_at");
+        var acked = answer.AsArray().Single()!.AsObject();
+        acked.Remove("_id");
+        JsonNode.DeepEquals(acked, JsonNode.Parse(stored)).Should().BeTrue(acked.ToJsonString());
     }
 
     [Fact]
@@ -279,32 +397,39 @@ public class LegacySocketWriteServiceTests
         var answer = await Handle(LegacySocketEvent.DbUpdate, """{"collection":"food","_id":"a","data":{"_id":"a","name":"Jam"}}""");
 
         answer.ToJsonString().Should().Be("""{"result":"success"}""");
-        _food.Replaced.Should().ContainSingle();
+        _food.Changed.Should().ContainSingle();
     }
 
     private sealed class FakeCollection(string name) : ILegacySocketCollection
     {
         public string Name => name;
 
+        public string WireName(string key) =>
+            key.Equals("isValid", StringComparison.OrdinalIgnoreCase) ? "isValid" : key;
+
         public Dictionary<string, string> Stored { get; } = [];
         public List<JsonObject> Added { get; } = [];
-        public List<(string Id, string Document)> Replaced { get; } = [];
+        public List<(string Id, string Set, string Unset)> Changed { get; } = [];
         public List<string> Removed { get; } = [];
         public Func<JsonObject, IReadOnlyList<LegacySocketStored>> Answer { get; set; } = _ => [];
         public bool ReplaceThrows { get; set; }
+        public bool ReplaceRefusesWithArgument { get; set; }
         public bool ReplaceRefused { get; set; }
         public Func<string?, JsonObject?, bool> Permits { get; set; } = (_, _) => true;
         public List<(string? Id, string? Document, IReadOnlySet<string> Scopes)> Asked { get; } = [];
 
-        public Task<bool> PermitsAsync(
-            string? id, JsonObject? document, IReadOnlySet<string> writeScopes, CancellationToken cancellationToken)
+        bool ILegacySocketCollection.Permits(JsonObject? document, IReadOnlySet<string> writeScopes) =>
+            Ask(null, document, writeScopes);
+
+        private bool Ask(string? id, JsonObject? document, IReadOnlySet<string> writeScopes)
         {
             Asked.Add((id, document?.ToJsonString(), writeScopes));
-            return Task.FromResult(Permits(id, document));
+            return Permits(id, document);
         }
 
-        public Task<JsonObject?> FindAsync(string id, CancellationToken cancellationToken) =>
-            Task.FromResult(Stored.TryGetValue(id, out var json) ? JsonNode.Parse(json)!.AsObject() : null);
+        public Task<ILegacySocketDocument?> FindAsync(string id, CancellationToken cancellationToken) =>
+            Task.FromResult<ILegacySocketDocument?>(
+                Stored.TryGetValue(id, out var json) ? new Found(this, id, JsonNode.Parse(json)!.AsObject()) : null);
 
         public Task<IReadOnlyList<LegacySocketStored>> AddAsync(JsonObject document, CancellationToken cancellationToken)
         {
@@ -312,13 +437,15 @@ public class LegacySocketWriteServiceTests
             return Task.FromResult(Answer(document));
         }
 
-        public Task<bool> ReplaceAsync(string id, JsonObject document, CancellationToken cancellationToken)
+        private Task<bool> ChangeAsync(string id, JsonObject set, IReadOnlyCollection<string> unset)
         {
+            if (ReplaceRefusesWithArgument)
+                throw new ArgumentException("not stored");
             if (ReplaceThrows)
                 throw new JsonException("unreadable");
             if (ReplaceRefused)
                 return Task.FromResult(false);
-            Replaced.Add((id, document.ToJsonString()));
+            Changed.Add((id, set.ToJsonString(), string.Join(',', unset)));
             return Task.FromResult(true);
         }
 
@@ -326,6 +453,20 @@ public class LegacySocketWriteServiceTests
         {
             Removed.Add(id);
             return Task.CompletedTask;
+        }
+
+        private sealed class Found(FakeCollection collection, string id, JsonObject body) : ILegacySocketDocument
+        {
+            public JsonObject Body => body;
+
+            public bool Permits(JsonObject? document, IReadOnlySet<string> writeScopes) =>
+                collection.Ask(id, document, writeScopes);
+
+            public Task<bool> ChangeAsync(
+                JsonObject set, IReadOnlyCollection<string> unset, CancellationToken cancellationToken) =>
+                collection.ChangeAsync(id, set, unset);
+
+            public Task RemoveAsync(CancellationToken cancellationToken) => collection.RemoveAsync(id, cancellationToken);
         }
     }
 }

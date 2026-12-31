@@ -20,12 +20,31 @@ using Nocturne.Core.Contracts.Legacy;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Contracts.Treatments;
 using Nocturne.Core.Contracts.V4;
+using Nocturne.Core.Contracts.Uploads;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.V4;
 using Nocturne.Infrastructure.Data;
 using Nocturne.Infrastructure.Data.Services;
 
 namespace Nocturne.API.Tests.Migration;
+
+/// <summary>A logger that keeps the message of every exception it is given.</summary>
+internal sealed class ExceptionLog : ILogger
+{
+    public List<string> Messages { get; } = [];
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(
+        LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+        Func<TState, Exception?, string> formatter)
+    {
+        if (exception is not null)
+            Messages.Add(exception.Message);
+    }
+}
 
 /// <summary>
 /// Runs a real <see cref="MigrationJob"/> in API mode against a stubbed Nightscout, with the entry
@@ -47,6 +66,14 @@ internal static class MigrationJobHarness
             Task.FromResult(respond(request.RequestUri!.AbsolutePath));
     }
 
+    /// <summary>Answers each request from <paramref name="respond"/>, given the whole URI with its query.</summary>
+    internal sealed class RoutedNightscoutWithQuery(Func<Uri, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(respond(request.RequestUri!));
+    }
+
     internal static HttpResponseMessage Json(System.Net.HttpStatusCode status, string body = "[]") =>
         new(status) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
 
@@ -62,8 +89,9 @@ internal static class MigrationJobHarness
     /// that opens nothing, for the tests that never reach the database.
     /// </summary>
     public static MigrationJobService CreateService(
-        IServiceProvider provider, IConfiguration? configuration = null, TimeProvider? time = null) => new(
-        NullLogger<MigrationJobService>.Instance,
+        IServiceProvider provider, IConfiguration? configuration = null, TimeProvider? time = null,
+        ILogger<MigrationJobService>? logger = null) => new(
+        logger ?? NullLogger<MigrationJobService>.Instance,
         provider,
         configuration ?? new ConfigurationBuilder().Build(),
         provider.GetService<INocturneDbContextFactory>() ?? Mock.Of<INocturneDbContextFactory>(),
@@ -87,6 +115,8 @@ internal static class MigrationJobHarness
     /// <param name="database">Configures the store every context opens; a fresh in-memory one when omitted.</param>
     /// <param name="deviceStatusSources">Receives the data source each device status import page was given.</param>
     /// <param name="activityPages">Receives every activity the import hands the decomposer.</param>
+    /// <param name="processing">The purifier the import writes through; a mock that changes nothing when omitted.</param>
+    /// <param name="activityOutcome">What the activity decomposer reports for each page; empty when omitted.</param>
     public static ServiceProvider BuildProvider(
         HttpMessageHandler handler,
         Func<IReadOnlyList<Entry>, DecompositionResult>? entryOutcome = null,
@@ -96,7 +126,9 @@ internal static class MigrationJobHarness
         Func<IReadOnlyList<DeviceStatus>, DecompositionResult>? deviceStatusOutcome = null,
         Action<DbContextOptionsBuilder>? database = null,
         List<string?>? deviceStatusSources = null,
-        List<Activity>? activityPages = null)
+        List<Activity>? activityPages = null,
+        IDocumentProcessingService? processing = null,
+        Func<IReadOnlyList<Activity>, ActivityDecomposition>? activityOutcome = null)
     {
         var inMemory = $"migration-{Guid.NewGuid():N}";
         database ??= o => o.UseInMemoryDatabase(inMemory);
@@ -128,13 +160,13 @@ internal static class MigrationJobHarness
             .ReturnsAsync((IReadOnlyList<Profile> batch, WriteOrigin _, CancellationToken _) =>
                 profileOutcome?.Invoke(batch.Single()) ?? new InvalidatingDecomposition<Profile>());
 
-        var activities = new Mock<IActivityDecomposer>();
+        var activities = new Mock<IActivityDecomposer>().OutsideAPull();
         activities
             .Setup(d => d.DecomposeBatchAsync(It.IsAny<IReadOnlyList<Activity>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((IReadOnlyList<Activity> page, WriteOrigin _, CancellationToken _) =>
             {
                 activityPages?.AddRange(page);
-                return new ActivityDecomposition();
+                return activityOutcome?.Invoke(page) ?? new ActivityDecomposition();
             });
 
         return new ServiceCollection()
@@ -150,12 +182,13 @@ internal static class MigrationJobHarness
             .AddScoped<IAuditContext, AuditContext>()
             .AddSingleton<IHttpClientFactory>(new StubHttpClientFactory(handler))
             .AddSingleton(entries.Object)
+            .AddSingleton(Mock.Of<IRejectedUploadRecorder>())
             .AddSingleton(treatments.Object)
             .AddSingleton(deviceStatuses.Object)
             .AddSingleton(profiles.Object)
             .AddSingleton(activities.Object)
             .AddFoodServices()
-            .AddSingleton(Mock.Of<IDocumentProcessingService>())
+            .AddSingleton(processing ?? Mock.Of<IDocumentProcessingService>())
             .AddLogging()
             .BuildServiceProvider();
     }

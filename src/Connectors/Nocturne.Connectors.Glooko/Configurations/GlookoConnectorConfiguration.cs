@@ -1,5 +1,6 @@
 using Nocturne.Connectors.Core.Extensions;
 using Nocturne.Connectors.Core.Models;
+using Nocturne.Connectors.Glooko.Services;
 using Nocturne.Core.Constants;
 using Nocturne.Core.Models.Services;
 
@@ -18,6 +19,7 @@ namespace Nocturne.Connectors.Glooko.Configurations;
     ConnectorCategory.Sync,
     "Import data from Glooko platform",
     "Glooko",
+    Manufacturer = null, Relay = true,
     SupportsHistoricalSync = true,
     HistoryReachUnit = HistoryReachUnit.Months,
     HistoryReachAmount = GlookoConstants.FullWalkMonths,
@@ -111,9 +113,10 @@ public class GlookoConnectorConfiguration : BaseConnectorConfiguration
     /// <summary>
     ///     Sync via Glooko's granular SSV2 cursor protocol — the per-resource <c>/api/v2/{resource}</c>
     ///     endpoints the mobile app uses — instead of the date-windowed web graph/batch flow. When enabled
-    ///     this path sources <em>every</em> data type incrementally by persisted per-resource cursor:
+    ///     this path sources the data types incrementally by persisted per-resource cursor:
     ///     glucose from the raw per-reading <c>cgm/egvs</c> stream, plus boluses, basals, meter readings,
-    ///     foods and device events (the latter from the net-new <c>pumps/events</c> feed). The windowed
+    ///     foods and device events (the latter from the net-new <c>pumps/events</c> feed). Pump modes have no
+    ///     such feed and are read by window (<see cref="GlookoConstants.PumpModeFullWalkStamp"/>). The windowed
     ///     v2/v3 path is bypassed entirely, so <see cref="UseV3Api"/> has no effect while this is on.
     ///     Experimental; off by default.
     /// </summary>
@@ -126,4 +129,8 @@ public class GlookoConnectorConfiguration : BaseConnectorConfiguration
     /// </summary>
     public override ConnectorHistoryReach HistoryReach() =>
         UseSsv2Sync ? ConnectorHistoryReach.Whole : base.HistoryReach();
+
+    /// <inheritdoc />
+    /// <remarks>Always: its times are local clock time whatever <see cref="BaseConnectorConfiguration.TimezoneOffset"/> says.</remarks>
+    public override DateTime? TimelineReadFrom(DateTime now) => GlookoConnectorService.FullWalkStart(now);
 }

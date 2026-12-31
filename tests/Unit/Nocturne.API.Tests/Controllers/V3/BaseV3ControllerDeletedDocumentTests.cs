@@ -3,6 +3,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 using Nocturne.API.Controllers.V3;
+using Nocturne.API.Services.Legacy;
+using Nocturne.Core.Contracts.Platform;
 using Nocturne.Core.Contracts.DeviceStatuses;
 using Nocturne.Core.Contracts.Entries;
 using Nocturne.Core.Contracts.Legacy;
@@ -86,7 +88,7 @@ public class BaseV3ControllerDeletedDocumentTests
         profiles.Setup(s => s.GetProfileTombstonesAsync("p1", It.IsAny<CancellationToken>())).ReturnsAsync(tombstones);
         return WithContext(new ProfileController(
             profiles.Object, Mock.Of<IProfileWriteService>(), Mock.Of<IDocumentProcessingService>(),
-            NullLogger<ProfileController>.Instance));
+            NullLogger<ProfileController>.Instance, Mock.Of<ICollectionLastModifiedReader>()));
     }
 
     private static TreatmentsController Treatments(IReadOnlyList<StoredTombstone> tombstones)
@@ -94,7 +96,7 @@ public class BaseV3ControllerDeletedDocumentTests
         var service = new Mock<ITreatmentService>();
         service.Setup(s => s.GetTreatmentTombstonesAsync("t1", It.IsAny<CancellationToken>())).ReturnsAsync(tombstones);
         return WithContext(new TreatmentsController(
-            Mock.Of<IDocumentProcessingService>(), service.Object, NullLogger<TreatmentsController>.Instance));
+            new DocumentProcessingService(TimeProvider.System, NullLogger<DocumentProcessingService>.Instance), service.Object, NullLogger<TreatmentsController>.Instance));
     }
 
     private static EntriesController Entries(IReadOnlyList<StoredTombstone> tombstones)
@@ -119,11 +121,18 @@ public class BaseV3ControllerDeletedDocumentTests
 
     [Fact]
     public async Task Put_ADeletedDocument_IsGone() =>
-        ShouldBeGone(await Treatments(DeletedByUser).UpdateTreatment("t1", new Treatment()));
+        ShouldBeGone(await PutTreatmentAsync(DeletedByUser));
 
     [Fact]
-    public async Task Put_ADocumentNeverStored_IsNotFound() =>
-        ShouldBeNotFound(await Treatments([]).UpdateTreatment("t1", new Treatment()));
+    public async Task Put_ADocumentNeverStored_WithoutADate_IsRefused() =>
+        (await PutTreatmentAsync([])).Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(400);
+
+    private static Task<ActionResult> PutTreatmentAsync(IReadOnlyList<StoredTombstone> tombstones)
+    {
+        var controller = Treatments(tombstones);
+        controller.Request.Body = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new { notes = "x" }));
+        return controller.UpdateTreatment("t1", new Treatment { Notes = "x" });
+    }
 
     [Fact]
     public async Task Patch_ADeletedDocument_IsGone() =>

@@ -40,7 +40,7 @@ public enum StateSpanCategory
     Travel,
 
     /// <summary>
-    /// Data exclusion period (compression lows, sensor errors)
+    /// Data exclusion period, one of the <see cref="DataExclusionState"/> states
     /// </summary>
     DataExclusion,
 
@@ -52,7 +52,36 @@ public enum StateSpanCategory
     /// <summary>
     /// Detected motion class from xDrip (walking, still, in vehicle), held until the next one
     /// </summary>
-    Motion
+    Motion,
+
+    /// <summary>
+    /// A loop app's <c>OpenAPS Offline</c> treatment (<see cref="OfflineMarkers"/>): time its loop does not run. Not a
+    /// <see cref="PumpMode"/> suspension, since the pump can still deliver its scheduled basal.
+    /// </summary>
+    LoopSuspension
+}
+
+/// <summary>
+/// The states a <see cref="StateSpanCategory.DataExclusion"/> span is written with, stored by name in
+/// <see cref="StateSpan.State"/>. Each marks time whose glucose readings are wrong.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<DataExclusionState>))]
+public enum DataExclusionState
+{
+    /// <summary>
+    /// A compression low the patient accepted on the Compression lows page
+    /// </summary>
+    CompressionLow,
+
+    /// <summary>
+    /// A sensor error a reader posted for time it dropped the sensor's flagged readings from
+    /// </summary>
+    SensorError,
+
+    /// <summary>
+    /// A period a person marked as inaccurate on the Erroneous readings page
+    /// </summary>
+    UserMarked,
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<PumpModeState>))]
@@ -144,6 +173,17 @@ public enum TemporaryTargetState
     Active,
 
     Cancelled
+}
+
+/// <summary>The states a <see cref="StateSpanCategory.LoopSuspension"/> span is written with.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<LoopSuspensionState>))]
+public enum LoopSuspensionState
+{
+    /// <summary>The loop does not run while the span lasts.</summary>
+    Suspended,
+
+    /// <summary>The loop runs again, from the span's start. The span ends there and is never active.</summary>
+    Running
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<ProfileState>))]

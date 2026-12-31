@@ -52,6 +52,11 @@ public class DeviceStatusDecomposerPumpSuspensionTests
             .Setup(r => r.GetTimelineAsync(It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((DateTime _, DateTime _, DateTime? storedBy, CancellationToken _) =>
                 [.. _stored.Where(p => storedBy is not { } by || p.CreatedAt <= by)]);
+        _pumpRepoMock
+            .Setup(r => r.GetSuspendedRunAsync(It.IsAny<DateTime>(), It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((DateTime through, DateTime? _, CancellationToken _) =>
+                [.. _stored.Where(p => p.Timestamp <= through).OrderByDescending(p => p.Timestamp)
+                    .TakeWhile(p => p.Suspended == true).Select(p => (p.Timestamp, p.Id))]);
 
         _decomposer = DeviceStatusDecomposerDoubles.Build(
             pump: _pumpRepoMock.Object,
@@ -274,7 +279,7 @@ public class DeviceStatusDecomposerPumpSuspensionTests
         _pumpRepoMock.Setup(r => r.GetByIdsAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((IReadOnlyCollection<Guid> ids, CancellationToken _) => [.. _stored.Where(p => ids.Contains(p.Id))]);
 
-        await _decomposer.ReplayPumpModesAsync([snapshot.Id]);
+        await _decomposer.ReplayPumpModesAsync([snapshot.Id], WriteOrigin.Live);
 
         Suspensions.Should().ContainSingle(span => span.StartTimestamp == Noon);
     }
@@ -347,7 +352,7 @@ public class DeviceStatusDecomposerPumpSuspensionTests
         Stored(Noon.AddHours(-1), suspended: false);
         var ds = MakeDeviceStatus("legacy-repair", Noon, suspended: true);
         _stateSpanServiceMock
-            .Setup(s => s.UpsertStateSpansAsync(It.IsAny<IReadOnlyList<StateSpan>>(), It.IsAny<CancellationToken>()))
+            .Setup(s => s.UpsertStateSpansAsync(It.IsAny<IReadOnlyList<StateSpan>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new TimeoutException("span write"));
 
         var failed = () => _decomposer.DecomposeBatchAsync([ds], null, WriteOrigin.Live);

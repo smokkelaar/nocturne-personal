@@ -38,7 +38,7 @@ describe("LockedOutMembers", () => {
       issued.push(subjectId);
       return { code: "code+with/chars", expiresAt: new Date() };
     };
-    render(LockedOutMembers);
+    await render(LockedOutMembers);
 
     await page.getByRole("button", { name: "Create link" }).click();
 
@@ -50,18 +50,20 @@ describe("LockedOutMembers", () => {
 
   it("leaves a member only the operator can recover without a button", async () => {
     members = [{ ...orphan, refusal: RecoveryIssueRefusal.OperatorOnly, hasRecoveryCodes: true }];
-    render(LockedOutMembers);
+    await render(LockedOutMembers);
 
     await expect
       .element(page.getByText("Only the operator can recover this account"))
       .toBeInTheDocument();
     expect(page.getByRole("button", { name: "Create link" }).elements()).toHaveLength(0);
-    expect(page.getByText("They still have recovery codes", { exact: false }).elements()).toHaveLength(0);
+    expect(
+      page.getByText("They still have recovery codes", { exact: false }).elements()
+    ).toHaveLength(0);
   });
 
   it("tells the administrator a member still has recovery codes of their own", async () => {
     members = [{ ...orphan, hasRecoveryCodes: true }];
-    render(LockedOutMembers);
+    await render(LockedOutMembers);
 
     await expect
       .element(page.getByText("They still have recovery codes", { exact: false }))
@@ -71,7 +73,7 @@ describe("LockedOutMembers", () => {
 
   it("shows why a link could not be created", async () => {
     issueImpl = async () => error(409, "Only the operator can issue this code.");
-    render(LockedOutMembers);
+    await render(LockedOutMembers);
 
     await page.getByRole("button", { name: "Create link" }).click();
 
@@ -83,13 +85,13 @@ describe("LockedOutMembers", () => {
 
   it("renders nothing when nobody is locked out", async () => {
     members = [];
-    render(LockedOutMembers);
+    await render(LockedOutMembers);
 
     expect(page.getByText("Members who cannot sign in").elements()).toHaveLength(0);
   });
 
   it("lists the members but gives the link to a sign-in on a handed-off session", async () => {
-    render(LockedOutMembers, { signInRequired: true });
+    await render(LockedOutMembers, { signInRequired: true });
 
     await expect.element(page.getByText("Alex", { exact: true })).toBeVisible();
     await expect.element(page.getByText("Sign in again to make a recovery link.")).toBeVisible();
@@ -97,16 +99,24 @@ describe("LockedOutMembers", () => {
   });
 
   it.each([
-    [RecoveryIssueRefusal.MissingPermissions, "This member holds permissions that you do not hold."],
+    [
+      RecoveryIssueRefusal.MissingPermissions,
+      "This member holds permissions that you do not hold.",
+    ],
     [RecoveryIssueRefusal.HistoryClamped, "You can see the last 24 hours only."],
     [RecoveryIssueRefusal.AccessOutlasts, "This member's access lasts longer than yours."],
-  ])("offers no Create link and says who can help when the server refuses with %s", async (refusal, reason) => {
-    members = [{ ...orphan, refusal }];
+  ])(
+    "offers no Create link and says who can help when the server refuses with %s",
+    async (refusal, reason) => {
+      members = [{ ...orphan, refusal }];
 
-    render(LockedOutMembers);
+      await render(LockedOutMembers);
 
-    await expect.element(page.getByText(reason, { exact: false })).toBeVisible();
-    await expect.element(page.getByText("Ask an owner to create the link.", { exact: false })).toBeVisible();
-    expect(page.getByRole("button", { name: "Create link" }).elements()).toHaveLength(0);
-  });
+      await expect.element(page.getByText(reason, { exact: false })).toBeVisible();
+      await expect
+        .element(page.getByText("Ask an owner to create the link.", { exact: false }))
+        .toBeVisible();
+      expect(page.getByRole("button", { name: "Create link" }).elements()).toHaveLength(0);
+    }
+  );
 });

@@ -1,4 +1,3 @@
-using System.Net;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -6,6 +5,7 @@ using Nocturne.Connectors.Core.Interfaces;
 using Nocturne.Connectors.Core.Services;
 using Nocturne.Connectors.Dexcom.Configurations;
 using Nocturne.Core.Contracts.Multitenancy;
+using Nocturne.Core.Models.Connectors;
 
 namespace Nocturne.Connectors.Dexcom.Services;
 
@@ -20,13 +20,13 @@ public class DexcomAuthTokenProvider(
     ITenantAccessor tenantAccessor,
     ILogger<DexcomAuthTokenProvider> logger,
     IRetryDelayStrategy retryDelayStrategy,
-    TimeProvider? timeProvider = null)
+    TimeProvider timeProvider)
     : AuthTokenProviderBase<DexcomConnectorConfiguration>(
         httpClient, tokenCache, serverResolver, tenantAccessor, logger, retryDelayStrategy)
 {
     private const string DexcomApplicationId = "d89443d2-327c-4a6f-89e5-496bbb0317db";
 
-    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly TimeProvider _timeProvider = timeProvider;
 
     /// <summary>
     ///     Dexcom sessions typically last 24 hours, but we refresh at 23 hours.
@@ -76,6 +76,13 @@ public class DexcomAuthTokenProvider(
     }
 
     /// <summary>
+    ///     Whether a 2xx answer holds an id. Share clients read the zero GUID, like an empty string, as no
+    ///     id.
+    /// </summary>
+    private static bool IsIssuedId(string id) =>
+        id.Length > 0 && !(Guid.TryParse(id, out var guid) && guid == Guid.Empty);
+
+    /// <summary>
     ///     Resolves the publisher account id, or null plus whether the failure is worth another
     ///     attempt. An empty id on a 2xx is Dexcom's answer for this account, not a transient fault.
     /// </summary>
@@ -103,7 +110,7 @@ public class DexcomAuthTokenProvider(
         var accountId = await response.Content.ReadAsStringAsync(cancellationToken);
         accountId = accountId.Trim('"');
 
-        if (!string.IsNullOrEmpty(accountId)) return (accountId, false);
+        if (IsIssuedId(accountId)) return (accountId, false);
         _logger.LogError("Dexcom authentication returned empty account ID");
         return (null, false);
     }
@@ -133,7 +140,7 @@ public class DexcomAuthTokenProvider(
         var sessionId = await response.Content.ReadAsStringAsync(cancellationToken);
         sessionId = sessionId.Trim('"');
 
-        if (!string.IsNullOrEmpty(sessionId)) return (sessionId, false);
+        if (IsIssuedId(sessionId)) return (sessionId, false);
         _logger.LogError("Dexcom session creation returned empty session ID");
         return (null, false);
     }
@@ -142,34 +149,20 @@ public class DexcomAuthTokenProvider(
     ///     Classifies a failed login response. The body is read before the status because the status
     ///     is the part Dexcom gets wrong: a refused credential arrives as a 500, and a status Dexcom
     ///     does get right would otherwise short-circuit the codes in
-    ///     <see cref="DexcomConstants.RejectedCredentialCodes"/> before they are looked at. A refusal
-    ///     leaves as the status it stands for, so the shared retry loop classifies it like any other.
+    ///     <see cref="DexcomConstants.RejectedCredentialCodes"/> before they are looked at.
     /// </summary>
     private async Task<bool> ShouldRetryFailureAsync(
         HttpResponseMessage response, string operationName, CancellationToken cancellationToken)
     {
-        var code = ReadErrorCode(await response.Content.ReadAsStringAsync(cancellationToken));
-        if (code != null && DexcomConstants.RejectedCredentialCodes.Contains(code))
-            throw new HttpRequestException(
-                $"{operationName} was refused by Dexcom: {code}", null, HttpStatusCode.Unauthorized);
+        var code = ReadJsonString(
+            await response.Content.ReadAsStringAsync(cancellationToken), DexcomConstants.ErrorCodeProperty);
+        if (code == null || !DexcomConstants.RejectedCredentialCodes.Contains(code))
+            return await HandleErrorResponseAsync(response, operationName, cancellationToken);
 
-        return await HandleErrorResponseAsync(response, operationName, cancellationToken);
-    }
-
-    private static string? ReadErrorCode(string body)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(body);
-            return document.RootElement.ValueKind == JsonValueKind.Object
-                   && document.RootElement.TryGetProperty("Code", out var code)
-                   && code.ValueKind == JsonValueKind.String
-                ? code.GetString()
-                : null;
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
+        _logger.LogError("{OperationName} was refused by Dexcom: {Code}", operationName, code);
+        RecordLoginAnswer(string.Equals(code, DexcomConstants.AccountLockedCode, StringComparison.OrdinalIgnoreCase)
+            ? ConnectorSyncReason.SignInAccountLocked
+            : ConnectorSyncReason.SignInCredentialsRefused);
+        return false;
     }
 }

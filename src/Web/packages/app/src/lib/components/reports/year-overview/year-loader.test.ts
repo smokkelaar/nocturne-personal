@@ -15,9 +15,9 @@ function deferred<T>() {
 describe("year overview loading", () => {
   it("loads both reports through one request and retries partial responses", async () => {
     const response = deferred<YearSummaryResponse>();
-    const summary = vi.fn<
-      (year: number, sources: string[]) => Promise<YearSummaryResponse>
-    >(() => response.promise);
+    const summary = vi.fn<(year: number, sources: string[]) => Promise<YearSummaryResponse>>(
+      () => response.promise
+    );
     const events = {
       daily: vi.fn(),
       gri: vi.fn(),
@@ -42,11 +42,34 @@ describe("year overview loading", () => {
     expect(events.gri).toHaveBeenCalledOnce();
   });
 
+  it("does not ask again for a year that is loaded again as soon as it is ready", async () => {
+    const summary = vi.fn(async (): Promise<YearSummaryResponse> => ({
+      dailySummary: { days: [] },
+      griTimeline: { periods: [] },
+    }));
+    let again: Promise<boolean> | undefined;
+    const loader = new YearLoader(
+      { summary },
+      {
+        daily: vi.fn(),
+        gri: vi.fn(),
+        loading: (year, loading) => {
+          if (!loading) again ??= loader.load(year);
+        },
+        error: vi.fn(),
+      }
+    );
+
+    expect(await loader.load(2025)).toBe(true);
+    expect(await again).toBe(true);
+    expect(summary).toHaveBeenCalledOnce();
+  });
+
   it("suppresses a superseded combined response and reports transport failures for both parts", async () => {
     const response = deferred<YearSummaryResponse>();
-    const summary = vi.fn<
-      (year: number, sources: string[]) => Promise<YearSummaryResponse>
-    >(() => response.promise);
+    const summary = vi.fn<(year: number, sources: string[]) => Promise<YearSummaryResponse>>(
+      () => response.promise
+    );
     const events = {
       daily: vi.fn(),
       gri: vi.fn(),
@@ -66,17 +89,14 @@ describe("year overview loading", () => {
     expect(events.gri).not.toHaveBeenCalled();
     summary.mockRejectedValue(new Error("offline"));
     expect(await loader.load(2025)).toBe(false);
-    expect(events.error.mock.calls.map((call) => call[1])).toEqual([
-      "daily",
-      "gri",
-    ]);
+    expect(events.error.mock.calls.map((call) => call[1])).toEqual(["daily", "gri"]);
   });
 
   it("finishes one year before reading another and caches completed results", async () => {
     const response = deferred<YearSummaryResponse>();
-    const summary = vi.fn<
-      (year: number, sources: string[]) => Promise<YearSummaryResponse>
-    >(() => response.promise);
+    const summary = vi.fn<(year: number, sources: string[]) => Promise<YearSummaryResponse>>(
+      () => response.promise
+    );
     const events = {
       daily: vi.fn(),
       gri: vi.fn(),
@@ -100,9 +120,9 @@ describe("year overview loading", () => {
 
   it("drops superseded queued years and keeps outstanding work bounded", async () => {
     const response = deferred<YearSummaryResponse>();
-    const summary = vi.fn<
-      (year: number, sources: string[]) => Promise<YearSummaryResponse>
-    >(() => response.promise);
+    const summary = vi.fn<(year: number, sources: string[]) => Promise<YearSummaryResponse>>(
+      () => response.promise
+    );
     const events = {
       daily: vi.fn(),
       gri: vi.fn(),
@@ -133,9 +153,9 @@ describe("year overview loading", () => {
 
   it("does not publish or start queued work after disposal", async () => {
     const response = deferred<YearSummaryResponse>();
-    const summary = vi.fn<
-      (year: number, sources: string[]) => Promise<YearSummaryResponse>
-    >(() => response.promise);
+    const summary = vi.fn<(year: number, sources: string[]) => Promise<YearSummaryResponse>>(
+      () => response.promise
+    );
     const events = {
       daily: vi.fn(),
       gri: vi.fn(),
@@ -160,9 +180,9 @@ describe("year overview loading", () => {
 
   it("waits for a pending attempt before explicitly retrying", async () => {
     const response = deferred<YearSummaryResponse>();
-    const summary = vi.fn<
-      (year: number, sources: string[]) => Promise<YearSummaryResponse>
-    >(() => response.promise);
+    const summary = vi.fn<(year: number, sources: string[]) => Promise<YearSummaryResponse>>(
+      () => response.promise
+    );
     const events = {
       daily: vi.fn(),
       gri: vi.fn(),

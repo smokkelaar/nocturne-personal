@@ -1,6 +1,8 @@
 using Nocturne.API.Helpers;
 using Nocturne.API.Services.Analytics;
+using Nocturne.Core.Clinical.LoopAnalysis;
 using Nocturne.Core.Clinical.Schedules;
+using Nocturne.Core.Clinical.Statistics;
 using Nocturne.Core.Contracts.Treatments;
 using Nocturne.Core.Contracts.Profiles.Resolvers;
 using Nocturne.Core.Models;
@@ -33,11 +35,18 @@ namespace Nocturne.API.Services.ChartData.Stages;
 /// <seealso cref="ChartDataContext"/>
 internal sealed class DtoMappingStage(ITreatmentFoodService treatmentFoodService) : IChartDataStage
 {
+    private const int MarkerLabelLength = 20;
+
+    private static string MarkerLabel(IEnumerable<string> foodNames) =>
+        ColumnText.Fit(string.Join(", ", foodNames), MarkerLabelLength);
+
     public async Task<ChartDataContext> ExecuteAsync(ChartDataContext context, CancellationToken cancellationToken)
     {
-        var (glucoseData, glucoseYMax) = ChartDataService.BuildGlucoseData(context.SensorGlucoseList.ToList());
+        var runs = GlucoseGaps.Mark(context.SensorGlucoseList.OrderBy(r => r.Mills).ToList(), context.SensorGlucoseBefore);
+        var glucoseData = ChartDataService.BuildGlucoseData(context.SensorGlucoseList.ToList(), runs);
+        var invalidGlucoseData = ChartDataService.BuildGlucoseData(context.InvalidSensorGlucoseList.ToList());
 
-        var bolusMarkers = ChartDataService.BuildBolusMarkers(context.DisplayBoluses.ToList());
+        var bolusMarkers = ChartDataService.BuildBolusMarkers(context.DisplayBoluses.ToList(), context.DisplayTempBasals);
         var carbMarkers = ChartDataService.BuildCarbMarkers(context.DisplayCarbIntakes.ToList(), context.Zone);
         var bgCheckMarkers = ChartDataService.BuildBgCheckMarkers(context.BgCheckList.ToList());
         var deviceEventMarkers = ChartDataService.BuildDeviceEventMarkers(context.DeviceEventList.ToList());
@@ -48,6 +57,8 @@ internal sealed class DtoMappingStage(ITreatmentFoodService treatmentFoodService
         var pumpModeSpans = context.StateSpans.TryGetValue(StateSpanCategory.PumpMode, out var pumpModeRaw)
             ? MapStateSpans(pumpModeRaw, StateSpanCategory.PumpMode, span => context.Suspensions.EndOf(span, context.NowMills))
             : [];
+        if (context.StateSpans.TryGetValue(StateSpanCategory.LoopSuspension, out var loopSuspensions))
+            pumpModeSpans = [.. pumpModeSpans.Concat(MapLoopSuspensions(loopSuspensions, pumpModeSpans)).OrderByDescending(s => s.StartMills)];
         var profileSpans = MapProfileSegments(context.ProfileSegments);
         var overrideSpans = context.StateSpans.TryGetValue(StateSpanCategory.Override, out var overrideRaw)
             ? MapStateSpans(overrideRaw, StateSpanCategory.Override)
@@ -58,11 +69,18 @@ internal sealed class DtoMappingStage(ITreatmentFoodService treatmentFoodService
 
         var activitySpans = StateSpanCategories.DrawnActivities
             .Where(context.StateSpans.ContainsKey)
-            .SelectMany(category => MapStateSpans(context.StateSpans[category], category))
+            .SelectMany(category => MapStateSpans(context.StateSpans[category], category, span => span.EndMillsAt(context.NowMills)))
             .ToList();
 
         // Project sleep sessions into activity spans
         activitySpans.AddRange(MapSleepSessions(context.SleepSessions));
+
+        // Only the spans statistics leave out: DataExclusionTime drops an empty or inverted one.
+        var dataExclusionSpans = context.StateSpans.TryGetValue(StateSpanCategory.DataExclusion, out var dataExclusionRaw)
+            ? Keyed(MapStateSpans(
+                dataExclusionRaw.Where(s => s.EndMills is null || s.EndMills > s.StartMills),
+                StateSpanCategory.DataExclusion))
+            : [];
 
         var basalDeliverySpans = ChartDataService.MapBasalDeliverySpans(context.DisplayTempBasals.ToList());
         var lastPumpSyncMills = ChartDataService.LastPumpSyncMills(context.TempBasalList, context.LatestPumpSnapshot);
@@ -96,10 +114,17 @@ internal sealed class DtoMappingStage(ITreatmentFoodService treatmentFoodService
             .OrderBy(p => p.Time)
             .ToList();
 
+        var fluidMarkers = context.FluidIntakeList
+            .Where(f => f.VolumeMl > 0)
+            .Select(f => new FluidMarkerDto { Time = f.Mills, VolumeMl = f.VolumeMl, DataSource = f.DataSource })
+            .OrderBy(p => p.Time)
+            .ToList();
+
         return context with
         {
             GlucoseData = glucoseData,
-            GlucoseYMax = glucoseYMax,
+            InvalidGlucoseData = invalidGlucoseData,
+            GlucoseGapLimitMinutes = runs.LimitMinutes,
             BolusMarkers = bolusMarkers,
             CarbMarkers = carbMarkers,
             BgCheckMarkers = bgCheckMarkers,
@@ -110,6 +135,7 @@ internal sealed class DtoMappingStage(ITreatmentFoodService treatmentFoodService
             OverrideSpans = overrideSpans,
             TemporaryTargetSpans = temporaryTargetSpans,
             ActivitySpans = activitySpans,
+            DataExclusionSpans = dataExclusionSpans,
             BasalDeliverySpans = basalDeliverySpans,
             LastPumpSyncMills = lastPumpSyncMills,
             TempBasalSpans = tempBasalSpans,
@@ -117,6 +143,7 @@ internal sealed class DtoMappingStage(ITreatmentFoodService treatmentFoodService
             TrackerMarkers = trackerMarkers,
             HeartRateSeries = heartRateSeries,
             StepSeries = stepSeries,
+            FluidMarkers = fluidMarkers,
         };
     }
 
@@ -128,7 +155,7 @@ internal sealed class DtoMappingStage(ITreatmentFoodService treatmentFoodService
             {
                 Id = span.Id ?? "",
                 Category = category,
-                State = span.State ?? "Unknown",
+                State = (category == StateSpanCategory.Override ? span.GivenName : null) ?? span.State ?? "Unknown",
                 StartMills = span.StartMills,
                 EndMills = endOf is null ? span.EndMills : endOf(span),
                 Color = category switch
@@ -144,15 +171,61 @@ internal sealed class DtoMappingStage(ITreatmentFoodService treatmentFoodService
     }
 
     /// <summary>
+    /// The loop suspensions as the pump-mode lane draws them: the loop off. The lane needs a narrower scope than the
+    /// treatments they were uploaded as, so none of a treatment's own fields go with them. AAPS reports a disconnected or
+    /// suspended pump in its status and as a treatment, so the time <paramref name="pumpModes"/> draw as such is left out.
+    /// </summary>
+    private static IEnumerable<ChartStateSpanDto> MapLoopSuspensions(
+        IEnumerable<StateSpan> spans, IEnumerable<ChartStateSpanDto> pumpModes)
+    {
+        var drawn = IntervalSet.Of(pumpModes
+            .Where(s => PumpModeLines.ModeOf(s.State) is PumpModeState.Off or PumpModeState.Suspended)
+            .Select(s => new MillsInterval(s.StartMills, s.EndMills ?? long.MaxValue)));
+        var pieces = new List<ChartStateSpanDto>();
+        foreach (var span in spans.Where(s => s.State != nameof(LoopSuspensionState.Running) && s.EndMills != s.StartMills))
+        {
+            var first = true;
+            drawn.ForEachGap(span.StartMills, span.EndMills ?? long.MaxValue, (start, end) =>
+            {
+                pieces.Add(new ChartStateSpanDto
+                {
+                    Id = first ? span.Id ?? "" : $"{span.Id}@{start}",
+                    Category = StateSpanCategory.LoopSuspension,
+                    State = nameof(PumpModeState.Off),
+                    StartMills = start,
+                    EndMills = end == long.MaxValue ? null : end,
+                    Color = ChartColor.PumpModeOff,
+                });
+                first = false;
+            });
+        }
+
+        return pieces;
+    }
+
+    /// <summary>
+    /// Gives each span without an id, as a share is served them, a key the chart can merge two loads by. It is made of
+    /// the kind and the end: a clamped share's start moves with its window, so a key that held it would draw one period
+    /// twice. Spans alike in both lie inside the longest of them, which is the one kept.
+    /// </summary>
+    private static List<ChartStateSpanDto> Keyed(List<ChartStateSpanDto> spans) =>
+        [.. spans
+            .GroupBy(s => s.Id.Length > 0 ? s.Id : $"{s.State}@{s.EndMills}")
+            .Select(g =>
+            {
+                var span = g.MinBy(s => s.StartMills)!;
+                span.Id = g.Key;
+                return span;
+            })];
+
+    /// <summary>
     /// Reads each target's bounds into mg/dL as the profile timeline does
     /// (<see cref="TemporaryTargetUnits.ToMgdl"/>); a target with one bound uses it for both.
     /// </summary>
     private static List<ChartTemporaryTargetDto> MapTemporaryTargets(IEnumerable<StateSpan> spans)
     {
         var targets = new List<ChartTemporaryTargetDto>();
-        foreach (var span in spans
-            .Where(s => !TemporaryTargetStates.IsCancelled(s.State))
-            .OrderBy(s => s.StartMills))
+        foreach (var (span, end) in TemporaryTargetRuns.Of(spans))
         {
             var (top, bottom) = TemporaryTargetUnits.ToMgdl(
                 (double?)span.Metadata.TryReadDecimal("targetTop"),
@@ -163,7 +236,7 @@ internal sealed class DtoMappingStage(ITreatmentFoodService treatmentFoodService
                 {
                     Id = span.Id ?? "",
                     StartMills = span.StartMills,
-                    EndMills = span.EndMills,
+                    EndMills = end,
                     Low = low,
                     High = high,
                     Reason = span.Metadata.TryReadString("reason"),
@@ -175,21 +248,34 @@ internal sealed class DtoMappingStage(ITreatmentFoodService treatmentFoodService
 
     /// <remarks>
     /// One activation can apply over several stretches, as a permanent one does either side of a
-    /// temporary one, so each stretch is keyed by its activation and start.
+    /// temporary one, so each stretch is keyed by its activation and start. Two that touch are one: only
+    /// where its schedules come from changed, which is no switch.
     /// </remarks>
-    private static List<ChartStateSpanDto> MapProfileSegments(IReadOnlyList<ResolvedProfileSegment> segments) =>
-        segments
-            .Select(segment => new ChartStateSpanDto
-            {
-                Id = $"{segment.Active.Activation.Id}:{segment.StartMills}",
-                Category = StateSpanCategory.Profile,
-                State = segment.Active.Activation.Phase.ToString(),
-                StartMills = segment.StartMills,
-                EndMills = segment.EndMills,
-                Color = ChartColor.Profile,
-                ProfileActivation = ProfileActivationDto.From(segment.Active.Activation),
-            })
-            .ToList();
+    private static List<ChartStateSpanDto> MapProfileSegments(IReadOnlyList<ResolvedProfileSegment> segments)
+    {
+        var spans = new List<ChartStateSpanDto>();
+        ResolvedProfileSegment? previous = null;
+        foreach (var segment in segments)
+        {
+            var activation = segment.Active.Activation;
+            if (previous?.EndMills == segment.StartMills && previous.Active.Activation.Id == activation.Id)
+                spans[^1].EndMills = segment.EndMills;
+            else
+                spans.Add(new ChartStateSpanDto
+                {
+                    Id = $"{activation.Id}:{segment.StartMills}",
+                    Category = StateSpanCategory.Profile,
+                    State = activation.Phase.ToString(),
+                    StartMills = segment.StartMills,
+                    EndMills = segment.EndMills,
+                    Color = ChartColor.Profile,
+                    ProfileActivation = ProfileActivationDto.From(activation),
+                });
+            previous = segment;
+        }
+
+        return spans;
+    }
 
     /// <summary>
     /// Projects sleep sessions into activity-span DTOs so they appear on the chart's activity layer.
@@ -257,7 +343,10 @@ internal sealed class DtoMappingStage(ITreatmentFoodService treatmentFoodService
 
             var baseMills = baseCarbIntake.Mills;
             var baseId = baseCarbIntake.LegacyId ?? baseCarbIntake.Id.ToString();
-            var offsetGroups = offsetFoods.GroupBy(f => f.TimeOffsetMinutes).ToList();
+            var offsetGroups = offsetFoods
+                .GroupBy(f => f.TimeOffsetMinutes)
+                .Where(g => g.Any(f => !f.CarbsUnknown))
+                .ToList();
 
             foreach (var group in offsetGroups)
             {
@@ -265,12 +354,7 @@ internal sealed class DtoMappingStage(ITreatmentFoodService treatmentFoodService
                 var offsetTime = baseMills + offsetMs;
                 var totalCarbs = group.Sum(f => (double)f.Carbs);
                 var labels = group.Where(f => f.FoodName != null).Select(f => f.FoodName!).ToList();
-                var label =
-                    labels.Count > 0
-                        ? string.Join(", ", labels)[
-                            ..Math.Min(string.Join(", ", labels).Length, 20)
-                        ]
-                        : null;
+                var label = labels.Count > 0 ? MarkerLabel(labels) : null;
 
                 carbMarkers.Add(
                     new CarbMarkerDto
@@ -299,8 +383,7 @@ internal sealed class DtoMappingStage(ITreatmentFoodService treatmentFoodService
                     );
                     if (baseMarker != null)
                     {
-                        var joined = string.Join(", ", baseLabels);
-                        baseMarker.Label = joined[..Math.Min(joined.Length, 20)];
+                        baseMarker.Label = MarkerLabel(baseLabels);
                     }
                 }
             }

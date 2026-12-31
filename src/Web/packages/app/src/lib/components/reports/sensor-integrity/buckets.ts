@@ -1,14 +1,13 @@
 /**
- * Groups glucose readings, noise clusters, and hypo events into per-local-day
- * buckets for the sensor data-quality strips. Each day is the patient's local
- * calendar day, so every timestamp is placed against that day's own midnight
- * rather than a single fixed offset. A band that crosses local midnight is
- * split into each day it touches, but counted once, on its start day.
+ * Groups glucose readings, noise clusters, and hypo events into per-local-day buckets for the
+ * sensor data-quality strips. Each day is the patient's local calendar day, so every timestamp is
+ * placed against that day's own midnight rather than a single fixed offset. A band that crosses
+ * local midnight is split into each day it touches, but counted once, on its start day.
  */
 import type {
-  SensorGlucose,
   GlucoseCluster,
   SensorIntegrityHypoEvent,
+  SensorIntegrityReading,
 } from "#lib/api/index.js";
 import { formatLocale } from "#lib/utils/formatting.js";
 import { getLocalDayBoundariesUtc } from "#lib/utils/timezone.js";
@@ -16,6 +15,9 @@ import { getLocalDayBoundariesUtc } from "#lib/utils/timezone.js";
 const MIN_MS = 60_000;
 
 export interface DayPoint {
+  time: Date;
+  /** Readings are missing before this one, so the line does not join it to the one before. */
+  startsRun?: boolean;
   /** Minutes from local midnight. Clamped to 0–1440 on a 23- or 25-hour DST day. */
   x: number;
   /** Glucose in mg/dL. */
@@ -36,10 +38,7 @@ export interface DayHypo {
 }
 
 export interface DayBucket {
-  /**
-   * Local midnight expressed as a UTC-epoch ms (for sorting, selection, and
-   * date formatting).
-   */
+  /** Local midnight expressed as a UTC-epoch ms (for sorting, selection, and date formatting). */
   dateMs: number;
   label: string;
   points: DayPoint[];
@@ -71,10 +70,7 @@ function windowsFor(days: string[], timeZone: string): Map<string, DayWindow> {
   return windows;
 }
 
-function windowContaining(
-  windows: Map<string, DayWindow>,
-  ms: number
-): DayWindow | undefined {
+function windowContaining(windows: Map<string, DayWindow>, ms: number): DayWindow | undefined {
   for (const window of windows.values()) {
     if (ms >= window.startMs && ms <= window.endMs) return window;
   }
@@ -82,13 +78,12 @@ function windowContaining(
 }
 
 /**
- * Build per-local-day buckets from a report's entries, clusters, and hypo
- * events. `days` seeds a bucket for every day the report covers, so empty days
- * still render, and `timeZone` is the patient's IANA zone. A null zone falls
- * back to UTC.
+ * Build per-local-day buckets from a report's entries, clusters, and hypo events. `days` seeds a
+ * bucket for every day the report covers, so empty days still render, and `timeZone` is the
+ * patient's IANA zone. A null zone falls back to UTC.
  */
 export function buildDayBuckets(
-  entries: SensorGlucose[],
+  entries: SensorIntegrityReading[],
   clusters: GlucoseCluster[],
   hypoEvents: SensorIntegrityHypoEvent[],
   days: string[],
@@ -123,6 +118,8 @@ export function buildDayBuckets(
     const window = windowContaining(windows, e.mills);
     if (!window) continue;
     ensure(window).points.push({
+      time: new Date(e.mills),
+      startsRun: e.startsRun,
       x: clamp((e.mills - window.startMs) / MIN_MS),
       y: e.mgdl,
     });

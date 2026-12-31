@@ -4,8 +4,8 @@ const items = (pairs: [string, string][]): HelpSection[] =>
   pairs.map(([title, text]) => ({ title, text }));
 
 /**
- * The interpretation a reader comes for, shown open at the top of a page guide:
- * what each color, figure and threshold on the page means.
+ * The interpretation a reader comes for, shown open at the top of a page guide: what each color,
+ * figure and threshold on the page means.
  */
 export function pageMeanings(): Record<string, HelpSection[]> {
   const ranges: [string, string] = [
@@ -234,10 +234,7 @@ export function pageMeanings(): Record<string, HelpSection[]> {
         "Order of the tiles",
         "Urgent low first, then urgent high, low, high, old data, in range and unknown.",
       ],
-      [
-        "Alert count",
-        "The number of active alerts of that tenant, with the highest severity.",
-      ],
+      ["Alert count", "The number of active alerts of that tenant, with the highest severity."],
     ]),
     "/reports/steps": items([
       [

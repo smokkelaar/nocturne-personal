@@ -8,6 +8,7 @@ using Nocturne.API.Tests.Integration.Infrastructure;
 using Nocturne.Connectors.Core.Utilities;
 using Nocturne.Core.Contracts.Auth;
 using Nocturne.Core.Contracts.Multitenancy;
+using Nocturne.Core.Models.Authorization;
 using Nocturne.Tests.Shared.Infrastructure;
 using Npgsql;
 using Xunit;
@@ -164,6 +165,15 @@ public class SetupOwnerProvedIdentityIntegrationTests : ApiIntegrationTestBase
         }
         _signedIn.Add(ownerId);
 
+        SignInFactor factor;
+        await using (var conn = await OpenPostgresAsync())
+        {
+            factor = await conn.ScalarAsync<Guid?>(
+                "SELECT id FROM subject_oidc_identities WHERE subject_id = @subject;", ("subject", ownerId)) is { } identity
+                    ? new SignInFactor.OidcIdentity(identity)
+                    : await AuthTestHelpers.PrimaryFactorOfAsync(conn, ownerId);
+        }
+
         SignInOutcome outcome;
         using (var scope = Fixture.Services.CreateScope())
         {
@@ -174,6 +184,7 @@ public class SetupOwnerProvedIdentityIntegrationTests : ApiIntegrationTestBase
             outcome = await scope.ServiceProvider.GetRequiredService<SignInCompletion>().CompleteAsync(new SignInAttempt(
                 ownerId,
                 method,
+                factor,
                 new SignInAdmission.Member(Fixture.TenantId),
                 new SecondFactorProof.Primary(TrustedDeviceToken: null),
                 new SessionContext(DeviceDescription: "Setup", IpAddress: "203.0.113.7", UserAgent: "setup-agent"),
@@ -225,7 +236,6 @@ public class SetupOwnerProvedIdentityIntegrationTests : ApiIntegrationTestBase
     [InlineData("grant")]
     [InlineData("recovery code")]
     [InlineData("expired session")]
-    [InlineData("last login")]
     public async Task Setup_keeps_a_resumed_subject_that_holds_and_adopts_nothing(string held)
     {
         var holder = await SignInOnTheApexAsync("resumed-sub");
@@ -246,6 +256,21 @@ public class SetupOwnerProvedIdentityIntegrationTests : ApiIntegrationTestBase
         (await MemberUsernameAsync(holder)).Should().BeNull();
         (await LinkedSubjectAsync("resumed-sub")).Should().Be(holder);
         (await RowsNamingAsync(resumed, held)).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Setup_does_not_open_again_once_the_owner_has_signed_in()
+    {
+        using var apex = Fixture.CreateApexClient();
+        await StartOwnerSetupAsync(apex, "operator", "The Operator");
+        var owner = (await OwnerSubjectIdsAsync()).Should().ContainSingle().Subject;
+        await GiveResumedAsync(owner, "last login");
+
+        using var response = await apex.PostAsJsonAsync(
+            "/api/v4/setup/owner/options", new { username = "someone", displayName = "Someone Else" });
+
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await OwnerSubjectIdsAsync()).Should().Equal(owner);
     }
 
     [Theory]
@@ -619,7 +644,6 @@ public class SetupOwnerProvedIdentityIntegrationTests : ApiIntegrationTestBase
             "grant" => "SELECT count(*) FROM oauth_grants WHERE subject_id = @subject",
             "recovery code" => "SELECT count(*) FROM recovery_codes WHERE subject_id = @subject",
             "expired session" => "SELECT count(*) FROM refresh_tokens WHERE subject_id = @subject",
-            "last login" => "SELECT count(*) FROM subjects WHERE id = @subject AND last_login_at IS NOT NULL",
             _ => throw new ArgumentOutOfRangeException(nameof(held), held, null),
         };
         return await conn.ScalarAsync<long>(sql, ("subject", subjectId));

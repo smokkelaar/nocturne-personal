@@ -16,7 +16,7 @@ public class HelpReferenceTests
     {
         var action = new MetadataController().GetHelpReference();
         var facts = (HelpReferenceFacts)((OkObjectResult)action.Result!).Value!;
-        facts.ReportBands.Should().BeEquivalentTo(new StatisticsService(TimeProvider.System).HourlyBandThresholds);
+        facts.ReportBands.Should().BeEquivalentTo(new StatisticsService(TimeProvider.System).HourlyBandThresholds(TargetGroups.Default));
         facts.ChartBands.Low.Should().Be(GlucoseConstants.TargetBottomMgdl);
         facts.ChartBands.High.Should().Be(GlucoseConstants.TargetTopMgdl);
         facts.MaximumPlausibleGlucose.Should().Be(GlucoseConstants.MaxPlausibleMgdl);

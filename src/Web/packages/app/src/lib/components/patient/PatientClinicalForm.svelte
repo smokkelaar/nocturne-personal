@@ -5,10 +5,11 @@
   import * as Select from "#lib/components/ui/select/index.js";
   import { FormField } from "#lib/forms/index.js";
   import { DiabetesType } from "#lib/api/index.js";
-  import { diabetesTypeLabels, biologicalSexLabels } from "./labels";
+  import { diabetesTypeLabels, biologicalSexLabels } from "./labels.svelte";
   import { ClinicalState } from "./state.svelte";
+  import UnsavedGuard from "#lib/components/shared/UnsavedGuard.svelte";
   import TimezoneCombobox from "./TimezoneCombobox.svelte";
-    
+
   interface Props {
     onstate?: (state: ClinicalState) => void;
     /** Runs once the record, and the weight if it changed, have saved. */
@@ -50,25 +51,25 @@
   {/if}
 
   <div class="grid gap-4 @sm:grid-cols-2">
-    <FormField
-      label="Diabetes type"
-      id="diabetes-type"
-      {...clinical.guard.field("diabetesType")}
-    >
+    <FormField label="Diabetes type" id="diabetes-type" {...clinical.guard.field("diabetesType")}>
       {#snippet control(field)}
-        <Select.Root type="single" name={clinical.form.fields.diabetesType.as("select").name} bind:value={clinical.diabetesType}>
+        <Select.Root
+          type="single"
+          name={clinical.form.fields.diabetesType.as("select").name}
+          bind:value={clinical.diabetesType}
+        >
           <Select.Trigger
             id={field.id}
             aria-invalid={field["aria-invalid"]}
             aria-describedby={field["aria-describedby"]}
           >
             {clinical.diabetesType
-              ? (labelFor(diabetesTypeLabels, clinical.diabetesType) ?? clinical.diabetesType)
+              ? (labelFor(diabetesTypeLabels(), clinical.diabetesType) ?? clinical.diabetesType)
               : "Select type"}
           </Select.Trigger>
           <Select.Content>
             <Select.Item value="" label="Not set" />
-            {#each Object.entries(diabetesTypeLabels) as [value, label] (value)}
+            {#each Object.entries(diabetesTypeLabels()) as [value, label] (value)}
               <Select.Item {value} {label} />
             {/each}
           </Select.Content>
@@ -83,7 +84,7 @@
             {...field}
             name={clinical.form.fields.diabetesTypeOther.as("text").name}
             bind:value={clinical.diabetesTypeOther}
-            placeholder="e.g. Type 3c"
+            placeholder="For example, type 3c"
           />
         {/snippet}
       </FormField>
@@ -119,15 +120,19 @@
       description="Biological sex, used with your age to show sex-specific typical ranges in sleep reports. Separate from pronouns."
     >
       {#snippet control(field)}
-        <Select.Root type="single" name={clinical.form.fields.sex.as("select").name} bind:value={clinical.sex}>
+        <Select.Root
+          type="single"
+          name={clinical.form.fields.sex.as("select").name}
+          bind:value={clinical.sex}
+        >
           <Select.Trigger {...field}>
             {clinical.sex
-              ? (labelFor(biologicalSexLabels, clinical.sex) ?? clinical.sex)
+              ? (labelFor(biologicalSexLabels(), clinical.sex) ?? clinical.sex)
               : "Select sex"}
           </Select.Trigger>
           <Select.Content>
             <Select.Item value="" label="Prefer not to say" />
-            {#each Object.entries(biologicalSexLabels) as [value, label] (value)}
+            {#each Object.entries(biologicalSexLabels()) as [value, label] (value)}
               <Select.Item {value} {label} />
             {/each}
           </Select.Content>
@@ -153,7 +158,7 @@
           {...field}
           name={clinical.form.fields.pronouns.as("text").name}
           bind:value={clinical.pronouns}
-          placeholder="e.g. she/her, he/him, they/them"
+          placeholder="For example, she/her, he/him, they/them"
         />
       {/snippet}
     </FormField>
@@ -177,11 +182,13 @@
       {#snippet hint()}
         {#if clinical.timezoneAutoDetected}
           <p class="text-xs text-muted-foreground">
-            Detected automatically from your browser. Save to confirm. Alerts with time-of-day rules use this time zone to read window hours in your local time, starting from when you save.
+            Detected automatically from your browser. Save to confirm. Alerts with time-of-day rules
+            use this time zone to read window hours in your local time, starting from when you save.
           </p>
         {:else}
           <p class="text-xs text-muted-foreground">
-            Used by alerts, schedules, and analytics. A change takes effect when you save. Past data is not reinterpreted.
+            Used by alerts, schedules, and analytics. A change takes effect when you save. Past data
+            is not reinterpreted.
           </p>
         {/if}
       {/snippet}
@@ -199,13 +206,15 @@
           <Input
             {...field}
             type="number"
-            step="0.1"
+            step="any"
             min="0"
             bind:value={clinical.weight.weightKg}
-            placeholder="e.g. 70"
+            placeholder="For example, 70"
           />
         </div>
       {/snippet}
     </FormField>
   </div>
 </form>
+
+<UnsavedGuard dirty={clinical.guard.dirty && clinical.guard.touched} />

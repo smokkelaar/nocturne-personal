@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 using Moq;
 using Nocturne.API.Controllers.V4.Treatments;
 using Nocturne.Core.Contracts.Connectors;
@@ -20,6 +21,7 @@ namespace Nocturne.API.Tests.Controllers.V4;
 public class MealMatchingControllerAcceptTests
 {
     private readonly Mock<IMealMatchLinker> _linker = new();
+    private readonly Mock<IMyFitnessPalMatchingSettingsService> _settings = new();
     private readonly Mock<IInAppNotificationService> _notifications = new();
 
     private MealMatchingController Controller()
@@ -33,7 +35,8 @@ public class MealMatchingControllerAcceptTests
 
         return new MealMatchingController(
             Mock.Of<IMealMatchingService>(), _linker.Object, Mock.Of<IConnectorFoodEntryRepository>(),
-            _notifications.Object, TimeProvider.System)
+            _notifications.Object, TimeProvider.System,
+            _settings.Object, Mock.Of<ILogger<MealMatchingController>>())
         {
             ControllerContext = new ControllerContext { HttpContext = httpContext },
         };
@@ -42,13 +45,13 @@ public class MealMatchingControllerAcceptTests
     private void ServiceReports(AcceptMatchOutcome outcome) =>
         _linker
             .Setup(s => s.LinkAsync(
-                It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<decimal?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(outcome);
 
     private void VerifyNotificationLeftAlone() =>
         _notifications.Verify(
             n => n.ArchiveBySourceAsync(
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<InAppNotificationType>(), It.IsAny<string>(),
                 It.IsAny<NotificationArchiveReason>(), It.IsAny<CancellationToken>()),
             Times.Never);
 
@@ -109,7 +112,7 @@ public class MealMatchingControllerAcceptTests
         result.Should().BeOfType<NoContentResult>();
         _notifications.Verify(
             n => n.ArchiveBySourceAsync(
-                It.IsAny<string>(), "meal_matching.suggested_match", foodEntryId.ToString(),
+                It.IsAny<string>(), InAppNotificationType.MealMatchingSuggestedMatch, foodEntryId.ToString(),
                 NotificationArchiveReason.Completed, It.IsAny<CancellationToken>()),
             Times.Once);
     }

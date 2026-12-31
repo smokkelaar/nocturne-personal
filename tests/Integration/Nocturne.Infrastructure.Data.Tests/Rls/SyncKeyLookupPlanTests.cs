@@ -16,8 +16,7 @@ namespace Nocturne.Infrastructure.Data.Tests.Rls;
 /// would be the planner's choice without the index.
 /// </summary>
 [Trait("Category", "Integration")]
-[Collection("RLS completeness")]
-public class SyncKeyLookupPlanTests(RlsCompletenessFixture fx)
+public class SyncKeyLookupPlanTests() : MigratedDatabase("sync_key_plan")
 {
     private const int Rows = 20_000;
     private const string DataSource = "aaps";
@@ -47,31 +46,28 @@ public class SyncKeyLookupPlanTests(RlsCompletenessFixture fx)
             async (factory, key) => await BGChecks(factory).FindBySyncIdentifierAsync(DataSource, key));
 
     private static NoteRepository Notes(TestNocturneDbContextFactory factory) =>
-        new(factory, new Mock<IDuplicateLinker>().Object, new Mock<IAuditContext>().Object,
+        new(factory, new Mock<IDuplicateLinker>().Object, new TestAuditActor(),
             NullLogger<NoteRepository>.Instance);
 
     private static DeviceEventRepository DeviceEvents(TestNocturneDbContextFactory factory) =>
-        new(factory, new Mock<IDuplicateLinker>().Object, new Mock<IAuditContext>().Object,
+        new(factory, new Mock<IDuplicateLinker>().Object, new TestAuditActor(),
             NullLogger<DeviceEventRepository>.Instance);
 
     private static BGCheckRepository BGChecks(TestNocturneDbContextFactory factory) =>
-        new(factory, new Mock<IDuplicateLinker>().Object, new Mock<IAuditContext>().Object,
+        new(factory, new Mock<IDuplicateLinker>().Object, new TestAuditActor(),
             NullLogger<BGCheckRepository>.Instance);
 
     private async Task AssertLookupAsync(
         string table, string columns, string values, Func<TestNocturneDbContextFactory, string, Task<object?>> lookup)
     {
         var tenant = Guid.NewGuid();
-        await PlanTestSupport.SeedAsync(fx, tenant, table, columns, values, Rows);
+        await PlanTestSupport.SeedAsync(this, tenant, table, columns, values, Rows);
 
-        await using var conn = await fx.OpenAppConnectionAsync();
+        await using var conn = await OpenAppConnectionAsync();
         await conn.PinTenantAsync(tenant);
 
         var capture = new QueryPlans.LastReaderCapture();
-        await using var ctx = new NocturneDbContext(new DbContextOptionsBuilder<NocturneDbContext>()
-            .UseNpgsql(conn)
-            .AddInterceptors(capture)
-            .Options) { TenantId = tenant };
+        await using var ctx = TestContexts.ContextOver(conn, tenant, capture);
 
         (await lookup(new TestNocturneDbContextFactory(ctx), "sync-7777")).Should().NotBeNull();
 

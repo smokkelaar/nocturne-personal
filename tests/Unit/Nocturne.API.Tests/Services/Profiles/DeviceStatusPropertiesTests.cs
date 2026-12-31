@@ -260,12 +260,26 @@ public class DeviceStatusPropertiesTests
         var older = LoopStatus(Now.AddMinutes(-8));
         older.Override = new OverrideStatus { Name = "Exercise", Timestamp = Iso(Now.AddMinutes(-8)), Multiplier = 0.5 };
 
-        Build(false, LoopStatus(Now.AddMinutes(-3)), older).Loop.ContainsKey("lastOverride").Should().BeFalse();
+        Build(false, LoopStatus(Now.AddMinutes(-3)), older).Loop["lastOverride"].Should().BeNull();
     }
 
     [Fact]
-    public void Loop_WithNoOverride_OffersNoLastOverride() =>
-        Build(false, LoopStatus(Now.AddMinutes(-3))).Loop.ContainsKey("lastOverride").Should().BeFalse();
+    public void Loop_WithNoOverride_SendsAnExplicitNullLastOverride()
+    {
+        var loop = Build(false, LoopStatus(Now.AddMinutes(-3))).Loop;
+
+        loop.ContainsKey("lastOverride").Should().BeTrue();
+        loop["lastOverride"].Should().BeNull();
+    }
+
+    [Fact]
+    public void Loop_WithNoStatusAtAll_SendsAnExplicitNullLastOverride()
+    {
+        var loop = Build(false).Loop;
+
+        loop.ContainsKey("lastOverride").Should().BeTrue();
+        loop["lastOverride"].Should().BeNull();
+    }
 
     [Fact]
     public void Loop_IgnoresAStatusOlderThanSixHours()
@@ -318,6 +332,19 @@ public class DeviceStatusPropertiesTests
         openAps["lastEnacted"]!["moment"]!.GetValue<string>().Should().Be(Iso(Now.AddMinutes(-9)));
         openAps["lastNotEnacted"]!["moment"]!.GetValue<string>().Should().Be(Iso(Now.AddMinutes(-4)));
         openAps["lastPredBGs"]!["moment"]!.GetValue<string>().Should().Be(Iso(Now.AddMinutes(-4)));
+    }
+
+    [Fact]
+    public void OpenAps_WithPredBgsSentAsAnArray_ServesThemAsValues()
+    {
+        var status = OpenApsStatus(Now.AddMinutes(-4), received: null);
+        status.OpenAps!.Suggested!.PredBGs = new OpenApsPredBGs { Values = [130, 131, 132] };
+
+        var openAps = Build(false, status).OpenAps;
+
+        openAps["lastPredBGs"]!["values"]!.AsArray().Select(v => v!.GetValue<double>()).Should().Equal(130, 131, 132);
+        openAps["lastPredBGs"]!["moment"]!.GetValue<string>().Should().Be(Iso(Now.AddMinutes(-4)));
+        openAps["lastSuggested"]!["predBGs"]!.AsArray().Should().HaveCount(3);
     }
 
     [Fact]

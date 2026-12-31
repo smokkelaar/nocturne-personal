@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Nocturne.Core.Constants;
 using Nocturne.Core.Models;
 using Nocturne.Infrastructure.Data.Entities;
 using Nocturne.Infrastructure.Data.Mappers;
@@ -86,6 +87,26 @@ public class ActivityRecordRepositoryTests : IDisposable
     }
 
     [Fact]
+    public async Task AnActivityTheUserDeletedIsRecognizedWhenItsUuidIsStillStoredInUpperCase()
+    {
+        const string uuid = "0b8e9f7a-1c2d-4e3f-8a9b-0c1d2e3f4a5b";
+        await StoreAsync(_tenant, new StateSpanEntity
+        {
+            Id = Guid.CreateVersion7(), Category = nameof(StateSpanCategory.Exercise), State = "Running",
+            StartTimestamp = Stamp, LegacyId = uuid,
+        }, deletedByUser: true);
+        await using (var db = _db.CreateContext(_tenant))
+        {
+            var entity = db.Model.FindEntityType(typeof(StateSpanEntity))!;
+            var column = entity.FindProperty(nameof(StateSpanEntity.LegacyId))!.GetColumnName();
+            await db.Database.ExecuteSqlRawAsync($"UPDATE {entity.GetTableName()} SET {column} = upper({column})");
+        }
+
+        (await Repository(_tenant).IsDeletedByUserAsync(uuid)).Should().BeTrue();
+        (await Repository(_otherTenant).IsDeletedByUserAsync(uuid)).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task AStoredRowIsUpdatedOrLeftUnchangedAndTheLastOfOneKeyWins()
     {
         await StoreAsync(_tenant, Heart(Id));
@@ -97,6 +118,37 @@ public class ActivityRecordRepositoryTests : IDisposable
         written.HeartRateWrites.Unchanged.Select(u => u.Index).Should().Equal(0);
         written.HeartRateWrites.Created.Select(c => (c.Index, c.Record.Bpm)).Should().Equal((2, 61));
         written.HeartRateWrites.Updated.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("glooko-connector", "xdrip", "glooko-connector", "stored")]
+    [InlineData("glooko-connector", null, "glooko-connector", "stored")]
+    [InlineData(null, "xdrip", "xdrip", "sent")]
+    [InlineData(DataSources.NightscoutApiImport, "xdrip", "xdrip", "sent")]
+    [InlineData(DataSources.NightscoutApiImport, null, DataSources.NightscoutApiImport, "stored")]
+    public async Task ARecordSentAgainKeepsTheSyncKeyItsUploaderStored(
+        string? stored, string? uploaded, string source, string syncIdentifier)
+    {
+        await StoreAsync(_tenant, Heart(Id, stored, "stored"));
+        await StoreAsync(_tenant, new StepCountEntity
+        {
+            Id = Guid.CreateVersion7(),
+            Timestamp = Stamp,
+            Metric = 800,
+            OriginalId = Id,
+            DataSource = stored,
+            SyncIdentifier = "stored",
+        });
+
+        await Repository(_tenant).WriteHealthSeriesAsync(
+            [(0, Reading(Id, 80, uploaded, "sent"))],
+            [(0, new StepCount { Id = Id, Mills = Stamp.ToMills(), Metric = 900, DataSource = uploaded, SyncIdentifier = "sent" })]);
+
+        await using var db = _db.CreateContext(_tenant);
+        var heart = await db.HeartRates.SingleAsync();
+        (heart.Bpm, heart.DataSource, heart.SyncIdentifier).Should().Be((80, source, syncIdentifier));
+        var steps = await db.StepCounts.SingleAsync();
+        (steps.Metric, steps.DataSource, steps.SyncIdentifier).Should().Be((900, source, syncIdentifier));
     }
 
     /// <summary>
@@ -117,6 +169,21 @@ public class ActivityRecordRepositoryTests : IDisposable
 
         written.HeartRateWrites.Unchanged.Select(u => u.Index).Should().Equal(0);
         written.HeartRateWrites.Updated.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AReadingOfALongDeviceNameSentAgainIsUnchanged()
+    {
+        var reading = Reading(Id, 72);
+        reading.Device = "watch-".PadRight(300, 'x');
+
+        await Repository(_tenant).WriteHealthSeriesAsync([(0, reading)], []);
+        var again = await Repository(_tenant).WriteHealthSeriesAsync([(0, reading)], []);
+
+        again.HeartRateWrites.Unchanged.Select(u => u.Index).Should().Equal(0);
+        again.HeartRateWrites.Updated.Should().BeEmpty();
+        await using var db = _db.CreateContext(_tenant);
+        (await db.HeartRates.SingleAsync()).Device.Should().Be(reading.Device[..255]);
     }
 
     [Fact]

@@ -1,8 +1,7 @@
 using System.Text.Json;
-using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
-using Nocturne.API.Extensions;
 using Nocturne.API.Services.NotificationActionHandlers;
+using Nocturne.Core.Contracts.Alerts;
 using Nocturne.Core.Contracts.Connectors;
 using Nocturne.Core.Contracts.Notifications;
 using Nocturne.Core.Contracts.Treatments;
@@ -17,6 +16,9 @@ namespace Nocturne.API.Tests.Services.NotificationActionHandlers;
 [Trait("Category", "Unit")]
 public class MealMatchActionHandlerTests
 {
+    private static readonly AlertAcknowledgementAuthority Caller =
+        new(Guid.NewGuid(), new HashSet<string> { Scope.TreatmentsReadWrite, Scope.FoodReadWrite });
+
     private readonly Mock<IConnectorFoodEntryRepository> _foodEntries = new();
 
     private readonly Mock<IMealMatchLinker> _linker = new();
@@ -27,7 +29,7 @@ public class MealMatchActionHandlerTests
         ["foodEntryCarbs"] = JsonDocument.Parse("12.5").RootElement.Clone(),
     };
 
-    private void FoodEntryHas(Guid id, decimal carbs) =>
+    private void FoodEntryHas(Guid id, decimal? carbs) =>
         _foodEntries
             .Setup(r => r.GetByIdAsync(id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ConnectorFoodEntry { Id = id, Carbs = carbs });
@@ -37,20 +39,13 @@ public class MealMatchActionHandlerTests
             .Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Guid id, CancellationToken _) => new ConnectorFoodEntry { Id = id, Carbs = 12.5m });
 
-    private Task<NotificationActionResult> Accept(
-        string? sourceId, Dictionary<string, object>? metadata, params string[] grantedScopes)
-    {
-        var httpContext = new DefaultHttpContext();
-        httpContext.SetGrantedScopes(grantedScopes.ToHashSet());
-        var accessor = new Mock<IHttpContextAccessor>();
-        accessor.SetupGet(a => a.HttpContext).Returns(httpContext);
-        return Handler(accessor.Object).HandleAsync(Guid.NewGuid(), "accept", "user-1", sourceId, metadata);
-    }
+    private Task<NotificationActionResult> Accept(string? sourceId, Dictionary<string, object>? metadata) =>
+        Handler().HandleAsync(Guid.NewGuid(), "accept", "user-1", Caller, sourceId, metadata);
 
     private void VerifyNothingLinked() =>
         _linker.Verify(
             l => l.LinkAsync(
-                It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+                It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<decimal?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
             Times.Never);
 
     [Theory]
@@ -66,32 +61,22 @@ public class MealMatchActionHandlerTests
             .Setup(l => l.LinkAsync(foodEntryId, carbIntakeId, 20m, 0, It.IsAny<CancellationToken>()))
             .ReturnsAsync(outcome);
 
-        var result = await Accept(foodEntryId.ToString(), Suggestion(carbIntakeId), Scope.TreatmentsReadWrite);
+        var result = await Accept(foodEntryId.ToString(), Suggestion(carbIntakeId));
 
         result.Should().Be(NotificationActionResult.Completed);
     }
 
     [Fact]
-    public async Task Accept_withoutTheTreatmentsWriteScopeIsRefusedForThatScopeAndLinksNothing()
+    public async Task Accept_ofAFoodWithUnknownCarbsLeavesTheAmountToTheLinker()
     {
-        var result = await Accept(
-            Guid.NewGuid().ToString(), Suggestion(Guid.NewGuid()), Scope.FoodReadWrite, Scope.DeviceNotify);
+        var foodEntryId = Guid.NewGuid();
+        var carbIntakeId = Guid.NewGuid();
+        FoodEntryHas(foodEntryId, carbs: null);
+        _linker
+            .Setup(l => l.LinkAsync(foodEntryId, carbIntakeId, null, 0, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(AcceptMatchOutcome.Linked);
 
-        result.Should().Be(NotificationActionResult.RefusedFor(Scope.TreatmentsReadWrite));
-        VerifyNothingLinked();
-    }
-
-    [Fact]
-    public async Task Accept_withoutARequestIsRefusedForTheTreatmentsWriteScopeAndLinksNothing()
-    {
-        var accessor = new Mock<IHttpContextAccessor>();
-        accessor.SetupGet(a => a.HttpContext).Returns((HttpContext?)null);
-
-        var result = await Handler(accessor.Object)
-            .HandleAsync(Guid.NewGuid(), "accept", "user-1", Guid.NewGuid().ToString(), Suggestion(Guid.NewGuid()));
-
-        result.Should().Be(NotificationActionResult.RefusedFor(Scope.TreatmentsReadWrite));
-        VerifyNothingLinked();
+        (await Accept(foodEntryId.ToString(), Suggestion(carbIntakeId))).Should().Be(NotificationActionResult.Completed);
     }
 
     [Theory]
@@ -103,7 +88,7 @@ public class MealMatchActionHandlerTests
         var sourceId = source == "valid" ? Guid.NewGuid().ToString() : source;
         var metadata = withMetadata ? Suggestion(Guid.NewGuid()) : new Dictionary<string, object>();
 
-        var result = await Accept(sourceId, metadata, Scope.TreatmentsReadWrite);
+        var result = await Accept(sourceId, metadata);
 
         result.Should().Be(NotificationActionResult.NotHandled);
         VerifyNothingLinked();
@@ -112,7 +97,7 @@ public class MealMatchActionHandlerTests
     [Fact]
     public async Task Accept_declinesAndLinksNothingWhenTheFoodEntryIsMissing()
     {
-        var result = await Accept(Guid.NewGuid().ToString(), Suggestion(Guid.NewGuid()), Scope.TreatmentsReadWrite);
+        var result = await Accept(Guid.NewGuid().ToString(), Suggestion(Guid.NewGuid()));
 
         result.Should().Be(NotificationActionResult.NotHandled);
         VerifyNothingLinked();
@@ -124,10 +109,10 @@ public class MealMatchActionHandlerTests
         AnyFoodEntryExists();
         _linker
             .Setup(l => l.LinkAsync(
-                It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<decimal?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(AcceptMatchOutcome.NotFound);
 
-        var result = await Accept(Guid.NewGuid().ToString(), Suggestion(Guid.NewGuid()), Scope.TreatmentsReadWrite);
+        var result = await Accept(Guid.NewGuid().ToString(), Suggestion(Guid.NewGuid()));
 
         result.Should().Be(NotificationActionResult.NotHandled);
         result.Archive.Should().BeNull();
@@ -139,26 +124,29 @@ public class MealMatchActionHandlerTests
         AnyFoodEntryExists();
         _linker
             .Setup(l => l.LinkAsync(
-                It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<decimal>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<decimal?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(AcceptMatchOutcome.AlreadyResolved);
 
-        var result = await Accept(Guid.NewGuid().ToString(), Suggestion(Guid.NewGuid()), Scope.TreatmentsReadWrite);
+        var result = await Accept(Guid.NewGuid().ToString(), Suggestion(Guid.NewGuid()));
 
         result.Handled.Should().BeTrue();
         result.Archive.Should().Be(NotificationArchiveReason.ConditionMet);
     }
 
-    private Task<NotificationActionResult> Dismiss(string? sourceId, params string[] grantedScopes)
-    {
-        var httpContext = new DefaultHttpContext();
-        httpContext.SetGrantedScopes(grantedScopes.ToHashSet());
-        var accessor = new Mock<IHttpContextAccessor>();
-        accessor.SetupGet(a => a.HttpContext).Returns(httpContext);
-        return Handler(accessor.Object).HandleAsync(Guid.NewGuid(), "dismiss", "user-1", sourceId, null);
-    }
+    private Task<NotificationActionResult> Dismiss(string? sourceId) =>
+        Handler().HandleAsync(Guid.NewGuid(), "dismiss", "user-1", Caller, sourceId, null);
 
-    private MealMatchActionHandler Handler(IHttpContextAccessor accessor) =>
-        new(_foodEntries.Object, _linker.Object, accessor, NullLogger<MealMatchActionHandler>.Instance);
+    private MealMatchActionHandler Handler() =>
+        new(_foodEntries.Object, _linker.Object, NullLogger<MealMatchActionHandler>.Instance);
+
+    [Theory]
+    [InlineData("accept", Scope.TreatmentsReadWrite)]
+    [InlineData("ACCEPT", Scope.TreatmentsReadWrite)]
+    [InlineData("dismiss", Scope.FoodReadWrite)]
+    [InlineData("review", null)]
+    [InlineData("unknown", null)]
+    public void EachWriteDeclaresTheScopeItsMealsPageEndpointRequires(string actionId, string? scope) =>
+        Handler().RequiredScope(actionId).Should().Be(scope);
 
     [Theory]
     [InlineData(DismissMatchOutcome.Dismissed)]
@@ -168,7 +156,7 @@ public class MealMatchActionHandlerTests
         var foodEntryId = Guid.NewGuid();
         _foodEntries.Setup(r => r.DismissAsync(foodEntryId, It.IsAny<CancellationToken>())).ReturnsAsync(outcome);
 
-        var result = await Dismiss(foodEntryId.ToString(), Scope.FoodReadWrite);
+        var result = await Dismiss(foodEntryId.ToString());
 
         result.Should().Be(NotificationActionResult.Dismissed);
     }
@@ -181,7 +169,7 @@ public class MealMatchActionHandlerTests
         var foodEntryId = Guid.NewGuid();
         _foodEntries.Setup(r => r.DismissAsync(foodEntryId, It.IsAny<CancellationToken>())).ReturnsAsync(outcome);
 
-        var result = await Dismiss(foodEntryId.ToString(), Scope.FoodReadWrite);
+        var result = await Dismiss(foodEntryId.ToString());
 
         result.Should().Be(NotificationActionResult.NotHandled);
         result.Archive.Should().BeNull();
@@ -190,37 +178,9 @@ public class MealMatchActionHandlerTests
     [Fact]
     public async Task Dismiss_withASourceThatNamesNoFoodEntry_changesNoFoodEntry()
     {
-        var result = await Dismiss("not-a-guid", Scope.FoodReadWrite);
+        var result = await Dismiss("not-a-guid");
 
         result.Should().Be(NotificationActionResult.Dismissed);
-        _foodEntries.Verify(
-            r => r.DismissAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
-            Times.Never);
-    }
-
-    [Fact]
-    public async Task Dismiss_declinesWithoutTheFoodWriteScopeAndLeavesTheFoodEntry()
-    {
-        var foodEntryId = Guid.NewGuid();
-
-        var result = await Dismiss(foodEntryId.ToString(), Scope.AlertsReadWrite, Scope.DeviceNotify);
-
-        result.Should().Be(NotificationActionResult.NotHandled);
-        _foodEntries.Verify(
-            r => r.DismissAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
-            Times.Never);
-    }
-
-    [Fact]
-    public async Task Dismiss_withoutARequestDeclinesAndLeavesTheFoodEntry()
-    {
-        var accessor = new Mock<IHttpContextAccessor>();
-        accessor.SetupGet(a => a.HttpContext).Returns((HttpContext?)null);
-
-        var result = await Handler(accessor.Object)
-            .HandleAsync(Guid.NewGuid(), "dismiss", "user-1", Guid.NewGuid().ToString(), null);
-
-        result.Should().Be(NotificationActionResult.NotHandled);
         _foodEntries.Verify(
             r => r.DismissAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
             Times.Never);

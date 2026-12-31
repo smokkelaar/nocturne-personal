@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { wholePercent } from "#lib/utils/formatting.js";
   import { Input } from "#lib/components/ui/input/index.js";
   import { Checkbox } from "#lib/components/ui/checkbox/index.js";
   import { Label } from "#lib/components/ui/label/index.js";
   import { plural } from "#lib/utils/plural.js";
+  import { supplyItemLabel } from "./packing-labels.svelte";
   import type { SupplyItemConfig } from "./packing-config";
 
   interface Props {
@@ -33,9 +35,11 @@
   let containerSize = $state(config.defaultContainerSize ?? 300);
   let flatQuantity = $state(1);
 
+  const hintDays = $derived(hintInterval == null ? null : Math.round(hintInterval * 10) / 10);
+
   $effect(() => {
-    if (hintInterval != null && config.mode === "interval") {
-      interval = Math.round(hintInterval * 10) / 10;
+    if (hintDays != null && config.mode === "interval") {
+      interval = hintDays;
     }
   });
 
@@ -74,7 +78,7 @@
   <div class="py-2.5">
     <Label class="w-full">
       <Checkbox checked={enabled} onCheckedChange={toggleEnabled} />
-      <span class="flex-1">{config.label}</span>
+      <span class="flex-1">{supplyItemLabel(config.id)}</span>
       {#if enabled && autoQuantity > 0}
         <span
           class="inline-flex items-center rounded-md bg-primary/10 px-2 py-0.5 text-sm font-semibold tabular-nums text-primary"
@@ -104,26 +108,18 @@
           </div>
           <div class="flex items-center gap-1.5">
             <Label size="sm" variant="muted">+</Label>
-            <Input
-              type="number"
-              bind:value={buffer}
-              min={0}
-              step={1}
-              size="xs"
-              class="w-14"
-            />
+            <Input type="number" bind:value={buffer} min={0} step={1} size="xs" class="w-14" />
             <span class="text-muted-foreground text-xs">spare</span>
           </div>
         </div>
-        {#if hintInterval != null}
+        {#if hintDays != null}
           <p class="text-xs text-muted-foreground">
-            {plural(hintInterval, [
+            {plural(hintDays, [
               "Your average change interval is # day",
               "Your average change interval is # days",
             ])}
           </p>
         {/if}
-
       {:else if config.mode === "insulin"}
         <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
           <div class="flex items-center gap-1.5">
@@ -147,9 +143,7 @@
               size="xs"
               class="w-16"
             />
-            <Label size="sm" variant="muted">
-              ({Math.round(buffer * 100)}%) buffer
-            </Label>
+            <Label size="sm" variant="muted">({wholePercent(buffer * 100)}) buffer</Label>
           </div>
         </div>
         <p class="text-xs text-muted-foreground">
@@ -161,18 +155,10 @@
             {insulinTotal}u total
           {/if}
         </p>
-
       {:else}
         <div class="flex items-center gap-1.5 text-sm">
           <Label size="sm" variant="muted">Quantity</Label>
-          <Input
-            type="number"
-            bind:value={flatQuantity}
-            min={0}
-            step={1}
-            size="xs"
-            class="w-16"
-          />
+          <Input type="number" bind:value={flatQuantity} min={0} step={1} size="xs" class="w-16" />
         </div>
       {/if}
     </div>

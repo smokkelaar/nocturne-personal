@@ -17,6 +17,7 @@ public interface ILoopService
     /// <param name="loopSettings">Loop settings from user profile containing device token and bundle ID</param>
     /// <param name="remoteAddress">IP address of the requesting client</param>
     /// <param name="isApnsProduction">The profile's APNs environment; when null the configured environment decides</param>
+    /// <param name="cancellationToken">Stops the send.</param>
     /// <returns>Loop notification response indicating success or failure</returns>
     Task<LoopNotificationResponse> SendNotificationAsync(
         LoopNotificationData data,
@@ -28,10 +29,11 @@ public interface ILoopService
 
     /// <summary>
     /// Validates Loop configuration settings
-    /// Checks that all required APNS configuration is present
+    /// Checks that all required APNS configuration is present and that this site may push with it
     /// </summary>
+    /// <param name="cancellationToken">Cancels the check</param>
     /// <returns>True if configuration is valid, false otherwise</returns>
-    bool IsConfigurationValid();
+    Task<bool> IsConfigurationValidAsync(CancellationToken cancellationToken = default);
 
     object GetConfigurationStatus();
 }

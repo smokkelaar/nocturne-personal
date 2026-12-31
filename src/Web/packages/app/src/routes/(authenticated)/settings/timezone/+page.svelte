@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { page } from "$app/state";
   import * as Card from "#lib/components/ui/card/index.js";
   import { Button } from "#lib/components/ui/button/index.js";
   import { Input } from "#lib/components/ui/input/index.js";
@@ -10,31 +11,93 @@
   import Trash2 from "@lucide/svelte/icons/trash-2";
   import Loader2 from "@lucide/svelte/icons/loader-circle";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
-  import { EmptyState } from "#lib/components/shared/index.js";
+  import {
+    CannotChangeNote,
+    EmptyState,
+    ReadFailed,
+    ReadPending,
+  } from "#lib/components/shared/index.js";
+  import { satisfiesScope } from "#lib/authorization/scopes.js";
   import * as tz from "#lib/api/generated/timezoneTimelines.generated.remote.js";
-  import { describeSubmitError } from "#lib/forms/submit-error.js";
-  import type { TimezoneTimelineEntry } from "#lib/api/index.js";
+  import { describeSubmitError, isRefusal } from "#lib/forms/submit-error.js";
+  import { remoteErrorMessage } from "#lib/api/remote-error.js";
+  import { plural } from "#lib/utils/plural.js";
+  import { refreshOnVisible } from "#lib/utils/refresh-on-return.svelte.js";
+  import { formatDateTime, formatList, formatMediumDate } from "#lib/utils/formatting.js";
+  import {
+    RecorrectOutcomeKind,
+    type RecorrectOutcome,
+    type TimezoneTimelineEntry,
+  } from "#lib/api/index.js";
 
   const timelineQuery = tz.getTimeline();
   const entries = $derived<TimezoneTimelineEntry[]>(timelineQuery.current ?? []);
+
+  const connectorsQuery = tz.getConnectors();
+  const connectors = $derived(connectorsQuery.current ?? []);
+  const connectorNames = $derived(
+    formatList(connectors.map((c) => c.displayName ?? c.connectorId ?? ""))
+  );
+  const canWrite = $derived(
+    satisfiesScope(page.data.effectivePermissions ?? [], "therapy.readwrite")
+  );
+
+  const RECORRECTION_POLL_MS = 5_000;
+  const recorrectionQuery = $derived(canWrite ? tz.getRecorrection() : undefined);
+  const recorrection = $derived(recorrectionQuery?.current);
+  refreshOnVisible(
+    () => void recorrectionQuery?.refresh().catch(() => {}),
+    RECORRECTION_POLL_MS,
+    () =>
+      !isRefusal(recorrectionQuery?.error) &&
+      Boolean(recorrection?.isRunning || recorrectionQuery?.error)
+  );
 
   const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   let newZone = $state(browserZone);
   let newDate = $state(""); // datetime-local "YYYY-MM-DDTHH:mm"
+
   let saving = $state(false);
   let errorMessage = $state<string | null>(null);
 
   let pendingDelete = $state<TimezoneTimelineEntry | null>(null);
   let recorrectOpen = $state(false);
-  let recorrecting = $state(false);
-  let recorrectMessage = $state<string | null>(null);
+  let startingRecorrect = $state(false);
+  const recorrecting = $derived(startingRecorrect || Boolean(recorrection?.isRunning));
+  let recorrectError = $state<string | null>(null);
 
   // Treat the datetime-local value as a literal wall-clock (never new Date(), which would shift it by
   // the browser offset). The backend stores it as wall-clock regardless of the trailing Z.
   function toWallClockIso(local: string): string {
     const withSeconds = /T\d\d:\d\d$/.test(local) ? `${local}:00` : local;
     return `${withSeconds}Z`;
+  }
+
+  function outcomeText(name: string, result: RecorrectOutcome): string {
+    switch (result.outcome) {
+      case RecorrectOutcomeKind.Resynced:
+        return `${name}: re-imported.`;
+      case RecorrectOutcomeKind.Waiting:
+        return `${name}: not started yet.`;
+      case RecorrectOutcomeKind.Running:
+        return `${name}: the re-import is in progress.`;
+      case RecorrectOutcomeKind.NotSetUp:
+        return `${name}: finish the setup of this connection, then try again.`;
+      case RecorrectOutcomeKind.CutShort:
+        return result.unreadBefore
+          ? `${name}: the re-import did not reach all the stored entries. It corrected only entries last changed in ${name} on or after ${formatDateTime(result.unreadBefore)}.`
+          : `${name}: the re-import did not reach all the stored entries. It corrected only the entries changed most recently.`;
+      default:
+        return `${name}: re-import failed.`;
+    }
+  }
+
+  function corrected(result: RecorrectOutcome): boolean {
+    return (
+      result.outcome === RecorrectOutcomeKind.Resynced ||
+      result.outcome === RecorrectOutcomeKind.CutShort
+    );
   }
 
   function isOrigin(e: TimezoneTimelineEntry): boolean {
@@ -74,15 +137,14 @@
   }
 
   async function runRecorrect() {
-    recorrecting = true;
-    recorrectMessage = null;
+    startingRecorrect = true;
+    recorrectError = null;
     try {
-      const result = await tz.recorrect({});
-      recorrectMessage = result.message ?? (result.success ? "Re-import started." : "Re-import failed.");
+      await tz.recorrect({});
     } catch (e) {
-      recorrectMessage = describeSubmitError(e, "Re-import failed.");
+      recorrectError = describeSubmitError(e, "The re-import did not start.");
     } finally {
-      recorrecting = false;
+      startingRecorrect = false;
     }
   }
 </script>
@@ -91,18 +153,36 @@
   <div class="space-y-1">
     <h1 class="text-xl font-semibold">Timezone history</h1>
     <p class="text-muted-foreground text-sm">
-      Some sources (like Glooko) record times in local clock time. Tell Nocturne where you were over time
-      so those readings land at the right moment. Add an entry when you move or travel. Nocturne handles
-      daylight saving automatically.
+      {#if connectors.length > 0}
+        These sources record times in local clock time: {connectorNames}.
+      {:else}
+        Some sources record times in local clock time.
+      {/if}
+      {#if canWrite}
+        Tell Nocturne where you were over time so that data gets the correct time. Add an entry when
+        you move or travel.
+      {/if}
+      Nocturne handles daylight saving automatically.
     </p>
   </div>
+
+  {#if !canWrite}
+    <CannotChangeNote of="page" />
+  {/if}
 
   <Card.Root>
     <Card.Header>
       <Card.Title>Where you were</Card.Title>
     </Card.Header>
     <Card.Content class="space-y-4">
-      {#if entries.length === 0}
+      {#if timelineQuery.current === undefined && timelineQuery.error}
+        <ReadFailed
+          compact
+          message="Could not load the timezone history. Reload the page to try again."
+        />
+      {:else if timelineQuery.current === undefined}
+        <ReadPending />
+      {:else if entries.length === 0}
         <EmptyState
           art="world-globe"
           title="No entries yet"
@@ -119,14 +199,16 @@
                   <div class="text-muted-foreground text-xs">{formatEffective(entry)}</div>
                 </div>
               </div>
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Delete entry"
-                onclick={() => (pendingDelete = entry)}
-              >
-                <Trash2 class="size-4" />
-              </Button>
+              {#if canWrite}
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Delete entry"
+                  onclick={() => (pendingDelete = entry)}
+                >
+                  <Trash2 class="size-4" />
+                </Button>
+              {/if}
             </li>
           {/each}
         </ul>
@@ -134,64 +216,132 @@
     </Card.Content>
   </Card.Root>
 
-  <Card.Root>
-    <Card.Header>
-      <Card.Title>Add a location change</Card.Title>
-    </Card.Header>
-    <Card.Content class="space-y-4">
-      <div class="grid gap-3 @md:grid-cols-2">
-        <div class="space-y-1.5">
-          <Label for="tz-zone">Location (timezone)</Label>
-          <TimezoneCombobox id="tz-zone" bind:value={newZone} />
+  {#if canWrite}
+    <Card.Root>
+      <Card.Header>
+        <Card.Title>Add a location change</Card.Title>
+      </Card.Header>
+      <Card.Content class="space-y-4">
+        <div class="grid gap-3 @md:grid-cols-2">
+          <div class="space-y-1.5">
+            <Label for="tz-zone">Location (timezone)</Label>
+            <TimezoneCombobox id="tz-zone" bind:value={newZone} />
+          </div>
+          <div class="space-y-1.5">
+            <Label for="tz-date">Arrived (local date & time)</Label>
+            <Input id="tz-date" type="datetime-local" bind:value={newDate} />
+          </div>
         </div>
-        <div class="space-y-1.5">
-          <Label for="tz-date">Arrived (local date & time)</Label>
-          <Input id="tz-date" type="datetime-local" bind:value={newDate} />
-        </div>
-      </div>
 
-      {#if errorMessage}
-        <p class="text-destructive text-sm">{errorMessage}</p>
-      {/if}
-
-      <Button onclick={addEntry} disabled={saving || !newDate || !newZone}>
-        {#if saving}
-          <Loader2 class="size-4 animate-spin" />
-        {:else}
-          <Plus class="size-4" />
+        {#if errorMessage}
+          <p class="text-destructive text-sm">{errorMessage}</p>
         {/if}
-        Add entry
-      </Button>
-    </Card.Content>
-  </Card.Root>
 
-  <Card.Root>
-    <Card.Header>
-      <Card.Title>Fix already-imported data</Card.Title>
-    </Card.Header>
-    <Card.Content class="space-y-3">
-      <p class="text-muted-foreground text-sm">
-        Changing your timezone history only affects new data automatically. Re-import recent Glooko data to
-        correct readings that were already saved.
-      </p>
-      {#if recorrectMessage}
-        <p class="text-sm">{recorrectMessage}</p>
-      {/if}
-      <Button variant="outline" onclick={() => (recorrectOpen = true)} disabled={recorrecting}>
-        {#if recorrecting}
-          <Loader2 class="size-4 animate-spin" />
+        <Button onclick={addEntry} disabled={saving || !newDate || !newZone}>
+          {#if saving}
+            <Loader2 class="size-4 animate-spin" />
+          {:else}
+            <Plus class="size-4" />
+          {/if}
+          Add entry
+        </Button>
+      </Card.Content>
+    </Card.Root>
+
+    <Card.Root>
+      <Card.Header>
+        <Card.Title>Fix already-imported data</Card.Title>
+      </Card.Header>
+      <Card.Content class="space-y-3">
+        {#if connectorsQuery.error}
+          <p class="text-destructive text-sm">
+            {remoteErrorMessage(connectorsQuery.error, "Could not load the connected sources.")}
+          </p>
+          <Button variant="outline" onclick={() => connectorsQuery.refresh()}>
+            <RefreshCw class="size-4" />
+            Try again
+          </Button>
+        {:else if connectorsQuery.loading}
+          <p class="text-muted-foreground text-sm">Loading the connected sources.</p>
+        {:else if connectors.length > 0}
+          <p class="text-muted-foreground text-sm">
+            A change to your timezone history does not correct all the data that is already stored.
+            Re-import {connectorNames} data to correct it.
+          </p>
         {:else}
-          <RefreshCw class="size-4" />
+          <p class="text-muted-foreground text-sm">
+            No connected source can re-import its past data with a changed timezone history.
+          </p>
         {/if}
-        Re-import recent data
-      </Button>
-    </Card.Content>
-  </Card.Root>
+        {#if recorrectError}
+          <p class="text-destructive text-sm">{recorrectError}</p>
+        {/if}
+        {#if recorrectionQuery?.error}
+          <p class="text-destructive text-sm">
+            {remoteErrorMessage(
+              recorrectionQuery.error,
+              "Could not load the result of the re-import."
+            )}
+          </p>
+        {/if}
+        {#if recorrection?.startedAt}
+          <p class="text-muted-foreground text-sm" role="status">
+            {#if recorrection.isRunning}
+              The re-import is in progress. It continues if you close this page.
+            {:else}
+              Last re-import: {formatDateTime(recorrection.startedAt)}
+            {/if}
+          </p>
+          {#if recorrection.historyChanged}
+            <p class="text-sm">
+              Your timezone history changed after this re-import started.
+              {#if recorrection.isRunning}
+                When it ends, re-import the data again.
+              {:else}
+                Re-import the data again to correct it.
+              {/if}
+            </p>
+          {/if}
+          <ul class="space-y-1 text-sm">
+            {#each recorrection.outcomes ?? [] as o (o.connectorId)}
+              <li>
+                {outcomeText(o.displayName ?? o.connectorId ?? "", o)}
+                {#if corrected(o) && o.unreadable}
+                  {plural(o.unreadable, [
+                    "Nocturne could not read # record. If Nocturne already has a copy of it, the time of that copy did not change.",
+                    "Nocturne could not read # records. If Nocturne already has a copy of a record, the time of that copy did not change.",
+                  ])}
+                {/if}
+                {#if corrected(o) && o.unreadableDoses}
+                  {plural(o.unreadableDoses, [
+                    "Nocturne could not read # dose. If Nocturne already has a copy of it, the time of that copy did not change.",
+                    "Nocturne could not read # doses. If Nocturne already has a copy of a dose, the time of that copy did not change.",
+                  ])}
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#if connectors.length > 0}
+          <Button variant="outline" onclick={() => (recorrectOpen = true)} disabled={recorrecting}>
+            {#if recorrecting}
+              <Loader2 class="size-4 animate-spin" />
+            {:else}
+              <RefreshCw class="size-4" />
+            {/if}
+            Re-import data
+          </Button>
+        {/if}
+      </Card.Content>
+    </Card.Root>
+  {/if}
 </div>
 
 <ConfirmDialog
   open={pendingDelete !== null}
-  onOpenChange={(o) => { if (!o) pendingDelete = null; }}
+  onOpenChange={(o) => {
+    if (!o) pendingDelete = null;
+  }}
   title="Delete this entry?"
   confirmLabel="Delete"
   onConfirm={confirmDelete}
@@ -205,12 +355,20 @@
 
 <ConfirmDialog
   bind:open={recorrectOpen}
-  title="Re-import recent data?"
+  title="Re-import data?"
   confirmLabel="Re-import"
   onConfirm={runRecorrect}
 >
   {#snippet description()}
-    This re-pulls your recent Glooko data and re-corrects timestamps using your timezone history.
-    Existing readings are updated in place, not duplicated.
+    Nocturne reads your {connectorNames} data again and corrects the times with your timezone
+    history. Stored data is corrected in place and is not duplicated.
+    {#each connectors as c (c.connectorId)}
+      {#if c.leavesDataBefore}
+        <span class="mt-2 block">
+          {c.displayName ?? c.connectorId}: the re-import starts at about
+          {formatMediumDate(c.leavesDataBefore)}. Data from before then is not changed.
+        </span>
+      {/if}
+    {/each}
   {/snippet}
 </ConfirmDialog>

@@ -20,11 +20,13 @@ using Nocturne.API.Services.Glucose;
 using Nocturne.API.Services.Platform;
 using Nocturne.API.Services.Profiles;
 using Nocturne.API.Tests.Infrastructure;
+using Nocturne.API.Tests.Services.Profiles;
 using Nocturne.Core.Contracts.Platform;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Models.Alerts;
 using Nocturne.Core.Models.Authorization;
 using Nocturne.Core.Models.Configuration;
+using Nocturne.Core.Models.Identity;
 using Nocturne.Infrastructure.Cache.Abstractions;
 using Nocturne.Infrastructure.Data;
 using Nocturne.Infrastructure.Data.Services;
@@ -287,7 +289,7 @@ public class StatusServiceTests : IDisposable
             _mockDemoModeService.Object,
             tenantFactory.Object,
             new CollectionLastModifiedReader(tenantFactory.Object),
-            new TenantRepository(tenantFactory.Object), new SubjectRepository(tenantFactory.Object, AccountLinkRoutes.Off), new RoleRepository(tenantFactory.Object), new OidcProviderRepository(tenantFactory.Object),
+            new TenantRepository(tenantFactory.Object), new SubjectRepository(tenantFactory.Object, AccountLinkRoutes.Off, time: TimeProvider.System), new RoleRepository(tenantFactory.Object), new OidcProviderRepository(tenantFactory.Object),
             _httpContextAccessor,
             tenantAccessor,
             TestPublicAccessCache.Create(),
@@ -553,10 +555,8 @@ public class StatusServiceTests : IDisposable
         result.Extended.Permissions.Should().ContainKey("entries:write");
         result.Extended.Permissions["entries:write"].Should().BeFalse();
 
-        result.Extended.Collections.Should().NotBeNull();
-        result.Extended.Collections!.Should().Contain("entries");
-        result.Extended.Collections.Should().Contain("treatments");
-        result.Extended.Collections.Should().Contain("profile");
+        result.Extended.Collections.Should().Equal(
+            "devicestatus", "entries", "food", "profile", "settings", "treatments");
 
         result.Extended.ApiVersions.Should().NotBeNull();
         result.Extended.ApiVersions!.Should().ContainKey("v1");
@@ -877,7 +877,8 @@ public class StatusServiceTests : IDisposable
         { nameof(ApsSnapshotEntity), "devicestatus" },
         { nameof(PumpSnapshotEntity), "devicestatus" },
         { nameof(UploaderSnapshotEntity), "devicestatus" },
-        { nameof(ProfileActivationEntity), null },
+        { nameof(ProfileActivationEntity), "treatments" },
+        { nameof(StateSpanEntity), "treatments" },
         { nameof(HeartRateEntity), null },
         { nameof(StepCountEntity), null },
         { nameof(BodyWeightEntity), null },
@@ -913,6 +914,7 @@ public class StatusServiceTests : IDisposable
             nameof(PumpSnapshotEntity) => new PumpSnapshotEntity { Id = Guid.CreateVersion7(), Timestamp = now },
             nameof(UploaderSnapshotEntity) => new UploaderSnapshotEntity { Id = Guid.CreateVersion7(), Timestamp = now },
             nameof(ProfileActivationEntity) => new ProfileActivationEntity { Id = Guid.CreateVersion7(), Timestamp = now, Phase = "Requested", Origin = "Uploader", BaseProfileName = "Default" },
+            nameof(StateSpanEntity) => new StateSpanEntity { Id = Guid.CreateVersion7(), Category = nameof(StateSpanCategory.PumpMode), State = "Automatic", StartTimestamp = now, Source = "pump" },
             nameof(HeartRateEntity) => new HeartRateEntity { Id = Guid.CreateVersion7(), Timestamp = now, Bpm = 60 },
             nameof(StepCountEntity) => new StepCountEntity { Id = Guid.CreateVersion7(), Timestamp = now, Metric = 10 },
             nameof(BodyWeightEntity) => new BodyWeightEntity { Id = Guid.CreateVersion7(), Mills = new DateTimeOffset(now).ToUnixTimeMilliseconds(), WeightKg = 70 },
@@ -1041,7 +1043,7 @@ public class StatusServiceTests : IDisposable
     public async Task GetSystemStatusAsync_IgnoresTheLegacyFeaturesUnitsUntilTheOwnerChooses()
     {
         _dbContext.TenantId = SettableTenantAccessor.DefaultTenantId;
-        await new UISettingsService(new TestNocturneDbContextFactory(_dbContext), Mock.Of<ILogger<UISettingsService>>()).PatchSectionAsync<FeatureSettings>(
+        await UISettingsServices.New(new TestNocturneDbContextFactory(_dbContext)).PatchSectionAsync<FeatureSettings>(
             "features", JsonDocument.Parse("""{"display":{"units":"mmol"}}""").RootElement);
         var configuration = new ConfigurationBuilder().Build();
 
@@ -1318,7 +1320,7 @@ public class StatusServiceTests : IDisposable
         var flights = new CacheFlights();
         StatusService Service() => new(
             _configuration, cache, flights, _mockDemoModeService.Object, Mock.Of<INocturneDbContextFactory>(), Mock.Of<ICollectionLastModifiedReader>(),
-            new TenantRepository(Mock.Of<INocturneDbContextFactory>()), new SubjectRepository(Mock.Of<INocturneDbContextFactory>(), AccountLinkRoutes.Off),
+            new TenantRepository(Mock.Of<INocturneDbContextFactory>()), new SubjectRepository(Mock.Of<INocturneDbContextFactory>(), AccountLinkRoutes.Off, time: TimeProvider.System),
             new RoleRepository(Mock.Of<INocturneDbContextFactory>()), new OidcProviderRepository(Mock.Of<INocturneDbContextFactory>()),
             _httpContextAccessor, _tenantAccessor, TestPublicAccessCache.Create(),
             new TenantGlucoseUnits(
@@ -1380,7 +1382,7 @@ public class StatusServiceTests : IDisposable
     [Fact]
     public async Task GetSystemStatusAsync_WhenThePublicAccessReadFailsInTheStore_ReportsNoAnonymousAccess()
     {
-        var service = CreateStatusService(_configuration, publicAccess: PublicAccessFailingWith(new TestDbException()));
+        var service = CreateStatusService(_configuration, publicAccess: PublicAccessFailingWith(new TestDbException()), categoryReadContext: OnShareHost());
 
         var status = await service.GetSystemStatusAsync();
 
@@ -1391,11 +1393,106 @@ public class StatusServiceTests : IDisposable
     [Fact]
     public async Task GetSystemStatusAsync_WhenThePublicAccessReadHitsABug_DoesNotHideIt()
     {
-        var service = CreateStatusService(_configuration, publicAccess: PublicAccessFailingWith(new InvalidOperationException("bug")));
+        var service = CreateStatusService(_configuration, publicAccess: PublicAccessFailingWith(new InvalidOperationException("bug")), categoryReadContext: OnShareHost());
 
         var act = () => service.GetSystemStatusAsync();
 
         await act.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    private static TenantMemberRecord PublicMember(string[] rolePermissions, string[] directPermissions) => new(
+        Guid.NewGuid(), SettableTenantAccessor.DefaultTenantId, Guid.NewGuid(), "Public", null, true, true, false,
+        SubjectKind.Local, null, false, false,
+        rolePermissions.Length == 0 ? [] : [new TenantMemberRoleRecord(Guid.NewGuid(), "Shared", "shared", [.. rolePermissions])],
+        directPermissions, null, null, true, null, null, null, DateTime.UnixEpoch, []);
+
+    private static PublicAccessCacheService PublicAccessOf(Func<TenantMemberRecord?> member)
+    {
+        var members = new Mock<ITenantMembershipRepository>();
+        members
+            .Setup(m => m.FindPublicMemberAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(member);
+        return new PublicAccessCacheService(
+            new MemoryCache(new MemoryCacheOptions()), members.Object, NullLogger<PublicAccessCacheService>.Instance);
+    }
+
+    [Theory]
+    [InlineData("glucose.read")]
+    [InlineData("treatments.read")]
+    [InlineData("devices.read")]
+    [InlineData("reports.read")]
+    [InlineData("alerts.read")]
+    [InlineData("api:entries:read")]
+    [InlineData("api:*:read")]
+    [InlineData("readable")]
+    [InlineData("health.read")]
+    [InlineData("*")]
+    public async Task GetSystemStatusAsync_WhenTheShareLinkShowsACategory_ReportsAnonymousAccessOnTheShareHost(string permission)
+    {
+        var publicAccess = PublicAccessOf(() => PublicMember([], [permission]));
+
+        (await CreateStatusService(_configuration, publicAccess: publicAccess, categoryReadContext: OnShareHost())
+            .GetSystemStatusAsync()).AnonymousReadAccess.Should().BeTrue();
+        (await CreateStatusService(_configuration, publicAccess: publicAccess)
+            .GetSystemStatusAsync()).AnonymousReadAccess.Should().BeFalse("the site's own host says nothing of a share link");
+    }
+
+    private static ICategoryReadContext OnShareHost() => Mock.Of<ICategoryReadContext>(c => c.IsShare == true);
+
+    [Fact]
+    public async Task GetSystemStatusAsync_KeepsTheAnswerOfTheShareHostApart()
+    {
+        await CreateStatusService(_configuration, categoryReadContext: OnShareHost()).GetSystemStatusAsync();
+
+        _mockCacheService.Verify(c => c.GetAsync<StatusResponse>(
+            StatusService.SystemStatusCacheKey(SettableTenantAccessor.DefaultTenantId.ToString()) + ":share", It.IsAny<CancellationToken>()));
+    }
+
+    [Fact]
+    public async Task GetSystemStatusAsync_WhenThePublicMembershipHoldsNoSharedCategory_ReportsNoAnonymousAccess()
+    {
+        var service = CreateStatusService(
+            _configuration, publicAccess: PublicAccessOf(() => PublicMember([], ["members.manage"])), categoryReadContext: OnShareHost());
+
+        (await service.GetSystemStatusAsync()).AnonymousReadAccess.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task GetSystemStatusAsync_WhenAlertsComeOnlyThroughARole_ReportsNoAnonymousAccess()
+    {
+        var service = CreateStatusService(
+            _configuration, publicAccess: PublicAccessOf(() => PublicMember(["alerts.read"], [])), categoryReadContext: OnShareHost());
+
+        (await service.GetSystemStatusAsync()).AnonymousReadAccess.Should().BeFalse(
+            "a share link shows alerts only when the owner shared them directly");
+    }
+
+    [Fact]
+    public async Task GetSystemStatusAsync_WhenTheShareLinkIsOff_ReportsNoAnonymousAccess()
+    {
+        var emptied = CreateStatusService(_configuration, publicAccess: PublicAccessOf(() => PublicMember([], [])), categoryReadContext: OnShareHost());
+        var absent = CreateStatusService(_configuration, publicAccess: PublicAccessOf(() => null), categoryReadContext: OnShareHost());
+
+        (await emptied.GetSystemStatusAsync()).AnonymousReadAccess.Should().BeFalse();
+        (await absent.GetSystemStatusAsync()).AnonymousReadAccess.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task GetSystemStatusAsync_AfterTheOwnerChangesTheSharedCategories_TheNextGeneratedAnswerFollows()
+    {
+        string[] shared = [];
+        var publicAccess = PublicAccessOf(() => PublicMember([], shared));
+        var service = CreateStatusService(_configuration, publicAccess: publicAccess, categoryReadContext: OnShareHost());
+        async Task<bool> AfterSharing(params string[] categories)
+        {
+            shared = categories;
+            publicAccess.Evict(SettableTenantAccessor.DefaultTenantId);
+            return (await service.GetSystemStatusAsync()).AnonymousReadAccess;
+        }
+
+        (await AfterSharing("treatments.read")).Should().BeTrue();
+        (await AfterSharing()).Should().BeFalse();
+        (await AfterSharing("devices.read")).Should().BeTrue();
     }
 
     private static void AddThresholdRule(
@@ -1790,7 +1887,7 @@ public class StatusServiceTests : IDisposable
             _mockDemoModeService.Object,
             mockTenantDbContextFactory.Object,
             new CollectionLastModifiedReader(mockTenantDbContextFactory.Object),
-            new TenantRepository(mockTenantDbContextFactory.Object), new SubjectRepository(mockTenantDbContextFactory.Object, AccountLinkRoutes.Off), new RoleRepository(mockTenantDbContextFactory.Object), new OidcProviderRepository(mockTenantDbContextFactory.Object),
+            new TenantRepository(mockTenantDbContextFactory.Object), new SubjectRepository(mockTenantDbContextFactory.Object, AccountLinkRoutes.Off, time: TimeProvider.System), new RoleRepository(mockTenantDbContextFactory.Object), new OidcProviderRepository(mockTenantDbContextFactory.Object),
             httpContextAccessor ?? _httpContextAccessor,
             tenantAccessor,
             publicAccess ?? TestPublicAccessCache.Create(),

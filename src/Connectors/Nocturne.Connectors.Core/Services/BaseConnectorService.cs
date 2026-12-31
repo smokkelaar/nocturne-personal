@@ -6,8 +6,11 @@ using Nocturne.Connectors.Core.Extensions;
 using Nocturne.Connectors.Core.Interfaces;
 using Nocturne.Connectors.Core.Models;
 using Nocturne.Connectors.Core.Utilities;
-using Nocturne.Core.Models;
 using Nocturne.Core.Contracts.V4;
+using Nocturne.Core.Contracts.V4.Repositories;
+using Nocturne.Core.Models;
+using Nocturne.Core.Models.Connectors;
+using Nocturne.Core.Models.V4;
 using Nocturne.Infrastructure.Outbound;
 
 namespace Nocturne.Connectors.Core.Services;
@@ -32,29 +35,31 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     /// <summary>The API publisher, or <c>null</c> when running detached (e.g. dry-run tooling).</summary>
     protected IConnectorPublisher? Publisher => _publisher;
 
-    // Broadcast origin for this run's glucose / care (treatment-family) publishes, resolved once from the
-    // pre-run resume watermark and memoized so every batch and granular publish in the run agrees — a
-    // paginated or multi-call first sync can't flip to Live mid-backfill. The connector service is
-    // resolved fresh per sync run, so these are naturally per-run.
-    private WriteOrigin? _glucosePublishOrigin;
-    private WriteOrigin? _treatmentPublishOrigin;
-    private WriteOrigin? _devicePublishOrigin;
-    private WriteOrigin? _activityPublishOrigin;
+    // Each family's latest timestamp, read once per run and shared by its catch-up and its publish origin,
+    // so the catch-up and every batch and granular publish in the run agree on the pre-run value: a
+    // paginated or multi-call first sync can't flip to Live mid-backfill. Reset with the run's other
+    // state in RunWithProgressAsync.
+    private readonly Dictionary<ResumeFamily, Task<DateTime?>> _latestTimestamps = [];
+
+    /// <summary>The treatment points of the run that are <see cref="ITreatmentPublisher.GetMovedTreatmentPointAsync"/>'s estimate.</summary>
+    private readonly HashSet<ResumeKey> _estimatedPoints = [];
 
     // Carried on the instance rather than through PerformSyncInternalAsync's callees so the shared
-    // publish path can report without every connector threading it; safe for the same reason the
-    // publish-origin memos above are.
+    // publish path can report without every connector threading it; set per run in RunWithProgressAsync,
+    // like the timestamp memo above.
     private ISyncProgressReporter? _progressReporter;
 
-    /// <param name="httpClient">Owned by IHttpClientFactory; never disposed here.</param>
-    /// <param name="publisher"><c>null</c> when running detached, e.g. dry-run tooling.</param>
+    /// <remarks>
+    ///     <paramref name="httpClient"/> is owned by IHttpClientFactory and never disposed here.
+    ///     <paramref name="publisher"/> is <c>null</c> when running detached, e.g. dry-run tooling.
+    /// </remarks>
     protected BaseConnectorService(
         HttpClient httpClient,
         IConnectorServerResolver<TConfig> serverResolver,
         ILogger logger,
         IRetryDelayStrategy retryDelayStrategy,
-        IConnectorPublisher? publisher = null,
-        TimeProvider? timeProvider = null
+        TimeProvider timeProvider,
+        IConnectorPublisher? publisher = null
     )
     {
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
@@ -62,7 +67,7 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         RetryDelayStrategy = retryDelayStrategy ?? throw new ArgumentNullException(nameof(retryDelayStrategy));
         _publisher = publisher;
-        Clock = timeProvider ?? TimeProvider.System;
+        Clock = timeProvider;
     }
 
     /// <summary>
@@ -120,6 +125,7 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
             async () =>
             {
                 _pendingReset = request.IsReset ? request : null;
+                _recorrecting = request.IsRecorrection;
                 using var budget = ArmBackfillBudget(request.IsCatchUp);
                 if (!await EnsureAuthenticatedAsync(config, cancellationToken))
                     return AuthenticationFailedResult();
@@ -149,22 +155,29 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     ///     <see cref="SyncResult.Errors"/> and the summary in <see cref="SyncResult.Message"/>
     ///     because the terminal progress message reads the former and the tenant's sync card the latter.
     /// </summary>
-    /// <remarks>
-    ///     A reason recorded through <see cref="TrackFailedAuthentication"/>, or else a refused
-    ///     request (<see cref="TrackRefusedRequest"/>), names the failure instead. A connector that
-    ///     never reached its source has no credential to fix; telling that person their secret was
-    ///     rejected sends them after the wrong thing.
-    /// </remarks>
     protected SyncResult AuthenticationFailedResult()
     {
-        var reason = _authenticationFailureReason ?? _requestRefusal;
+        var detail = _authenticationFailureDetail ?? _requestRefusal?.Message
+                     ?? $"Sign-in failed: {SignInFailure}";
         return new SyncResult
         {
             Success = false,
-            Message = reason ?? "Authentication failed",
-            Errors = { reason ?? $"Authentication failed for {ConnectorSource}" },
+            Reason = SignInFailure,
+            Message = detail,
+            Errors = { detail },
         };
     }
+
+    /// <summary>
+    ///     Why the run's sign-in failed: the reason recorded through
+    ///     <see cref="TrackFailedAuthentication"/>, or else a refused request
+    ///     (<see cref="TrackRefusedRequest"/>), or else <see cref="ConnectorSyncReason.SignInUnavailable"/>.
+    ///     A connector that never reached its source has no credential to fix; telling that person
+    ///     their secret was rejected sends them after the wrong thing.
+    /// </summary>
+    protected ConnectorSyncReason SignInFailure =>
+        _authenticationFailureReason
+        ?? (_requestRefusal is { } refusal ? ConnectorFaults.ReasonOf(refusal) : ConnectorSyncReason.SignInUnavailable);
 
     /// <summary>
     ///     Runs one sync for the lifetime of <paramref name="progressReporter"/> and emits the
@@ -182,19 +195,47 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     )
     {
         _progressReporter = progressReporter;
+        _latestTimestamps.Clear();
+        _estimatedPoints.Clear();
         _resumeState = null;
         _resetCrawled = null;
         _pendingReset = null;
-        _resumedFrom = null;
+        _recorrecting = false;
+        MovesStoredRecords = false;
+        _redatedRecordTypes.Clear();
+        _resumedFrom.Clear();
+        _historyToCome = null;
+        _boundedByCaller = false;
         _requestRefusal = null;
+        _requestFailure = null;
         var skippedBefore = _publisher?.SkippedDeleted ?? 0;
         var refusedBefore = _publisher?.Refused ?? 0;
+        var heldBefore = _publisher?.HeldByAnotherSource ?? 0;
         try
         {
-            var result = HeaderSettingsRefusal(config) ?? await EndedByRefusalAsync(body);
+            var keeper = UnreadKeeper;
+            Unread = new UnreadRecordLog(await StandingUnreadAsync(keeper, cancellationToken));
+            SyncResult result;
+            try
+            {
+                result = HeaderSettingsRefusal(config) ?? await EndedByRefusalAsync(body);
+            }
+            finally
+            {
+                await KeepUnreadAsync(keeper);
+            }
+
+            CountUnread(result);
             result.ItemsSkipped = (_publisher?.SkippedDeleted ?? 0) - skippedBefore;
             result.ItemsRefused = (_publisher?.Refused ?? 0) - refusedBefore;
+            result.ItemsHeldByAnotherSource = (_publisher?.HeldByAnotherSource ?? 0) - heldBefore;
+            result.HistoryToCome = _historyToCome;
+            if (result.ItemsHeldByAnotherSource > 0)
+                _logger.LogWarning(
+                    "[{ConnectorSource}] {Count} records were not written: a stored row of another source holds their legacy id",
+                    ConnectorSource, result.ItemsHeldByAnotherSource);
             StandInFailureMessage(result);
+            StandInFailureReason(result);
             await ReportSyncOutcomeAsync(result.Success, FailureMessage(result), cancellationToken);
             return result;
         }
@@ -238,15 +279,16 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
 
         // A successful run's message describes the success, and the dialog shows only the message.
         if (result.Success)
-            result.Message = refusal;
+            result.Message = refusal.Message;
         result.Success = false;
-        if (!result.Errors.Contains(refusal))
-            result.Errors.Add(refusal);
+        result.Reason = ConnectorFaults.ReasonOf(refusal);
+        if (!result.Errors.Contains(refusal.Message))
+            result.Errors.Add(refusal.Message);
 
         return result;
     }
 
-    private string? _requestRefusal;
+    private OutboundRefusedException? _requestRefusal;
 
     /// <summary>
     ///     Records a request a connector client did not send because the refusal is final
@@ -260,7 +302,22 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
             ConnectorSource,
             operation,
             refusal.Message);
-        _requestRefusal ??= refusal.Message;
+        _requestRefusal ??= refusal;
+    }
+
+    /// <summary>
+    ///     Records <paramref name="ex"/> as a refused request when it is a final refusal
+    ///     (<see cref="ConnectorFaults.IsFinalRefusal"/>). For a catch that takes more than refusals
+    ///     and goes on, or reports its own failure, so the run still names the refusal.
+    /// </summary>
+    /// <returns>Whether <paramref name="ex"/> was a final refusal.</returns>
+    protected bool TrackIfRefused(Exception ex, string operation)
+    {
+        if (ex is not OutboundRefusedException { IsFinal: true } refusal)
+            return false;
+
+        TrackRefusedRequest(refusal, operation);
+        return true;
     }
 
     /// <summary>
@@ -269,7 +326,13 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     /// </summary>
     protected SyncResult? RefusedResult() =>
         _requestRefusal is { } refusal
-            ? new SyncResult { Success = false, Message = refusal, Errors = { refusal } }
+            ? new SyncResult
+            {
+                Success = false,
+                Reason = ConnectorFaults.ReasonOf(refusal),
+                Message = refusal.Message,
+                Errors = { refusal.Message },
+            }
             : null;
 
     /// <summary>
@@ -287,7 +350,13 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
                       + $"a character that Nocturne cannot send. {ConnectorHeaderValue.Remedy}";
         _logger.LogWarning("[{ConnectorSource}] {Message}", ConnectorSource, message);
 
-        return new SyncResult { Success = false, Message = message, Errors = { message } };
+        return new SyncResult
+        {
+            Success = false,
+            Reason = ConnectorSyncReason.SettingsNotSendable,
+            Message = message,
+            Errors = { message },
+        };
     }
 
     private Task ReportSyncOutcomeAsync(bool success, string? errorMessage, CancellationToken cancellationToken) =>
@@ -300,11 +369,12 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     ///     <see cref="SyncResult.Message"/>, standing in the failure that started it.
     /// </summary>
     /// <remarks>
-    ///     The manual-sync dialog shows <see cref="SyncResult.Message"/> and nothing else about a
-    ///     failure — not <see cref="SyncResult.Errors"/> — so a run that recorded its reason only in
-    ///     the errors puts that reason out of the tenant's reach entirely. Owned here because every
-    ///     connector's failure paths converge on this wrapper, unlike the per-type catch blocks that
-    ///     raise most of them: those sit in each connector separately and can hold no shared rule.
+    ///     A caller that reads <see cref="SyncResult.Message"/> (the sync service's log line and the
+    ///     result it returns) gets no text from a run that recorded its failure only in the errors.
+    ///     The background service reads the joined errors first, so it is not one of those callers.
+    ///     Owned here because every connector's failure paths converge on this wrapper, unlike the
+    ///     per-type catch blocks that raise most of them: those sit in each connector separately and
+    ///     can hold no shared rule.
     ///     A message an inner path chose stands, because <see cref="AuthenticationFailedResult"/>
     ///     and <see cref="RecordFailure"/> both summarise what the raw error text only implies; as
     ///     in the latter, the first recorded failure names the run.
@@ -315,6 +385,12 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
 
         if (string.IsNullOrWhiteSpace(result.Message))
             result.Message = result.Errors[0];
+    }
+
+    private static void StandInFailureReason(SyncResult result)
+    {
+        if (!result.Success)
+            NameRun(result, ConnectorSyncReason.Failed);
     }
 
     private static string? FailureMessage(SyncResult result)
@@ -339,8 +415,7 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     /// </summary>
     private async Task<DateTime?> CalculateSinceTimestampAsync(TConfig config)
     {
-        var latestEntryTimestamp = await FetchLatestWatermarkAsync(
-            "entry", () => _publisher!.Glucose.GetLatestEntryTimestampAsync(ConnectorSource, WatermarkCeiling()));
+        var latestEntryTimestamp = await LatestGlucoseTimestampAsync();
 
         return CalculateSinceFromTimestamp(latestEntryTimestamp, "entries", config);
     }
@@ -351,8 +426,7 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     /// </summary>
     private async Task<DateTime?> CalculateTreatmentSinceTimestampAsync(TConfig config)
     {
-        var latestTreatmentTimestamp = await FetchLatestWatermarkAsync(
-            "treatment", () => _publisher!.Treatments.GetLatestTreatmentTimestampAsync(ConnectorSource, WatermarkCeiling()));
+        var latestTreatmentTimestamp = await LatestTreatmentTimestampAsync();
 
         return CalculateSinceFromTimestamp(latestTreatmentTimestamp, "treatments", config);
     }
@@ -364,8 +438,7 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     /// </summary>
     private async Task<DateTime?> CalculateDeviceStatusCatchUpSinceAsync(TConfig config)
     {
-        var latest = await FetchLatestWatermarkAsync(
-            "device status", () => _publisher!.Device.GetLatestDeviceStatusTimestampAsync(ConnectorSource, WatermarkCeiling()));
+        var latest = await LatestDeviceStatusTimestampAsync();
         return TryCalculateCatchUpSince(latest, "device status") ?? HistoryStart(config);
     }
 
@@ -375,8 +448,7 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     /// </summary>
     private async Task<DateTime?> CalculateActivityCatchUpSinceAsync(TConfig config)
     {
-        var latest = await FetchLatestWatermarkAsync(
-            "activity", () => _publisher!.Metadata.GetLatestActivityTimestampAsync(ConnectorSource, WatermarkCeiling()));
+        var latest = await LatestActivityTimestampAsync();
         return TryCalculateCatchUpSince(latest, "activity") ?? HistoryStart(config);
     }
 
@@ -388,7 +460,8 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     private async Task<DateTime?> CalculateTreatmentSinceTimestampAsync(TConfig config, SyncDataType type)
     {
         var latest = await FetchLatestWatermarkAsync(
-            type.ToString(), () => _publisher!.Treatments.GetLatestTreatmentTimestampAsync(type, ConnectorSource, WatermarkCeiling()));
+            type.ToString(), () => LatestOrMovedTreatmentAsync(
+                type, _publisher!.Treatments.GetLatestTreatmentTimestampAsync(type, ConnectorSource, WatermarkCeiling())));
 
         return CalculateSinceFromTimestamp(latest, type.ToString(), config);
     }
@@ -404,6 +477,41 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
             "state span", () => _publisher!.Metadata.GetLatestStateSpanTimestampAsync(ConnectorSource, WatermarkCeiling()));
 
         return CalculateSinceFromTimestamp(latest, "state spans", config);
+    }
+
+    private Task<DateTime?> LatestGlucoseTimestampAsync() =>
+        LatestTimestampOnce(ResumeFamily.Glucose, "entry", () => _publisher!.Glucose.GetLatestEntryTimestampAsync(ConnectorSource, WatermarkCeiling()));
+
+    private Task<DateTime?> LatestTreatmentTimestampAsync() =>
+        LatestTimestampOnce(ResumeFamily.Treatments, "treatment", () => LatestOrMovedTreatmentAsync(
+            null, _publisher!.Treatments.GetLatestTreatmentTimestampAsync(ConnectorSource, WatermarkCeiling())));
+
+    /// <summary>
+    ///     <paramref name="latest"/>, or the estimate when a person moved every record it could read. A null here
+    ///     is a first sync, which reads the whole history again and publishes it as a backfill.
+    /// </summary>
+    private async Task<DateTime?> LatestOrMovedTreatmentAsync(SyncDataType? type, Task<DateTime?> latest)
+    {
+        if (await latest is { } stored)
+            return stored;
+
+        var moved = await _publisher!.Treatments.GetMovedTreatmentPointAsync(type, ConnectorSource);
+        if (moved is not null)
+            _estimatedPoints.Add(type is { } one ? ResumeKey.Of(one) : ResumeFamily.Treatments);
+        return moved;
+    }
+
+    private Task<DateTime?> LatestDeviceStatusTimestampAsync() =>
+        LatestTimestampOnce(ResumeFamily.DeviceStatus, "device status", () => _publisher!.Device.GetLatestDeviceStatusTimestampAsync(ConnectorSource, WatermarkCeiling()));
+
+    private Task<DateTime?> LatestActivityTimestampAsync() =>
+        LatestTimestampOnce(ResumeFamily.Activity, "activity", () => _publisher!.Metadata.GetLatestActivityTimestampAsync(ConnectorSource, WatermarkCeiling()));
+
+    private Task<DateTime?> LatestTimestampOnce(ResumeFamily family, string name, Func<Task<DateTime?>> read)
+    {
+        if (!_latestTimestamps.TryGetValue(family, out var latest))
+            _latestTimestamps[family] = latest = FetchLatestWatermarkAsync(name, read);
+        return latest;
     }
 
     /// <summary>The bound every resume watermark is read under: <see cref="DeviceClockSkew.LatestCredible"/>.</summary>
@@ -473,16 +581,16 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
 
     /// <summary>
     ///     Where a source that reads the family in one window starts: the start a window policy set
-    ///     for the run (<see cref="RunScheduledAsync"/>), else the family's resume point on a scheduled
-    ///     run, else the caller's <see cref="SyncRequest.From"/> as given.
+    ///     for the run (<see cref="RunScheduledAsync"/>), else the resume point of <paramref name="key"/>
+    ///     on a scheduled run, else the caller's <see cref="SyncRequest.From"/> as given.
     /// </summary>
     /// <remarks>Declare what it reads with <see cref="WindowResumesFrom"/>.</remarks>
-    protected static DateTime? WindowStart(SyncRequest request, ResumeFamily family)
+    protected static DateTime? WindowStart(SyncRequest request, ResumeKey key)
     {
         var resume = request.Resume;
         if (resume.HasRunStart)
             return resume.RunStart;
-        return resume.Scheduled ? resume.Point(family) : request.From;
+        return resume.Scheduled ? resume.Point(key) : request.From;
     }
 
     /// <summary>
@@ -495,8 +603,30 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     ///     run has no start.
     /// </exception>
     protected static DateTime ConcreteWindowStart(SyncRequest request, ResumeFamily family) =>
-        WindowStart(request, family)
-        ?? throw new InvalidOperationException("The run has no start, though this source cannot read from an open one.");
+        Concrete(WindowStart(request, family));
+
+    /// <summary><see cref="GaplessWindowStart"/>, as <see cref="ConcreteWindowStart"/> is of <see cref="WindowStart"/>.</summary>
+    protected static DateTime ConcreteGaplessWindowStart(SyncRequest request, ResumeFamily family) =>
+        Concrete(GaplessWindowStart(request, family));
+
+    private static DateTime Concrete(DateTime? start) =>
+        start ?? throw new InvalidOperationException("The run has no start, though this source cannot read from an open one.");
+
+    /// <summary>
+    ///     <see cref="WindowStart"/> for a family whose scheduled runs know nothing but its newest stored
+    ///     record: a run that a caller started later than the family's resume point starts at that point
+    ///     instead. What the run stores moves the point, and no scheduled run would then ask for the records
+    ///     in between.
+    /// </summary>
+    /// <remarks>
+    ///     A null start stays open. The connector declares the family in <see cref="ResumesFrom"/> for every
+    ///     run. A crawl over a long history starts where it was asked to instead, and records those records as
+    ///     owed (<see cref="SkippedBelow"/>).
+    /// </remarks>
+    protected static DateTime? GaplessWindowStart(SyncRequest request, ResumeKey key) =>
+        !request.Resume.Scheduled && request.From is { } from
+            ? ResumeFrom(from, request.Resume.Point(key))
+            : WindowStart(request, key);
 
     /// <summary>
     ///     The lower bound a whole request, or one family of it, crawls from. A range is answered as
@@ -506,27 +636,31 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     ///     read only then, so the connector declares its points (<see cref="ResumesFrom"/>) only for one.
     /// </summary>
     protected static DateTime? ResumeFrom(SyncRequest request, Func<DateTime?> resumePoint) =>
-        WidensToResumePoint(request) ? ResumeFrom(request.From, resumePoint()) : request.From;
+        request.To is null ? ResumeFrom(request.From, resumePoint()) : request.From;
 
     /// <summary>
-    ///     <see cref="ResumeFrom(SyncRequest, Func{DateTime?})"/>, over a resume point read
-    ///     asynchronously (<see cref="ResumePointAsync"/>).
+    ///     <see cref="ResumeFrom(SyncRequest, Func{DateTime?})"/>, over the <see cref="ResumePointAsync"/> of a
+    ///     collection that resumes from stored records. It is read for a range too, for <see cref="SkippedBelow"/>.
     /// </summary>
-    protected static async Task<DateTime?> ResumeFromAsync(SyncRequest request, Func<Task<DateTime?>> resumePoint) =>
-        WidensToResumePoint(request) ? ResumeFrom(request.From, await resumePoint()) : request.From;
+    protected static async Task<DateTime?> ResumeFromAsync(SyncRequest request, Func<Task<DateTime?>> resumePoint)
+    {
+        var point = await resumePoint();
+        return ResumeFrom(request, () => point);
+    }
 
-    private static bool WidensToResumePoint(SyncRequest request) => request.To is null;
+    /// <summary>How far below the newest stored record a catch-up starts, to absorb clock drift.</summary>
+    protected static readonly TimeSpan CatchUpOverlap = TimeSpan.FromMinutes(5);
 
     /// <summary>
     ///     Applies the catch-up overlap to a latest-record timestamp: returns the timestamp
-    ///     minus a small overlap (to absorb clock drift), or <c>null</c> when there is no
+    ///     minus <see cref="CatchUpOverlap"/>, or <c>null</c> when there is no
     ///     usable prior timestamp.
     /// </summary>
     private DateTime? TryCalculateCatchUpSince(DateTime? latestTimestamp, string dataType)
     {
         if (latestTimestamp.HasValue && latestTimestamp.Value > DateTime.MinValue.AddMinutes(10))
         {
-            var sinceWithOverlap = latestTimestamp.Value.AddMinutes(-5);
+            var sinceWithOverlap = latestTimestamp.Value - CatchUpOverlap;
 
             _logger?.LogInformation(
                 "Starting catch-up sync for {DataType} from {ConnectorSource} since {Since:yyyy-MM-dd HH:mm:ss} UTC",
@@ -579,7 +713,7 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
 
     /// <summary>The default initial backfill window: <see cref="ConnectorRunLimits.DefaultInitialSyncMonths"/> before now.</summary>
     protected DateTime DefaultInitialSyncFloor() =>
-        Clock.GetUtcNow().UtcDateTime.AddMonths(-ConnectorRunLimits.DefaultInitialSyncMonths);
+        ConnectorRunLimits.InitialSyncFloor(Clock.GetUtcNow().UtcDateTime);
 
     /// <summary>
     ///     Where a scheduled sync of a family with nothing stored starts: the later of
@@ -638,56 +772,43 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     /// </remarks>
     protected HashSet<SyncDataType> ResolveActiveTypes(SyncRequest request, TConfig config)
     {
-        var enabled = config.GetEnabledDataTypes(SupportedDataTypes).ToHashSet();
+        var enabled = EnabledTypes(config);
         return request.DataTypes.Count == 0 ? enabled : [.. request.DataTypes.Where(enabled.Contains)];
     }
+
+    /// <summary>The data types the tenant has switched on, whatever the caller asked for.</summary>
+    protected HashSet<SyncDataType> EnabledTypes(TConfig config) => [.. config.GetEnabledDataTypes(SupportedDataTypes)];
 
     /// <summary>
     ///     The broadcast origin for this run's glucose-family publishes: <see cref="WriteOrigin.Backfill"/>
     ///     on the source's first-ever glucose sync (no prior data — suppress so a first sync of history
     ///     doesn't flood clients), else <see cref="WriteOrigin.Live"/>. Memoized for the run.
     /// </summary>
-    protected async Task<WriteOrigin> GlucosePublishOriginAsync()
-    {
-        _glucosePublishOrigin ??= await ResolvePublishOriginAsync(
-            () => _publisher!.Glucose.GetLatestEntryTimestampAsync(ConnectorSource, WatermarkCeiling()));
-        return _glucosePublishOrigin.Value;
-    }
+    protected Task<WriteOrigin> GlucosePublishOriginAsync() =>
+        ResolvePublishOriginAsync(LatestGlucoseTimestampAsync);
 
     /// <summary>
     ///     The broadcast origin for this run's care-family (treatment) publishes — Bolus, CarbIntake,
     ///     BG check, calculations, basal, notes, device events. Backfill on the source's first-ever
     ///     treatment sync, else Live. Memoized for the run.
     /// </summary>
-    protected async Task<WriteOrigin> TreatmentPublishOriginAsync()
-    {
-        _treatmentPublishOrigin ??= await ResolvePublishOriginAsync(
-            () => _publisher!.Treatments.GetLatestTreatmentTimestampAsync(ConnectorSource, WatermarkCeiling()));
-        return _treatmentPublishOrigin.Value;
-    }
+    protected Task<WriteOrigin> TreatmentPublishOriginAsync() =>
+        ResolvePublishOriginAsync(LatestTreatmentTimestampAsync);
 
     /// <summary>
     ///     The broadcast origin for this run's device-status (snapshot) publishes — APS, pump, and uploader
     ///     snapshots. Backfill on the source's first-ever device-status sync (suppress so a first sync of
     ///     history doesn't flood the device category), else Live. Memoized for the run.
     /// </summary>
-    protected async Task<WriteOrigin> DevicePublishOriginAsync()
-    {
-        _devicePublishOrigin ??= await ResolvePublishOriginAsync(
-            () => _publisher!.Device.GetLatestDeviceStatusTimestampAsync(ConnectorSource, WatermarkCeiling()));
-        return _devicePublishOrigin.Value;
-    }
+    protected Task<WriteOrigin> DevicePublishOriginAsync() =>
+        ResolvePublishOriginAsync(LatestDeviceStatusTimestampAsync);
 
     /// <summary>
     ///     The broadcast origin for this run's activity-family publishes: activity spans, heart rate, steps
     ///     and body weight. Backfill on the source's first-ever activity sync, else Live. Memoized for the run.
     /// </summary>
-    protected async Task<WriteOrigin> ActivityPublishOriginAsync()
-    {
-        _activityPublishOrigin ??= await ResolvePublishOriginAsync(
-            () => _publisher!.Metadata.GetLatestActivityTimestampAsync(ConnectorSource, WatermarkCeiling()));
-        return _activityPublishOrigin.Value;
-    }
+    protected Task<WriteOrigin> ActivityPublishOriginAsync() =>
+        ResolvePublishOriginAsync(LatestActivityTimestampAsync);
 
     /// <summary>
     ///     Resolves a publish origin from a resume watermark: Backfill when no prior data exists (initial
@@ -703,8 +824,14 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
 
     /// <summary>
     ///     Publishes one record type's batch through its <see cref="PublishRoutes"/> entry when the
-    ///     type is active, reporting progress and recording the outcome through <see cref="RecordPublishOutcome"/>.
+    ///     type is active, reporting progress and recording the outcome through
+    ///     <see cref="RecordPublishOutcome(SyncResult, SyncDataType, int, bool, string?)"/>.
     /// </summary>
+    /// <param name="result">The run's result, which the count and any failure are recorded on.</param>
+    /// <param name="activeTypes">The types the tenant enabled; an inactive type publishes nothing.</param>
+    /// <param name="records">The batch to publish.</param>
+    /// <param name="config">The configuration the route's preparation step reads.</param>
+    /// <param name="cancellationToken">Cancels the publish.</param>
     /// <param name="dataType">The type to gate and count under when more than one governs the record type.</param>
     /// <param name="context">
     ///     Detail about this batch — where it came from, or what it held — appended to the success log
@@ -754,10 +881,88 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
             cancellationToken);
 
         var success = await DispatchAsync(route, records, config, false,
-            (publisher, resolved) => (publish ?? route.Publish)(publisher, records, ConnectorSource, resolved, cancellationToken),
-            origin);
+            (publisher, resolved) => (publish ?? PublishOf(route))(publisher, records, ConnectorSource, resolved, cancellationToken),
+            origin,
+            publish is null ? RedateFor(route, records, cancellationToken) : null);
         RecordPublishOutcome(result, type, records.Count, success, context);
         return success;
+    }
+
+    /// <summary>
+    ///     Gives the stored temp basals the rate and the length <paramref name="spans"/> have for them
+    ///     (<see cref="ITreatmentPublisher.CorrectTempBasalsAsync"/>), before a publish, which skips them.
+    /// </summary>
+    /// <returns>Whether the store took them.</returns>
+    protected async Task<bool> CorrectTempBasalsAsync(
+        IConnectorPublisher publisher, IEnumerable<TempBasal> spans, WriteOrigin origin, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await publisher.Treatments.CorrectTempBasalsAsync(spans, ConnectorSource, origin, cancellationToken);
+            return true;
+        }
+        catch (Exception ex) when (ConnectorFaults.IsStoreFailure(ex, cancellationToken))
+        {
+            _logger.LogError(
+                ex, "[{ConnectorSource}] Could not give stored temp basals what the source now sends", ConnectorSource);
+            return false;
+        }
+    }
+
+    /// <summary>
+    ///     Deletes the stored boluses of <paramref name="legacyIds"/>, which the source now says gave no insulin. One that
+    ///     a person edited stays.
+    /// </summary>
+    protected async Task DeleteBolusesOfNothingAsync(IReadOnlyCollection<string> legacyIds, CancellationToken cancellationToken)
+    {
+        if (legacyIds.Count == 0 || _publisher is not { IsAvailable: true } publisher)
+            return;
+
+        var stored = await publisher.Treatments.GetStoredBolusesAsync(ConnectorSource, legacyIds, cancellationToken);
+        var gone = stored.Where(row => row.Value.EditedFields is not { Length: > 0 }).Select(row => row.Key).ToHashSet(StringComparer.Ordinal);
+        if (gone.Count > 0)
+            await publisher.Treatments.DeleteBolusesAsync(ConnectorSource, gone, cancellationToken);
+    }
+
+    /// <summary>
+    ///     Deletes the stored boluses that <paramref name="answer"/> shows to be removed at the source
+    ///     (<see cref="SourceAnswer.Removed"/>). Call it once the answer is published, so that a dose the source gives another
+    ///     id is never missing. A null answer or time proves nothing.
+    /// </summary>
+    protected async Task DeleteRemovedBolusesAsync(
+        SourceAnswer? answer, DateTime? accountSince, CancellationToken cancellationToken)
+    {
+        if (answer is null || accountSince is not { } since || _publisher is not { IsAvailable: true } publisher)
+            return;
+
+        var stored = await publisher.Treatments.GetStoredBolusesAsync(
+            ConnectorSource, answer.After, answer.Before, cancellationToken);
+        if (answer.Removed(stored, since) is { Count: > 0 } removed)
+            LogRemoved(await publisher.Treatments.DeleteUnchangedBolusesAsync(removed, ConnectorSource, cancellationToken), "boluses");
+    }
+
+    /// <summary>As <see cref="DeleteRemovedBolusesAsync"/>, for carb intakes.</summary>
+    /// <returns>How many were deleted.</returns>
+    protected async Task<int> DeleteRemovedCarbIntakesAsync(
+        SourceAnswer? answer, DateTime? accountSince, CancellationToken cancellationToken)
+    {
+        if (answer is null || accountSince is not { } since || _publisher is not { IsAvailable: true } publisher)
+            return 0;
+
+        var stored = await publisher.Treatments.GetStoredCarbIntakesAsync(
+            ConnectorSource, answer.After, answer.Before, cancellationToken);
+        if (answer.Removed(stored, since) is not { Count: > 0 } removed)
+            return 0;
+
+        var deleted = await publisher.Treatments.DeleteUnchangedCarbIntakesAsync(removed, ConnectorSource, cancellationToken);
+        LogRemoved(deleted, "carb intakes");
+        return deleted;
+    }
+
+    private void LogRemoved(int count, string what)
+    {
+        if (count > 0)
+            _logger.LogInformation("[{ConnectorSource}] Deleted {Count} {What} that the source no longer has", ConnectorSource, count, what);
     }
 
     /// <summary>
@@ -769,13 +974,47 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
         IEnumerable<T> records,
         TConfig config,
         CancellationToken cancellationToken,
-        WriteOrigin? origin = null) where T : class
+        WriteOrigin? origin = null,
+        Func<IConnectorPublisher, IEnumerable<T>, string, WriteOrigin, CancellationToken, Task<bool>>? publish = null) where T : class
     {
         var route = PublishRoutes.For<T>();
         return await DispatchAsync(route, records, config, false,
-            (publisher, resolved) => route.Publish(publisher, records, ConnectorSource, resolved, cancellationToken),
-            origin);
+            (publisher, resolved) => (publish ?? PublishOf(route))(publisher, records, ConnectorSource, resolved, cancellationToken),
+            origin,
+            publish is null ? RedateFor(route, records, cancellationToken) : null);
     }
+
+    /// <summary>
+    ///     Publishes a batch of glucose readings that can reach far back. The ones older than
+    ///     <see cref="LiveSpan"/> are written as a backfill, so months of them are neither broadcast nor
+    ///     written back to Nightscout one by one.
+    /// </summary>
+    /// <remarks>
+    ///     The recent part goes first, so alerts do not wait for the older one. It keeps the origin the run
+    ///     would give it, read before anything is written: on a first sync that is a backfill too.
+    /// </remarks>
+    /// <returns>Whether every reading reached the tenant.</returns>
+    protected async Task<bool> PublishOlderGlucoseSilentlyAsync(
+        SyncResult result,
+        HashSet<SyncDataType> activeTypes,
+        List<SensorGlucose> readings,
+        TConfig config,
+        CancellationToken cancellationToken)
+    {
+        var origin = await GlucosePublishOriginAsync();
+        var liveFrom = Clock.GetUtcNow().UtcDateTime - LiveSpan;
+        var recent = readings.Where(r => r.Timestamp >= liveFrom).ToList();
+        var older = readings.Where(r => r.Timestamp < liveFrom).ToList();
+
+        var recentLanded = await PublishRecordTypeAsync(
+            result, activeTypes, recent, config, cancellationToken, origin: origin);
+        var olderLanded = await PublishRecordTypeAsync(
+            result, activeTypes, older, config, cancellationToken, origin: WriteOrigin.Backfill);
+        return (recentLanded || recent.Count == 0) && (olderLanded || older.Count == 0);
+    }
+
+    /// <summary>How far back a record that a run reads again or late is still published live, so alerts and followers see it.</summary>
+    protected static readonly TimeSpan LiveSpan = TimeSpan.FromHours(24);
 
     /// <summary>
     ///     Publishes through a route that hands back its publisher's result, for a caller that needs
@@ -810,18 +1049,39 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     }
 
     /// <summary>
+    ///     Writes records whose values the source changed onto their stored rows through
+    ///     <paramref name="replace"/>, with the identity and the origin a publish of them would have.
+    /// </summary>
+    /// <returns>How many rows changed: none when the publisher is unavailable. A failure of the store is thrown.</returns>
+    protected async Task<int> ReplaceChangedAsync<T>(
+        IReadOnlyList<ChangedRecord<T>> changes,
+        TConfig config,
+        Func<IConnectorPublisher, WriteOrigin, Task<int>> replace) where T : class =>
+        changes.Count == 0
+            ? 0
+            : await DispatchAsync(
+                PublishRoutes.For<T>(), changes.Select(change => change.Record).ToList(), config, 0, replace);
+
+    /// <summary>
     ///     The one place the publisher is checked for availability, each record is stamped with its
     ///     <see cref="ConnectorRecordIdentity"/>, the route's preparation step is run and its origin
     ///     family is resolved. Every record of one dispatch is stamped with one instant.
     /// </summary>
+    /// <param name="route">The record type's route: its preparation step and origin family.</param>
+    /// <param name="records">The batch, stamped before it is written.</param>
+    /// <param name="config">The configuration the route's preparation step reads.</param>
     /// <param name="unavailable">What a caller gets when the publisher is unavailable.</param>
+    /// <param name="publish">Writes the batch under the origin resolved for it.</param>
+    /// <param name="originOverride">The origin to write with in place of the route's family.</param>
+    /// <param name="redate">Moves the stored rows first, when the run does so (<see cref="RedateFor{T}"/>); a failure is a failed publish.</param>
     private async Task<TOut> DispatchAsync<T, TOut>(
         PublishRoute<T> route,
         IEnumerable<T> records,
         TConfig config,
         TOut unavailable,
         Func<IConnectorPublisher, WriteOrigin, Task<TOut>> publish,
-        WriteOrigin? originOverride = null) where T : class
+        WriteOrigin? originOverride = null,
+        Func<IConnectorPublisher, Task<bool>>? redate = null) where T : class
     {
         if (_publisher is not { IsAvailable: true } publisher)
         {
@@ -844,8 +1104,31 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
             PublishOriginFamily.Activity => await ActivityPublishOriginAsync(),
             _ => WriteOrigin.Live,
         };
+
+        if (redate is not null && !await redate(publisher))
+            return unavailable;
+
         return await publish(publisher, origin);
     }
+
+    /// <summary>
+    ///     The publish a run uses for <paramref name="route"/>: the route's re-correction publish, which
+    ///     deletes nothing, while the run re-corrects and one is named.
+    /// </summary>
+    private Func<IConnectorPublisher, IEnumerable<T>, string, WriteOrigin, CancellationToken, Task<bool>> PublishOf<T>(
+        PublishRoute<T> route) where T : class =>
+        _recorrecting && route.PublishRecorrection is { } publish ? publish : route.Publish;
+
+    /// <summary>
+    ///     What a re-correction, or a run that <see cref="MovesStoredRecords"/>, does with the stored rows of
+    ///     <paramref name="records"/> before they are published, for a record type whose route names one, and
+    ///     nothing for any other run.
+    /// </summary>
+    private Func<IConnectorPublisher, Task<bool>>? RedateFor<T>(
+        PublishRoute<T> route, IEnumerable<T> records, CancellationToken cancellationToken) where T : class =>
+        (_recorrecting || MovesStoredRecords) && !_redatedRecordTypes.Contains(route.RecordType) && route.Redate is { } redate
+            ? publisher => redate(publisher, records, ConnectorSource, cancellationToken)
+            : null;
 
     /// <summary>
     ///     The bookkeeping every published record type owes the run: the per-type count the tenant's
@@ -858,11 +1141,14 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     ///     A type the sync looked at records a count even when it came back empty: the card renders a
     ///     badge per key, so a missing key reads as "never checked" rather than "checked, found
     ///     nothing". Counts accumulate, so a paginated crawl can report each page and a later empty
-    ///     page cannot erase what an earlier one landed. Callers report the count once the publish has
-    ///     returned, so a publish that throws records nothing while one that reports failure records
-    ///     the batch it handed over — the count is what reached the publisher, not what the publisher
-    ///     accepted. What it withheld as deleted is <see cref="SyncResult.ItemsSkipped"/>.
+    ///     page cannot erase what an earlier one landed. A person reads the count as stored, so a batch
+    ///     whose publish failed adds nothing, although part of it may be stored: the publisher does not
+    ///     say how much. What it withheld as deleted is <see cref="SyncResult.ItemsSkipped"/>.
     /// </remarks>
+    /// <param name="result">The run's result, which the count and any failure are recorded on.</param>
+    /// <param name="dataType">The type the count is recorded under.</param>
+    /// <param name="count">The records handed to the publisher.</param>
+    /// <param name="success">Whether the publisher reported success; a failure fails the run.</param>
     /// <param name="context">
     ///     Detail about this batch — where it came from, or what it held — appended to the success log
     ///     in parentheses.
@@ -875,11 +1161,11 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
         string? context = null)
     {
         result.ItemsSynced.TryGetValue(dataType, out var previous);
-        result.ItemsSynced[dataType] = previous + count;
+        result.ItemsSynced[dataType] = previous + (success ? count : 0);
 
         if (!success)
         {
-            RecordFailure(result, $"{dataType} publish failed", PublishFailedMessage);
+            RecordFailure(result, $"{dataType} publish failed", ConnectorSyncReason.PublishFailed, PublishFailedDetail);
         }
         else if (count > 0)
         {
@@ -889,10 +1175,21 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     }
 
     /// <summary>
-    ///     The counterpart of <see cref="RecordPublishOutcome"/> one level up: a fetch that came back
+    ///     <see cref="RecordPublishOutcome(SyncResult, SyncDataType, int, bool, string?)"/> of a whole crawl:
+    ///     the pages it published before a refused one count.
+    /// </summary>
+    protected void RecordPublishOutcome(SyncResult result, SyncDataType dataType, PagedCrawlOutcome outcome)
+    {
+        RecordPublishOutcome(result, dataType, outcome.Count, success: true);
+        if (!outcome.Success)
+            RecordPublishOutcome(result, dataType, 0, success: false);
+    }
+
+    /// <summary>
+    ///     The counterpart of <see cref="RecordPublishOutcome(SyncResult, SyncDataType, int, bool, string?)"/> one level up: a fetch that came back
     ///     with nothing because it failed, reported as a failure of the run but only for a type the
     ///     tenant enabled. Records no count — the source was never reached, and a count is a claim it
-    ///     was (see the remarks on <see cref="RecordPublishOutcome"/>).
+    ///     was (see the remarks on <see cref="RecordPublishOutcome(SyncResult, SyncDataType, int, bool, string?)"/>).
     /// </summary>
     /// <remarks>
     ///     A failed run withholds the connector's last-successful-sync stamp and shows the tenant a
@@ -901,10 +1198,20 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     ///     nothing else. The failure is sticky rather than fatal: whatever the run already fetched
     ///     still publishes.
     /// </remarks>
+    /// <param name="result">The run's result, which the failure is recorded on.</param>
+    /// <param name="dataType">The type whose fetch failed.</param>
+    /// <param name="activeTypes">The types the tenant enabled; the failure of any other is only logged.</param>
+    /// <param name="error">
+    ///     What the source said, in place of "Failed to fetch {type}". The same error from several
+    ///     types is recorded once.
+    /// </param>
+    /// <param name="failure">Why the fetch failed; <see cref="RequestFailure"/> when null.</param>
     protected void RecordFetchFailure(
         SyncResult result,
         SyncDataType dataType,
-        HashSet<SyncDataType> activeTypes)
+        HashSet<SyncDataType> activeTypes,
+        string? error = null,
+        FetchFailure? failure = null)
     {
         if (!activeTypes.Contains(dataType))
         {
@@ -914,8 +1221,17 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
             return;
         }
 
-        RecordFailure(result, $"Failed to fetch {dataType}", FetchFailedMessage);
+        RecordFailure(result, error ?? $"Failed to fetch {dataType}", failure ?? RequestFailure, FetchFailedDetail, ReadOf(dataType));
     }
+
+    /// <summary>
+    ///     Records a fetch the whole run rests on as failed. <paramref name="failure"/> is why;
+    ///     <see cref="RequestFailure"/> for a fetch that answered with nothing.
+    /// </summary>
+    protected static void RecordFetchFailure(SyncResult result, string error, FetchFailure failure) =>
+        RecordFailure(result, error, failure, error);
+
+    private static ConnectorRead ReadOf(SyncDataType dataType) => Enum.Parse<ConnectorRead>(dataType.ToString());
 
     /// <summary>
     ///     The failure a connector raises when the source did not answer, for the fetches whose
@@ -929,34 +1245,63 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     ///     that was never read, so the gap outlives the failure instead of being repaired. A source
     ///     with nothing left to give answers with an empty payload; that is what ends a crawl.
     /// </remarks>
+    /// <param name="operationName">What was fetched, as the message names it.</param>
     /// <param name="detail">
     ///     What the source did, when the caller knows it and the reader would otherwise have to read
     ///     the connector logs to find out — which a hosted tenant cannot do.
     /// </param>
-    protected static Exception FetchFailed(string operationName, string? detail = null) =>
-        new HttpRequestException(detail is null
-            ? $"{operationName} fetch failed; see preceding connector logs"
-            : $"{operationName} fetch failed: {detail}");
+    /// <param name="failure">
+    ///     Why the fetch failed; <see cref="RequestFailure"/> when null. A caller whose request was
+    ///     answered passes one, since the last failed request is then another one.
+    /// </param>
+    protected Exception FetchFailed(string operationName, string? detail = null, FetchFailure? failure = null) =>
+        new SourceFetchException(
+            detail is null
+                ? $"{operationName} fetch failed; see preceding connector logs"
+                : $"{operationName} fetch failed: {detail}",
+            failure ?? RequestFailure);
 
     /// <summary>
-    ///     What a run says for itself when it failed and the reader has no <see cref="SyncResult.Errors"/>
-    ///     to go on. The first recorded failure names the run, so a fetch that fell over followed by a
-    ///     publish rejection still reads as the fetch failure that started it.
+    ///     Records <paramref name="ex"/> as a failure of the run under <paramref name="error"/>, with the
+    ///     cause it names (<see cref="ConnectorFaults.ReasonOf(Exception)"/>).
     /// </summary>
-    protected const string FetchFailedMessage = "Sync failed while fetching data";
-
-    /// <inheritdoc cref="FetchFailedMessage"/>
-    protected const string PublishFailedMessage = "Sync failed while publishing data";
+    /// <param name="result">The run's result, which the failure is recorded on.</param>
+    /// <param name="ex">The failure.</param>
+    /// <param name="error">The detail for the log.</param>
+    /// <param name="read">What the run read when it failed, when the caller knows.</param>
+    protected static void RecordError(SyncResult result, Exception ex, string error, ConnectorRead? read = null)
+    {
+        result.Success = false;
+        NameRun(result, new(ConnectorFaults.ReasonOf(ex) ?? ConnectorSyncReason.Failed, ConnectorFaults.StatusOf(ex)), read);
+        result.Errors.Add(error);
+    }
 
     /// <summary>
     ///     Records an exception that stopped one record type, so the run's other types still sync
     ///     and the run reports failure.
     /// </summary>
-    protected void RecordTypeSyncError(SyncResult result, string dataType, Exception ex)
+    protected void RecordTypeSyncError(SyncResult result, SyncDataType dataType, Exception ex) =>
+        RecordTypeSyncError(result, ReadOf(dataType), ex);
+
+    /// <inheritdoc cref="RecordTypeSyncError(SyncResult, SyncDataType, Exception)"/>
+    protected void RecordTypeSyncError(SyncResult result, ConnectorRead dataType, Exception ex) =>
+        RecordStepSyncError(result, dataType.ToString(), ex, dataType);
+
+    /// <summary>
+    ///     <see cref="RecordTypeSyncError(SyncResult, SyncDataType, Exception)"/> for a step that is not the read of
+    ///     one type, so the run names no read for it.
+    /// </summary>
+    protected void RecordStepSyncError(SyncResult result, string step, Exception ex) =>
+        RecordStepSyncError(result, step, ex, read: null);
+
+    private void RecordStepSyncError(SyncResult result, string step, Exception ex, ConnectorRead? read)
     {
         result.Success = false;
-        result.Errors.Add($"Failed to sync {dataType}: {ex.Message}");
-        _logger.LogError(ex, "Failed to sync {DataType} for {Connector}", dataType, ConnectorSource);
+        if (TrackIfRefused(ex, $"The {step} sync"))
+            return;
+
+        RecordError(result, ex, $"Failed to sync {step}: {ex.Message}", read);
+        _logger.LogError(ex, "Failed to sync {DataType} for {Connector}", step, ConnectorSource);
     }
 
     /// <summary>
@@ -966,22 +1311,93 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     /// </summary>
     protected void RecordSyncError(SyncResult result, Exception ex)
     {
-        _logger.LogError(ex, "[{ConnectorSource}] Sync failed", ConnectorSource);
         result.Success = false;
-        result.Errors.Add($"Sync error: {ex.Message}");
+        if (TrackIfRefused(ex, "The sync"))
+            return;
+
+        _logger.LogError(ex, "[{ConnectorSource}] Sync failed", ConnectorSource);
+        RecordError(result, ex, $"Sync error: {ex.Message}");
     }
 
-    private static void RecordFailure(SyncResult result, string error, string message)
+    /// <summary>
+    ///     The log detail a run carries when it failed and the reader has no <see cref="SyncResult.Errors"/>
+    ///     to go on. The first recorded failure names the run, so a fetch that fell over followed by a
+    ///     publish rejection still reads as the fetch failure that started it.
+    /// </summary>
+    protected const string FetchFailedDetail = "Sync failed while fetching data";
+
+    /// <inheritdoc cref="FetchFailedDetail"/>
+    protected const string PublishFailedDetail = "Sync failed while publishing data";
+
+    /// <summary>
+    ///     The first recorded failure names the run, so a fetch that fell over followed by a publish
+    ///     rejection still reads as the fetch failure that started it.
+    /// </summary>
+    private static void RecordFailure(
+        SyncResult result, string error, FetchFailure failure, string detail, ConnectorRead? read = null)
     {
         if (result.Errors.Count == 0)
-            result.Message = message;
+            result.Message = detail;
 
+        NameRun(result, failure, read);
         result.Success = false;
 
         // A windowed sync meets the same failure once per chunk, and the terminal progress message
         // joins every entry, so the tenant reads one line per distinct failure rather than per chunk.
         if (!result.Errors.Contains(error))
             result.Errors.Add(error);
+    }
+
+    /// <summary>
+    ///     Gives the run the reason of <paramref name="failure"/>, and the read that failed, when no earlier
+    ///     failure named it. An earlier <see cref="ConnectorSyncReason.Failed"/> gives way to any reason, and an earlier
+    ///     <see cref="ConnectorSyncReason.FetchFailed"/> to any that names a cause, which a rejected
+    ///     publish does not name for a fetch.
+    /// </summary>
+    /// <remarks>
+    ///     <see cref="ConnectorSyncReason.Failed"/> also covers a defect and a failed store, which are no failed
+    ///     read, so it names one only when the source answered with a status.
+    /// </remarks>
+    private static void NameRun(SyncResult result, FetchFailure failure, ConnectorRead? read = null)
+    {
+        var named = result.Reason switch
+        {
+            null => false,
+            ConnectorSyncReason.Failed => failure.Reason is ConnectorSyncReason.Failed,
+            ConnectorSyncReason.FetchFailed => failure.Reason
+                is ConnectorSyncReason.Failed or ConnectorSyncReason.FetchFailed or ConnectorSyncReason.PublishFailed,
+            _ => true,
+        };
+        if (named)
+            return;
+
+        result.Reason = failure.Reason;
+        result.FailedRead = read is { } failed && (failure.Status is not null || failure.Reason is not ConnectorSyncReason.Failed)
+            ? new ConnectorFailedRead(failed, failure.Status)
+            : null;
+    }
+
+    private static bool IsFetchOrPublishFailure(ConnectorSyncReason? reason) =>
+        reason is null
+            or ConnectorSyncReason.Failed
+            or ConnectorSyncReason.FetchFailed
+            or ConnectorSyncReason.AccessRefused
+            or ConnectorSyncReason.RateLimited
+            or ConnectorSyncReason.SourceUnreachable
+            or ConnectorSyncReason.SourceUnavailable
+            or ConnectorSyncReason.AnswerUnreadable
+            or ConnectorSyncReason.PublishFailed;
+
+    /// <summary>
+    ///     Records a failure whose <paramref name="reason"/> tells the person what is wrong. It names the run over a
+    ///     failed fetch or publish, whichever came first.
+    /// </summary>
+    protected void RecordNamedFailure(SyncResult result, ConnectorSyncReason reason, string error)
+    {
+        _logger.LogWarning("[{ConnectorSource}] {Error}", ConnectorSource, error);
+        RecordFailure(result, error, reason, error);
+        if (IsFetchOrPublishFailure(result.Reason))
+            result.Reason = reason;
     }
 
     /// <summary>
@@ -1112,18 +1528,17 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
 
             return result;
         }
-        catch (Exception ex) when (CallerCancellation.IsNot(ex, cancellationToken))
+        // A final refusal that got here was not recorded by its request: EndedByRefusalAsync does.
+        catch (Exception ex) when (CallerCancellation.IsNot(ex, cancellationToken) && !ConnectorFaults.IsFinalRefusal(ex))
         {
             _logger.LogError(
                 ex,
                 "Unexpected error in background SyncDataAsync for {ConnectorSource}",
                 ConnectorSource
             );
-            return new SyncResult
-            {
-                Success = false,
-                Errors = { ex.Message }
-            };
+            var failed = new SyncResult();
+            RecordError(failed, ex, ex.Message);
+            return failed;
         }
     }
 
@@ -1151,15 +1566,18 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     protected virtual IEnumerable<ResumeKey> ResumesFrom(SyncRequest request, TConfig config) => [];
 
     /// <summary>
-    ///     What <see cref="WindowStart"/> reads for <paramref name="family"/>, for a connector to
+    ///     What <see cref="WindowStart"/> reads for <paramref name="key"/>, for a connector to
     ///     declare in <see cref="ResumesFrom"/>.
     /// </summary>
-    protected static IEnumerable<ResumeKey> WindowResumesFrom(SyncRequest request, ResumeFamily family) =>
-        request.Resume.Scheduled ? [family] : [];
+    protected static IEnumerable<ResumeKey> WindowResumesFrom(SyncRequest request, ResumeKey key) =>
+        request.Resume.Scheduled ? [key] : [];
 
     /// <summary>The points the base resolves for the run: <see cref="ResumesFrom"/>, unless the run fetches nothing.</summary>
     private protected virtual IEnumerable<ResumeKey> RunResumesFrom(SyncRequest request, TConfig config) =>
         ResumesFrom(request, config);
+
+    /// <summary>Whether a caller named a bound of the run (<see cref="ResumePoints.Scheduled"/>).</summary>
+    private bool _boundedByCaller;
 
     /// <summary>
     ///     One run: resolves its resume points, then syncs. The request is always a new one, since a
@@ -1184,9 +1602,10 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
         SyncRequest Request(ResumePoints resume) =>
             new() { From = from, To = to, DataTypes = dataTypes, Resume = resume };
 
+        _boundedByCaller = !scheduled;
         var unresolved = new ResumePoints(scheduled);
         var resume = unresolved.Resolved(await ReadResumePointsAsync(
-            RunResumesFrom(Request(unresolved), config), config, cancellationToken));
+            RunResumesFrom(Request(unresolved), config), config, cancellationToken), _estimatedPoints.ToHashSet());
 
         if (scheduled && resume.Holds(ResumeFamily.Glucose))
             _ = resume.Point(ResumeFamily.Glucose);
@@ -1240,31 +1659,45 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
         // HttpClient is managed by IHttpClientFactory - do not dispose
     }
 
-    private string? _authenticationFailureReason;
+    private ConnectorSyncReason? _authenticationFailureReason;
+    private string? _authenticationFailureDetail;
 
     /// <summary>
-    ///     Records a failed authentication along with what the tenant has to fix, for
-    ///     <see cref="AuthenticationFailedResult"/> to report in place of the generic wording.
+    ///     Records a failed authentication and why, for <see cref="AuthenticationFailedResult"/> to
+    ///     report. <paramref name="detail"/> goes to the log and to the stored error message, which the
+    ///     web never shows: a person reads only the sentence for <paramref name="reason"/>.
     /// </summary>
-    /// <remarks>
-    ///     Separate from <see cref="TrackFailedRequest"/>: most reasons recorded there are written
-    ///     for the log — "HTTP Unauthorized", "JSON parsing error". Those must not become what a
-    ///     tenant is told to go and do, so only a reason passed here is user-facing.
-    /// </remarks>
-    protected void TrackFailedAuthentication(string reason)
+    protected void TrackFailedAuthentication(ConnectorSyncReason reason, string? detail = null)
     {
         _authenticationFailureReason = reason;
-        TrackFailedRequest(reason);
+        _authenticationFailureDetail = detail;
+        TrackFailedRequest(detail is null ? reason.ToString() : $"{reason}: {detail}", reason);
     }
 
-    protected void TrackFailedRequest(string? reason = null)
+    private FetchFailure? _requestFailure;
+
+    /// <summary>
+    ///     Why the run's last failed request failed (<see cref="TrackFailedRequest"/>). Read it for a
+    ///     fetch that answered with nothing because its request failed.
+    /// </summary>
+    protected FetchFailure RequestFailure => _requestFailure ?? ConnectorSyncReason.FetchFailed;
+
+    /// <summary>
+    ///     Records a request that failed for good. <paramref name="reason"/> goes to the log;
+    ///     <paramref name="cause"/> is why, for <see cref="RequestFailure"/>.
+    /// </summary>
+    protected void TrackFailedRequest(string? reason = null, FetchFailure? cause = null)
     {
+        NoteRequestFailure(cause);
         _logger.LogWarning(
             "[{ConnectorSource}] Request failed{Reason}",
             ConnectorSource,
             reason != null ? $": {reason}" : ""
         );
     }
+
+    /// <summary><see cref="TrackFailedRequest"/> for a connector that logs the failure itself.</summary>
+    protected void NoteRequestFailure(FetchFailure? cause) => _requestFailure = cause;
 
     /// <summary>
     ///     Clears a stale <see cref="TrackFailedAuthentication"/> reason so a later refusal in the
@@ -1273,6 +1706,7 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     protected void TrackSuccessfulRequest()
     {
         _authenticationFailureReason = null;
+        _authenticationFailureDetail = null;
     }
 
     /// <summary>
@@ -1280,9 +1714,20 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     ///     failure. See <see cref="ConnectorRetryLoop.RunAsync{T}"/> for the attempt-budget and
     ///     delay contract.
     /// </summary>
-    /// <param name="reAuthenticateOnUnauthorized">Called on a 401; <c>true</c> retries at once.</param>
+    /// <param name="operation">One attempt. Its result is returned as it is; a failure is an exception it throws.</param>
+    /// <param name="reAuthenticateOnUnauthorized">
+    ///     Called at most once, on a 401 or a refusal <see cref="RefusesSession"/> recognises, and not when the
+    ///     run signs in no more (<see cref="TokenSession"/>). <c>true</c>
+    ///     asks at once with the new session, also when no attempt is left.
+    /// </param>
     /// <param name="maxRetries">Total attempts, not retries on top of a first try; clamped to a floor of one.</param>
-    /// <returns><c>default</c> when the operation failed.</returns>
+    /// <param name="operationName">Names the operation in log messages; "operation" when null.</param>
+    /// <param name="cancellationToken">Cancels the attempts and the delays between them.</param>
+    /// <returns><c>default</c> when the operation failed, also when a new session was answered with 401.</returns>
+    /// <exception cref="SourceRefusedAccessException">
+    ///     The session the operation had just signed in for was refused as well, in a way
+    ///     <see cref="RefusesSession"/> recognises.
+    /// </exception>
     protected async Task<T?> ExecuteWithRetryAsync<T>(
         Func<Task<T?>> operation,
         Func<Task<bool>>? reAuthenticateOnUnauthorized = null,
@@ -1293,10 +1738,14 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
     {
         var opName = operationName ?? "operation";
         Exception? lastException = null;
+        FetchFailure? lastFailure = null;
+        var signedInAgain = false;
+        var session = reAuthenticateOnUnauthorized is null ? null : RunSession;
 
         return await ConnectorRetryLoop.RunAsync<T>(
             async (attempt, attempts) =>
             {
+                var renewals = session?.Renewals ?? 0;
                 try
                 {
                     _logger.LogDebug(
@@ -1309,7 +1758,10 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
 
                     var result = await operation();
 
+                    session?.Served(renewals);
                     TrackSuccessfulRequest();
+                    if (result is null)
+                        NoteRequestFailure(null);
                     return RetryStep<T>.Complete(result);
                 }
                 catch (OutboundRefusedException ex) when (ex.IsFinal)
@@ -1317,34 +1769,52 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
                     TrackRefusedRequest(ex, opName);
                     return RetryStep<T>.Complete(default);
                 }
-                catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
+                catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized || RefusesSession(ex))
                 {
-                    _logger.LogWarning(
-                        "[{ConnectorSource}] Unauthorized response during {Operation}, attempting re-authentication",
-                        ConnectorSource,
-                        opName
-                    );
-
-                    if (reAuthenticateOnUnauthorized != null)
+                    if (!signedInAgain && session?.Overtaken(renewals) == true)
                     {
-                        var reAuthSuccess = await reAuthenticateOnUnauthorized();
-                        if (reAuthSuccess)
-                        {
-                            _logger.LogInformation(
-                                "[{ConnectorSource}] Re-authentication successful, retrying {Operation}",
-                                ConnectorSource,
-                                opName
-                            );
-                            return RetryStep<T>.RetryImmediately;
-                        }
+                        signedInAgain = true;
+                        return RetryStep<T>.RetryImmediately;
                     }
 
-                    TrackFailedRequest("Unauthorized and re-authentication failed");
+                    if (session?.RefusedForGood(renewals, signedInAgain) == true || signedInAgain)
+                    {
+                        _logger.LogWarning(
+                            "[{ConnectorSource}] {Operation} was refused again on a new session: {StatusCode}",
+                            ConnectorSource,
+                            opName,
+                            ex.StatusCode);
+                        TrackFailedRequest($"HTTP {ex.StatusCode} on a new session", FetchFailure.Of(ex));
+                        if (!RefusesSession(ex))
+                            return RetryStep<T>.Complete(default);
+                        throw new SourceRefusedAccessException(AccessRefusedMessage, ex);
+                    }
+
+                    if (reAuthenticateOnUnauthorized is null)
+                    {
+                        TrackFailedRequest($"HTTP {ex.StatusCode}", FetchFailure.Of(ex));
+                        return RetryStep<T>.Complete(default);
+                    }
+
+                    _logger.LogInformation(
+                        "[{ConnectorSource}] {Operation} was refused ({StatusCode}); signing in again",
+                        ConnectorSource,
+                        opName,
+                        ex.StatusCode);
+
+                    if (await reAuthenticateOnUnauthorized())
+                    {
+                        signedInAgain = true;
+                        return RetryStep<T>.RetryImmediately;
+                    }
+
+                    TrackFailedRequest($"HTTP {ex.StatusCode} and re-authentication failed", SignInFailure);
                     return RetryStep<T>.Complete(default);
                 }
                 catch (HttpRequestException ex) when (HttpResponseExtensions.IsRetryableStatusCode(ex.StatusCode))
                 {
                     lastException = ex;
+                    lastFailure = FetchFailure.Of(ex);
                     _logger.LogWarning(
                         "[{ConnectorSource}] Retryable error during {Operation} (attempt {Attempt}): {StatusCode}",
                         ConnectorSource,
@@ -1364,7 +1834,7 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
                         opName,
                         ex.StatusCode
                     );
-                    TrackFailedRequest($"HTTP {ex.StatusCode}");
+                    TrackFailedRequest($"HTTP {ex.StatusCode}", FetchFailure.Of(ex));
                     return RetryStep<T>.Complete(default);
                 }
                 catch (JsonException ex)
@@ -1375,12 +1845,13 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
                         ConnectorSource,
                         opName
                     );
-                    TrackFailedRequest("JSON parsing error");
+                    TrackFailedRequest("JSON parsing error", FetchFailure.Of(ex));
                     return RetryStep<T>.Complete(default);
                 }
                 catch (OperationCanceledException ex) when (CallerCancellation.IsTimeout(ex, cancellationToken))
                 {
                     lastException = ex;
+                    lastFailure = FetchFailure.Of(ex);
                     _logger.LogWarning(
                         "[{ConnectorSource}] {Operation} timed out (attempt {Attempt})",
                         ConnectorSource,
@@ -1407,7 +1878,7 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
                         ConnectorSource,
                         opName
                     );
-                    TrackFailedRequest($"Unexpected error: {ex.Message}");
+                    TrackFailedRequest($"Unexpected error: {ex.Message}", FetchFailure.Of(ex));
                     return RetryStep<T>.Complete(default);
                 }
             },
@@ -1415,7 +1886,7 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
             maxRetries,
             attempts =>
             {
-                TrackFailedRequest($"All {attempts} attempts failed");
+                TrackFailedRequest($"All {attempts} attempts failed", lastFailure);
                 _logger.LogError(
                     "[{ConnectorSource}] {Operation} failed after {MaxRetries} attempts",
                     ConnectorSource,
@@ -1431,6 +1902,28 @@ public abstract partial class BaseConnectorService<TConfig> : IConnectorService<
             cancellationToken
         );
     }
+
+    /// <summary>The session the run's requests are sent with, for a connector that signs in for one.</summary>
+    private protected virtual TokenSession? RunSession => null;
+
+    /// <summary>
+    ///     Whether <paramref name="ex"/> is the source refusing the session that sent the request,
+    ///     answered with a status other than 401, which always is one.
+    ///     <see cref="ExecuteWithRetryAsync{T}"/> then signs in once and retries, and a refusal of the
+    ///     new session is no longer about the session.
+    /// </summary>
+    /// <remarks>
+    ///     A source can answer a request with an expired session the way it answers one it may not
+    ///     read: Tidepool's data endpoint gives both 403. Signing in once tells the two apart.
+    /// </remarks>
+    protected virtual bool RefusesSession(HttpRequestException ex) => false;
+
+    /// <summary>
+    ///     What the tenant is told when the source refuses a new session as well (see
+    ///     <see cref="RefusesSession"/>). The sign-in worked, so the account cannot see the data asked for.
+    /// </summary>
+    protected virtual string AccessRefusedMessage =>
+        $"{ServiceName} accepted the sign-in but refused access to the data.";
 
     protected async Task<HttpResponseMessage> SendWithHeadersAsync(
         HttpMethod method,

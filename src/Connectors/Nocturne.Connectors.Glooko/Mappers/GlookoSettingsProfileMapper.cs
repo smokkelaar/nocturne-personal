@@ -1,7 +1,5 @@
-using System.Globalization;
 using Microsoft.Extensions.Logging;
 using Nocturne.Connectors.Core.Utilities;
-using Nocturne.Connectors.Glooko.Configurations;
 using Nocturne.Connectors.Glooko.Models;
 using Nocturne.Core.Models;
 
@@ -20,8 +18,6 @@ namespace Nocturne.Connectors.Glooko.Mappers;
 /// </summary>
 public class GlookoSettingsProfileMapper
 {
-    private static readonly ConnectorLegacyIds LegacyIds = ConnectorLegacyIds.For<GlookoConnectorConfiguration>();
-
     /// <summary>Glucose values in the SSV2 settings feed are encoded as mg/dL × 100.</summary>
     private const double GlucoseScale = 100.0;
 
@@ -41,13 +37,15 @@ public class GlookoSettingsProfileMapper
     ///     most-current snapshot. Soft-deleted records are skipped. Returns null when there is nothing
     ///     mappable (no records, or no basal/bolus programs).
     /// </summary>
-    public Profile? TransformSettingsToProfile(IReadOnlyList<GlookoSsv2PumpSettings> records)
+    /// <param name="records">The pump-settings snapshots the sync fetched.</param>
+    /// <param name="bareKeyOwner">The guid of the pump whose documents keep the bare id (<see cref="GlookoProfileIds"/>).</param>
+    public Profile? TransformSettingsToProfile(IReadOnlyList<GlookoSsv2PumpSettings> records, string? bareKeyOwner = null)
     {
         var current = SelectCurrent(records);
         if (current == null)
             return null;
 
-        var profile = MapSettingsToProfile(current);
+        var profile = MapSettingsToProfile(current, bareKeyOwner);
         if (profile != null)
             _logger.LogInformation(
                 "[{ConnectorSource}] Transformed pump settings {Guid} into profile with {Count} program(s)",
@@ -55,6 +53,10 @@ public class GlookoSettingsProfileMapper
 
         return profile;
     }
+
+    /// <summary>The pump of the snapshot <see cref="TransformSettingsToProfile"/> maps, which owns the bare profile ids of a tenant that has none recorded. Null when nothing maps.</summary>
+    public string? MappedPump(IReadOnlyList<GlookoSsv2PumpSettings>? records) =>
+        records is not null && TransformSettingsToProfile(records) is not null ? SelectCurrent(records)?.PumpGuid : null;
 
     /// <summary>
     ///     Picks the snapshot to map: skips soft-deleted records, prefers the one carrying a current
@@ -69,7 +71,7 @@ public class GlookoSettingsProfileMapper
         return records
             .Where(r => r is { SoftDeleted: false })
             .OrderByDescending(HasCurrentProgram)
-            .ThenByDescending(r => ParseTimestamp(r.PumpTimestamp) ?? DateTime.MinValue)
+            .ThenByDescending(r => GlookoTimeMapper.ParseUtc(r.PumpTimestamp) ?? DateTime.MinValue)
             .FirstOrDefault();
     }
 
@@ -77,12 +79,7 @@ public class GlookoSettingsProfileMapper
         (settings.BasalSettings?.Any(b => b.IsCurrent) ?? false)
         || (settings.BolusSettings?.Any(b => b.Current) ?? false);
 
-    private static DateTime? ParseTimestamp(string? timestamp) =>
-        DateTime.TryParse(timestamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed)
-            ? parsed
-            : null;
-
-    private Profile? MapSettingsToProfile(GlookoSsv2PumpSettings settings)
+    private Profile? MapSettingsToProfile(GlookoSsv2PumpSettings settings, string? bareKeyOwner)
     {
         var store = new Dictionary<string, ProfileData>();
         double? dia = settings.ActiveInsulinTime > 0 ? settings.ActiveInsulinTime / 3600.0 : null;
@@ -101,38 +98,42 @@ public class GlookoSettingsProfileMapper
             }
 
         if (settings.BolusSettings != null)
+        {
+            var bolusProfiles = new Dictionary<string, ProfileData>();
+
             foreach (var bolus in ConnectorFaults.NonNullRecords(settings.BolusSettings, _logger, _connectorSource, "SSV2 bolus setting"))
             {
                 var name = ResolveName(bolus.ProfileName, bolus.ProfileId);
 
                 if (bolus.IsfSegments is { Length: > 0 })
-                    GetOrCreateProfileData(store, name, dia).Sens = bolus.IsfSegments
+                    GetOrCreateProfileData(bolusProfiles, name, dia).Sens = bolus.IsfSegments
+                        .Where(s => s.InsulinSensitivityFactor > 0)
                         .OrderBy(s => s.Start)
                         .Select(s => SecondsToTimeValue(s.Start, s.InsulinSensitivityFactor / GlucoseScale))
                         .ToList();
 
                 if (bolus.InsulinToCarbRatioSegments is { Length: > 0 })
-                    GetOrCreateProfileData(store, name, dia).CarbRatio = bolus.InsulinToCarbRatioSegments
+                    GetOrCreateProfileData(bolusProfiles, name, dia).CarbRatio = bolus.InsulinToCarbRatioSegments
+                        .Where(s => s.InsulinToCarbsRatio > 0)
                         .OrderBy(s => s.Start)
                         .Select(s => SecondsToTimeValue(s.Start, s.InsulinToCarbsRatio))
                         .ToList();
 
                 if (bolus.TargetBgSegments is { Length: > 0 })
-                    MapTargetBgSegments(GetOrCreateProfileData(store, name, dia), bolus.TargetBgSegments);
+                    MapTargetBgSegments(GetOrCreateProfileData(bolusProfiles, name, dia), bolus.TargetBgSegments);
             }
+
+            GlookoBolusProfiles.Apply(store, bolusProfiles, _logger, _connectorSource);
+        }
 
         if (store.Count == 0)
             return null;
 
         var defaultProfile = ResolveDefaultProfileName(settings, store);
-        var timestamp = ParseTimestamp(settings.PumpTimestamp) ?? _clock.GetUtcNow().UtcDateTime;
+        var timestamp = GlookoTimeMapper.ParseUtc(settings.PumpTimestamp) ?? _clock.GetUtcNow().UtcDateTime;
         var mills = timestamp.ToMills();
 
-        // Use the v3 GlookoProfileMapper's exact id scheme (glooko_{mills}, keyed on the snapshot's pump
-        // timestamp — both mappers derive mills the same way). This makes the current profile upsert the
-        // SAME Profile row whether it came from the v3 devices_and_settings path or the SSV2 pumps/settings
-        // path, instead of creating a parallel/duplicate profile when UseSsv2Sync is toggled.
-        var id = LegacyIds.Of(mills);
+        var id = GlookoProfileIds.Of(mills, settings.PumpGuid, bareKeyOwner);
 
         return new Profile
         {
@@ -195,18 +196,19 @@ public class GlookoSettingsProfileMapper
 
         foreach (var segment in segments.OrderBy(s => s.Start))
         {
-            // low/high may be null — fall back to the single target_bg for both (matches the v3 mapper's
-            // single-value fallback).
-            var target = segment.TargetBg ?? 0;
-            var low = (segment.TargetBgLow ?? target) / GlucoseScale;
-            var high = (segment.TargetBgHigh ?? target) / GlucoseScale;
+            // A side that is 0 or missing takes the single target. A target is a range, so one side alone is no target.
+            if ((Set(segment.TargetBgLow) ?? Set(segment.TargetBg)) is not { } low
+                || (Set(segment.TargetBgHigh) ?? Set(segment.TargetBg)) is not { } high)
+                continue;
 
-            targetLow.Add(SecondsToTimeValue(segment.Start, low));
-            targetHigh.Add(SecondsToTimeValue(segment.Start, high));
+            targetLow.Add(SecondsToTimeValue(segment.Start, low / GlucoseScale));
+            targetHigh.Add(SecondsToTimeValue(segment.Start, high / GlucoseScale));
         }
 
         profileData.TargetLow = targetLow;
         profileData.TargetHigh = targetHigh;
+
+        static double? Set(double? glucose) => glucose > 0 ? glucose : null;
     }
 
     /// <summary>Converts a seconds-of-day offset (0..86399) plus a value into a TimeValue.</summary>

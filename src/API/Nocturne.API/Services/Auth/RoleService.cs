@@ -1,3 +1,4 @@
+using Nocturne.API.Helpers;
 using Nocturne.Core.Contracts.Auth;
 using Nocturne.Core.Models.Authorization;
 
@@ -64,6 +65,8 @@ public class RoleService : IRoleService
                 "api:trackers:*",
             }
         ),
+        ["devicestatus-upload"] = ("Upload of device statuses", new[] { "api:devicestatus:create" }),
+        ["activity"] = ("Upload of activities", new[] { "api:activity:create" }),
         ["denied"] = ("No access", Array.Empty<string>()),
     };
 
@@ -81,7 +84,7 @@ public class RoleService : IRoleService
     {
         if (await _roles.FindByNameAsync(role.Name, CancellationToken.None) is not null)
         {
-            throw new InvalidOperationException($"Role with name '{role.Name}' already exists");
+            throw new InvalidOperationException($"Role with name '{LogText.Quote(role.Name)}' already exists");
         }
 
         var created = await _roles.CreateAsync(
@@ -105,7 +108,7 @@ public class RoleService : IRoleService
             var sameName = await _roles.FindByNameAsync(role.Name, CancellationToken.None);
             if (sameName is not null && sameName.Id != role.Id)
             {
-                throw new InvalidOperationException($"Role with name '{role.Name}' already exists");
+                throw new InvalidOperationException($"Role with name '{LogText.Quote(role.Name)}' already exists");
             }
         }
 

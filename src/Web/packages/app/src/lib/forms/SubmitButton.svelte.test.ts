@@ -6,9 +6,8 @@ import SubmitButton from "./SubmitButton.svelte";
 
 vi.mock("svelte/motion", async (importOriginal) => ({
   ...(await importOriginal<typeof import("svelte/motion")>()),
-  prefersReducedMotion: (
-    await import("#lib/test-stubs/reduced-motion.svelte.js")
-  ).prefersReducedMotion,
+  prefersReducedMotion: (await import("#lib/test-stubs/reduced-motion.svelte.js"))
+    .prefersReducedMotion,
 }));
 
 const children = createRawSnippet(() => ({
@@ -24,7 +23,7 @@ describe("SubmitButton glaze", () => {
   });
 
   it("plays the glaze on a save", async () => {
-    const { container, rerender } = render(SubmitButton, {
+    const { container, rerender } = await render(SubmitButton, {
       saved: 0,
       children,
     });
@@ -36,7 +35,7 @@ describe("SubmitButton glaze", () => {
   });
 
   it("returns to rest after the hold when reduced motion is switched on mid-glaze", async () => {
-    const { container, rerender } = render(SubmitButton, {
+    const { container, rerender } = await render(SubmitButton, {
       saved: 0,
       children,
     });
@@ -52,7 +51,7 @@ describe("SubmitButton glaze", () => {
 
   it("skips the glaze on a save under reduced motion", async () => {
     motion.reduced = true;
-    const { container, rerender } = render(SubmitButton, {
+    const { container, rerender } = await render(SubmitButton, {
       saved: 0,
       children,
     });

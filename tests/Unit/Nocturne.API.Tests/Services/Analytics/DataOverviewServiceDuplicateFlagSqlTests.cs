@@ -1,9 +1,4 @@
-using System.Reflection;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
-using Microsoft.EntityFrameworkCore.Query;
-using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
-using Microsoft.EntityFrameworkCore.Sqlite.Query.Internal;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Nocturne.API.Services.Analytics;
@@ -11,6 +6,7 @@ using Nocturne.API.Tests.Infrastructure;
 using Nocturne.Core.Contracts.Analytics;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Contracts.Profiles.Resolvers;
+using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
 using Nocturne.Infrastructure.Cache.Abstractions;
 using Nocturne.Infrastructure.Data;
@@ -37,9 +33,7 @@ public class DataOverviewServiceDuplicateFlagSqlTests : IDisposable
     public DataOverviewServiceDuplicateFlagSqlTests()
     {
         _db = TestDbContextFactory.CreateSqliteWithTenant(
-            TenantId,
-            o => o.ReplaceService<IMethodCallTranslatorProvider, IsNaNTranslatingProvider>(),
-            _statements);
+            TenantId, interceptors: _statements);
         _context = _db.CreateContext();
 
         var therapySettings = new Mock<ITherapySettingsResolver>();
@@ -48,13 +42,14 @@ public class DataOverviewServiceDuplicateFlagSqlTests : IDisposable
             .ReturnsAsync("UTC");
 
         _service = new DataOverviewService(
-            new TestNocturneDbContextFactory(_context),
+            DataOverviewReaders.Over(new TestNocturneDbContextFactory(_context)),
             new TenantClockResolver(
                 therapySettings.Object,
                 new CategoryReadContext(),
                 new ShareClockDouble(therapySettings.Object),
                 NullLogger<TenantClockResolver>.Instance),
             new Mock<IStatisticsService>().WithRealTimeInRange().Object,
+            Mock.Of<IPatientRecordRepository>(),
             InsulinDeliveryReaders.OverFactory(new TestNocturneDbContextFactory(_context)),
             TestTenantCache.Create(),
             TimeProvider.System, NullLogger<DataOverviewService>.Instance);
@@ -202,28 +197,5 @@ public class DataOverviewServiceDuplicateFlagSqlTests : IDisposable
         await DuplicateGroups.LinkAsync(_context, RecordType.TempBasal, primary: null, tempBasalDuplicate);
         await DuplicateGroups.LinkAsync(_context, RecordType.CarbIntake, primary: null, carbDuplicate);
         _statements.Clear();
-    }
-
-    /// <summary>
-    /// SQLite has no translation for <see cref="double.IsNaN(double)"/>, so without this the
-    /// glucose value reads throw and are skipped. SQLite stores NaN as NULL, hence IS NULL.
-    /// </summary>
-#pragma warning disable EF1001
-    private sealed class IsNaNTranslatingProvider : SqliteMethodCallTranslatorProvider
-    {
-        public IsNaNTranslatingProvider(RelationalMethodCallTranslatorProviderDependencies dependencies)
-            : base(dependencies) =>
-            AddTranslators([new IsNaNTranslator(dependencies.SqlExpressionFactory)]);
-    }
-#pragma warning restore EF1001
-
-    private sealed class IsNaNTranslator(ISqlExpressionFactory sql) : IMethodCallTranslator
-    {
-        private static readonly MethodInfo IsNaN = typeof(double).GetMethod(nameof(double.IsNaN))!;
-
-        public SqlExpression? Translate(
-            SqlExpression? instance, MethodInfo method, IReadOnlyList<SqlExpression> arguments,
-            IDiagnosticsLogger<DbLoggerCategory.Query> logger) =>
-            method == IsNaN ? sql.IsNull(arguments[0]) : null;
     }
 }

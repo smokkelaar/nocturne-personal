@@ -1,3 +1,4 @@
+using System.Text.Json;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -6,6 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Nocturne.API.Services.Connectors;
 using Nocturne.API.Services.Realtime;
+using Nocturne.API.Tests.TestDoubles;
 using Nocturne.Connectors.Core.Interfaces;
 using Nocturne.Connectors.Glooko.Configurations;
 using Nocturne.Core.Contracts.Audit;
@@ -45,19 +47,40 @@ public class ConnectorEffectiveConfigurationTests : IDisposable
         _db.Dispose();
     }
 
-    private ConnectorConfigurationService CreateService(IConfiguration configuration) =>
+    private ConnectorConfigurationService CreateService(IConfiguration configuration, bool onlySite = true) =>
         new(
-            new ConnectorConfigurationRepository(_dbContext.AsFactory()),
-            new SubjectRepository(_dbContext.AsFactory(), AccountLinkRoutes.Off),
+            new ConnectorConfigurationRepository(_dbContext.AsFactory(), time: TimeProvider.System),
+            new SubjectRepository(_dbContext.AsFactory(), AccountLinkRoutes.Off, time: TimeProvider.System),
             new OAuthGrantRepository(_dbContext.AsFactory()),
             Mock.Of<ISecretEncryptionService>(),
             Mock.Of<ISignalRBroadcastService>(),
-            Mock.Of<IAuditContext>(),
+            new TestAuditActor(),
             configuration,
+            new FixedOnlySite(onlySite),
+            NoPrivateOrigins.Instance,
             Mock.Of<IHostEnvironment>(),
             Enumerable.Empty<IConnectorCacheInvalidator>(),
             TimeProvider.System,
             NullLogger<ConnectorConfigurationService>.Instance);
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("false", false)]
+    public async Task GetEffectiveConfiguration_OnAServerWithSeveralSites_HoldsTheServersSwitchAlone(string? enabled, bool expected)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Connectors:Glooko:Email"] = "connector-user@example.test",
+                ["CONNECT_GLOOKO_ENABLED"] = enabled,
+            })
+            .Build();
+
+        var effective = await CreateService(configuration, onlySite: false).GetEffectiveConfigurationAsync("Glooko");
+
+        ((string?)effective!["email"]).Should().BeNullOrEmpty();
+        effective["enabled"].Should().Be(expected);
+    }
 
     [Fact]
     public async Task GetEffectiveConfiguration_IncludesAccountIdentifier_ExcludesSecret()
@@ -111,6 +134,28 @@ public class ConnectorEffectiveConfigurationTests : IDisposable
         effective!["url"].Should().Be(shown);
         effective["realtimeUrl"].Should().Be(shown);
         effective.Should().NotContainKey("apiSecret");
+    }
+
+    [Fact]
+    public async Task GetEffectiveConfiguration_OfTheInstancesVariables_ShowsTheAccountAndTheHostAndNoSecret()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["CONNECT_GLOOKO_EMAIL"] = "connector-user@example.test",
+                ["CONNECT_GLOOKO_PASSWORD"] = "variable-secret",
+                ["CONNECT_NIGHTSCOUT_URL"] = "https://ns.example.com/path-secret/?token=query-secret",
+                ["CONNECT_NIGHTSCOUT_API_SECRET"] = "variable-secret",
+            })
+            .Build();
+        var service = CreateService(configuration);
+
+        var glooko = await service.GetEffectiveConfigurationAsync("Glooko");
+        var nightscout = await service.GetEffectiveConfigurationAsync("Nightscout");
+
+        glooko!["email"].Should().Be("connector-user@example.test");
+        nightscout!["url"].Should().Be("ns.example.com/…");
+        JsonSerializer.Serialize(new { glooko, nightscout }).Should().NotContain("-secret");
     }
 
     [Fact]

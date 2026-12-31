@@ -12,19 +12,18 @@ const hoisted = vi.hoisted(() => ({
   days: [] as unknown[],
 }));
 
-vi.mock("#lib/hooks/actogram-report.svelte.js", () => ({
-  useActogramReport: () => ({
-    resource: {
-      get current() {
-        return hoisted.current;
+vi.mock("#lib/hooks/actogram-report.svelte.js", async () => {
+  const { contextQuery } = await import("#lib/test-stubs/remote-resource.js");
+  return {
+    useActogramReport: () => ({
+      resource: contextQuery(() => hoisted.current),
+      get days() {
+        return hoisted.days;
       },
-    },
-    get days() {
-      return hoisted.days;
-    },
-    rangeDayCount: 1,
-  }),
-}));
+      rangeDayCount: 1,
+    }),
+  };
+});
 
 import StepsPage from "./+page.svelte";
 
@@ -57,7 +56,7 @@ function totalOf(row: HTMLElement): number {
 describe("steps report", () => {
   it("shows no figures while the API serves no step summary", async () => {
     respond();
-    render(StepsPage);
+    await render(StepsPage);
 
     await expect.element(page.getByText("Period", { exact: true })).toBeVisible();
     expect(page.getByText("--", { exact: true }).elements()).toHaveLength(3);
@@ -66,7 +65,7 @@ describe("steps report", () => {
   it("shows the total and daily average the API served", async () => {
     respond();
     hoisted.current.stepSummary = { totalSteps: 12345, dayCount: 3, dailyAverage: 4115 };
-    render(StepsPage);
+    await render(StepsPage);
 
     await expect.element(page.getByText("12,345")).toBeVisible();
     await expect.element(page.getByText("4,115")).toBeVisible();
@@ -74,10 +73,10 @@ describe("steps report", () => {
 
   it("shows the day total on each row when the time zone resolved", async () => {
     respond();
-    render(StepsPage);
+    await render(StepsPage);
 
     await expect.element(page.getByTestId("step-reading").first()).toBeInTheDocument();
-    await expect.element(page.getByTestId("day-total")).toHaveTextContent(/4,321\s*steps/);
+    await expect.element(page.getByTestId("day-total")).toMatchTextContent(/4,321\s*steps/);
     await expect.element(page.getByText(/use\s+UTC days/)).not.toBeInTheDocument();
   });
 
@@ -85,15 +84,71 @@ describe("steps report", () => {
     [TimeZoneUnavailableReason.NotConfigured, /do not have a time zone/],
     [TimeZoneUnavailableReason.Unrecognised, /does not recognize the time zone/],
     [TimeZoneUnavailableReason.LookupFailed, /did not load/],
-  ])("keeps the bars and row totals and says the days are UTC days for %s", async (reason, sentence) => {
-    respond(reason);
-    render(StepsPage);
+  ])(
+    "keeps the bars and row totals and says the days are UTC days for %s",
+    async (reason, sentence) => {
+      respond(reason);
+      await render(StepsPage);
 
-    await expect.element(page.getByText(sentence)).toBeVisible();
-    await expect.element(page.getByText(/The rows and their step totals use\s+UTC days/)).toBeVisible();
-    await expect.element(page.getByTestId("step-reading").first()).toBeInTheDocument();
-    await expect.element(page.getByText("Total steps", { exact: true })).toBeVisible();
-    await expect.element(page.getByTestId("day-total")).toHaveTextContent(/4,321\s*steps/);
+      await expect.element(page.getByText(sentence)).toBeVisible();
+      await expect
+        .element(page.getByText(/The rows and their step totals use\s+UTC days/))
+        .toBeVisible();
+      await expect.element(page.getByTestId("step-reading").first()).toBeInTheDocument();
+      await expect.element(page.getByText("Total steps", { exact: true })).toBeVisible();
+      await expect.element(page.getByTestId("day-total")).toMatchTextContent(/4,321\s*steps/);
+    }
+  );
+
+  it("marks a day whose steps came as one total, and explains the mark", async () => {
+    const [first, second] = servedDays("2025-01-10", 2, CHATHAM_MINUTES);
+    hoisted.days = [first, second];
+    hoisted.current = {
+      range: { from: first.startMills, to: second.endMills - 1 },
+      stepCounts: [{ mills: second.startMills + 6 * 3_600_000, metric: 2000 }],
+      stepDayTotals: { [first.date]: 9000, [second.date]: 2000 },
+      daysWithUntimedSteps: [first.date],
+      glucoseData: [],
+    };
+    await render(StepsPage);
+
+    await expect
+      .element(page.getByTestId("untimed-key"))
+      .toMatchTextContent(/\*\s*Day total, no times sent/);
+    expect(rowOf(first.date).querySelector("[data-testid='day-total']")!.textContent).toMatch(
+      /9,000\*\s+steps\s+Day total, no times sent/
+    );
+    expect(rowOf(second.date).querySelector("[data-testid='untimed-mark']")).toBeNull();
+  });
+
+  it("prints no key for a mark on a row that a print leaves out", async () => {
+    // The hook serves one row in the range; the older day is scroll-back padding.
+    const [padding, inRange] = servedDays("2025-01-10", 2, CHATHAM_MINUTES);
+    hoisted.days = [inRange, padding];
+    hoisted.current = {
+      range: { from: inRange.startMills, to: inRange.endMills - 1 },
+      stepCounts: [{ mills: inRange.startMills + 6 * 3_600_000, metric: 2000 }],
+      stepDayTotals: { [padding.date]: 9000, [inRange.date]: 2000 },
+      daysWithUntimedSteps: [padding.date],
+      glucoseData: [],
+    };
+    await render(StepsPage);
+    await expect.element(page.getByTestId("untimed-key")).toBeInTheDocument();
+
+    window.dispatchEvent(new Event("beforeprint"));
+    await expect.element(page.getByTestId("untimed-key")).not.toBeInTheDocument();
+
+    window.dispatchEvent(new Event("afterprint"));
+    await expect.element(page.getByTestId("untimed-key")).toBeInTheDocument();
+  });
+
+  it("has no mark and no key when every day has times", async () => {
+    respond();
+    await render(StepsPage);
+
+    await expect.element(page.getByTestId("day-total")).toBeInTheDocument();
+    await expect.element(page.getByTestId("untimed-mark")).not.toBeInTheDocument();
+    await expect.element(page.getByTestId("untimed-key")).not.toBeInTheDocument();
   });
 
   describe("bar scale", () => {
@@ -111,10 +166,12 @@ describe("steps report", () => {
         stepDayTotals: { [first.date]: 2000, [second.date]: 8000 },
         glucoseData: [],
       };
-      render(StepsPage);
+      await render(StepsPage);
 
       await expect.element(page.getByTestId("day-total").first()).toBeInTheDocument();
-      const tallestInRange = rowOf(first.date).querySelector("[data-steps='2000'][data-extended='false']")!;
+      const tallestInRange = rowOf(first.date).querySelector(
+        "[data-steps='2000'][data-extended='false']"
+      )!;
       expect(Number(tallestInRange.getAttribute("y"))).toBe(0);
     });
   });
@@ -150,7 +207,7 @@ describe("steps report", () => {
 
     it("makes each row's total equal the bars in that row", async () => {
       respondInChatham();
-      render(StepsPage);
+      await render(StepsPage);
 
       await expect.element(page.getByTestId("day-total").first()).toBeInTheDocument();
       for (const day of days) {
@@ -162,7 +219,7 @@ describe("steps report", () => {
 
     it("puts the edge samples in the rows the served days put them in", async () => {
       respondInChatham();
-      render(StepsPage);
+      await render(StepsPage);
 
       await expect.element(page.getByTestId("day-total").first()).toBeInTheDocument();
       expect(barsIn(rowOf(first.date), false)).toEqual([100, 200, 300]);

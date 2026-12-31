@@ -62,13 +62,14 @@ public interface IViewerFlagRuleRun
     /// What the rules and the filters give for <paramref name="person"/>, judged by one judging, so a rule and a filter
     /// on one fact share its read. A personal rule's reason is left out where a team's rule with the same fact, days,
     /// comparison and value gave one. It never waits on a read. <paramref name="personScope"/> is the overview's scope
-    /// for the person, and <paramref name="latest"/>, <paramref name="activeTrackers"/>, <paramref name="pump"/> and
+    /// for the person, and <paramref name="latest"/> (the newest reading with a value), <paramref name="activeTrackers"/>, <paramref name="pump"/> and
     /// <paramref name="onBoard"/> what it already read there (trackers, pump and on board figures null where the caller
     /// may not read them). <paramref name="goals"/> is every goal of the person's site, as the overview read it there:
     /// those in force are judged by the same judging, so a goal and a rule on one fact and days share its read, and
     /// stated as the person's own goals read states them for the viewer. Null where the overview read none.
     /// <paramref name="today"/> is the date on the person's calendar, which says whether a goal's due date has passed;
-    /// null where no goal in force has one.
+    /// null where no goal in force has one. <paramref name="glucoseRate"/> is the rate of change of <paramref name="latest"/>
+    /// in mg/dL per minute, as the overview derived it from the readings it read; null when it has none.
     /// </summary>
     Task<ViewerJudgement> JudgeAsync(
         GlucoseReadTenant person,
@@ -79,7 +80,8 @@ public interface IViewerFlagRuleRun
         OnBoardFigures? onBoard,
         CancellationToken ct,
         IReadOnlyList<Goal>? goals = null,
-        DateOnly? today = null);
+        DateOnly? today = null,
+        decimal? glucoseRate = null);
 
     /// <summary>Starts the reads left to the background. Called once, after the last person.</summary>
     void Finish();

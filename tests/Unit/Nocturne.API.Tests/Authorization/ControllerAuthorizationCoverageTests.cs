@@ -63,6 +63,11 @@ public class ControllerAuthorizationCoverageTests
             // already display.
             ["Nocturne.API.Controllers.V4.Identity.TenantAppearanceController"] = "presentation-only, share and guest only; fallback rejects an empty trie",
 
+            // The names of the data sources, a registry compiled into the build with no tenant rows. A
+            // share's chart dialogs name the sources, and the share subject is unauthenticated, so
+            // [Authorize] would 401 every public share.
+            ["Nocturne.API.Controllers.V4.Platform.DataSourceLabelsController"] = "static registry of data source names, no tenant rows; fallback rejects an empty trie",
+
             // ── V3 status and lastModified ──────────────────────────────────────────────────
             // A share host reaches these with its public scopes and no authenticated user, so
             // [Authorize] would 401 every share. The fallback answers anonymous and bad-token
@@ -99,6 +104,7 @@ public class ControllerAuthorizationCoverageTests
             // scope per request in the action; ReadEndpointScopeEnforcementTests records each action.
             ["Nocturne.API.Controllers.V1.TimeQueryController"] = "storage-derived scope, checked in the action",
             ["Nocturne.API.Controllers.V1.CountController"] = "storage-derived scope, checked in the action",
+            ["Nocturne.API.Controllers.V1.EchoController"] = "storage-derived scope, checked in the action",
 
             // ── Authentication credential-management surfaces ──────────────────────────────────
             // These live in the Authentication namespace and mix explicit [AllowAnonymous] public
@@ -153,8 +159,9 @@ public class ControllerAuthorizationCoverageTests
             ["OidcController.Link"] = NoScope.OwnCredentials,
             ["OidcController.GetLinkedIdentities"] = NoScope.OwnCredentials,
             ["OidcController.UnlinkIdentity"] = NoScope.OwnCredentials,
-            ["OidcController.Logout"] = NoScope.OwnCredentials,
             ["OidcController.GetUserInfo"] = NoScope.OwnCredentials,
+            ["PendingIdentityLinkController.Add"] = NoScope.OwnCredentials,
+            ["PendingIdentityLinkController.Decline"] = NoScope.OwnCredentials,
             ["PasskeyController.ListCredentials"] = NoScope.OwnCredentials,
             ["PasskeyController.RemoveCredential"] = NoScope.OwnCredentials,
             ["PasskeyController.RegenerateRecoveryCodes"] = NoScope.OwnCredentials,

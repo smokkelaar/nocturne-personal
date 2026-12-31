@@ -7,6 +7,7 @@ using Nocturne.Connectors.Core.Models;
 using Nocturne.Connectors.Core.Services;
 using Nocturne.Connectors.Dexcom.Configurations;
 using Nocturne.Connectors.Dexcom.Services;
+using Nocturne.Core.Models.Connectors;
 using Xunit;
 using Nocturne.Tests.Shared.Connectors;
 
@@ -25,19 +26,48 @@ public class DexcomSignInFailureTests
         var result = await SyncAgainst(_ => throw new HttpRequestException("No such host is known"));
 
         result.Success.Should().BeFalse();
-        result.Message.Should().Contain("usually temporary")
-            .And.NotContain("password")
-            .And.NotBe("Authentication failed");
+        result.Reason.Should().Be(ConnectorSyncReason.SignInUnavailable);
+    }
+
+    /// <summary>A 5xx that carries no refusal code is Dexcom being unwell, not a refused password.</summary>
+    [Fact]
+    public async Task Sync_WhenDexcomAnswersAServerErrorWithNoCode_DoesNotBlameTheCredentials()
+    {
+        var result = await SyncAgainst(_ => Answer(HttpStatusCode.InternalServerError, """{"Message":"Something went wrong"}"""));
+
+        result.Success.Should().BeFalse();
+        result.Reason.Should().Be(ConnectorSyncReason.SignInUnavailable);
     }
 
     [Fact]
     public async Task Sync_WhenDexcomRefusesTheSignIn_SendsTheTenantToTheirCredentials()
     {
         // Dexcom Share answers a wrong password with 500 and the refusal in the body's Code.
-        var result = await SyncAgainst(_ => Answer(HttpStatusCode.InternalServerError, """{"Code":"AccountPasswordInvalid","Message":"Invalid password"}"""));
+        var requests = 0;
+        var result = await SyncAgainst(_ =>
+        {
+            requests++;
+            return Answer(HttpStatusCode.InternalServerError, """{"Code":"AccountPasswordInvalid","Message":"Invalid password"}""");
+        });
 
         result.Success.Should().BeFalse();
-        result.Message.Should().Contain("did not accept this sign-in");
+        result.Reason.Should().Be(ConnectorSyncReason.SignInCredentialsRefused);
+        requests.Should().Be(1, "repeating a refused password is what earns a lockout");
+    }
+
+    [Fact]
+    public async Task Sync_WhenDexcomHasLockedTheAccount_SaysTheAccountIsLocked()
+    {
+        var requests = 0;
+        var result = await SyncAgainst(_ =>
+        {
+            requests++;
+            return Answer(HttpStatusCode.InternalServerError, """{"Code":"SSO_AuthenticateMaxAttemptsExceeded"}""");
+        });
+
+        result.Success.Should().BeFalse();
+        result.Reason.Should().Be(ConnectorSyncReason.SignInAccountLocked);
+        requests.Should().Be(1);
     }
 
     [Fact]
@@ -46,7 +76,28 @@ public class DexcomSignInFailureTests
         var result = await SyncAgainst(_ => Answer(HttpStatusCode.Unauthorized, "{}"));
 
         result.Success.Should().BeFalse();
-        result.Message.Should().Contain("did not accept this sign-in");
+        result.Reason.Should().Be(ConnectorSyncReason.SignInCredentialsRefused);
+    }
+
+    /// <summary>The zero GUID is no id, in either step of the sign-in, so it is neither held nor asked for again.</summary>
+    [Theory]
+    [InlineData("AuthenticatePublisherAccount", 1)]
+    [InlineData("LoginPublisherAccountById", 2)]
+    public async Task Sync_WhenDexcomIssuesTheZeroId_FailsTheSignIn(string step, int expectedRequests)
+    {
+        var requests = 0;
+        var result = await SyncAgainst(request =>
+        {
+            requests++;
+            var id = request.RequestUri!.AbsolutePath.Contains(step, StringComparison.Ordinal)
+                ? Guid.Empty
+                : Guid.Parse("6f0c9d55-0000-0000-0000-000000000001");
+            return Answer(HttpStatusCode.OK, $"\"{id}\"");
+        });
+
+        result.Success.Should().BeFalse();
+        result.Reason.Should().Be(ConnectorSyncReason.SignInUnavailable);
+        requests.Should().Be(expectedRequests);
     }
 
     private static async Task<SyncResult> SyncAgainst(Func<HttpRequestMessage, HttpResponseMessage> answer)
@@ -60,17 +111,17 @@ public class DexcomSignInFailureTests
 
         using var provider = new DexcomAuthTokenProvider(
             authClient,
-            new ConnectorTokenCache(),
+            new ConnectorTokenCache(TimeProvider.System),
             resolver,
             ResolvedTenant.Accessor(),
             NullLogger<DexcomAuthTokenProvider>.Instance,
-            Mock.Of<IRetryDelayStrategy>());
+            Mock.Of<IRetryDelayStrategy>(), timeProvider: TimeProvider.System);
         var service = new DexcomConnectorService(
             serviceClient,
             resolver,
             NullLogger<DexcomConnectorService>.Instance,
             Mock.Of<IRetryDelayStrategy>(),
-            provider);
+            provider, timeProvider: TimeProvider.System);
 
         return await service.SyncDataAsync(
             new SyncRequest { DataTypes = [SyncDataType.Glucose] },

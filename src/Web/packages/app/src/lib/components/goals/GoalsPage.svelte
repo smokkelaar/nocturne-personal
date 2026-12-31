@@ -6,7 +6,9 @@
 <script lang="ts">
   import { fade } from "svelte/transition";
   import { prefersReducedMotion } from "svelte/motion";
+  import { replaceState } from "$app/navigation";
   import { page } from "$app/state";
+  import { DisclosureSummary } from "#lib/components/ui/disclosure/index.js";
   import Target from "@lucide/svelte/icons/target";
   import History from "@lucide/svelte/icons/history";
   import Plus from "@lucide/svelte/icons/plus";
@@ -16,6 +18,7 @@
   import { Button } from "#lib/components/ui/button/index.js";
   import {
     Card,
+    CardAction,
     CardContent,
     CardDescription,
     CardFooter,
@@ -28,7 +31,6 @@
   import * as Tabs from "#lib/components/ui/tabs/index.js";
   import { describeSubmitError } from "#lib/forms/submit-error.js";
   import { formatNumber } from "#lib/utils/formatting.js";
-  import { plural } from "#lib/utils/plural.js";
   import GoalEditor from "./GoalEditor.svelte";
   import GoalProposalAnswer from "./GoalProposalAnswer.svelte";
   import GoalProposals from "./GoalProposals.svelte";
@@ -36,8 +38,16 @@
   import GoalStrip from "./GoalStrip.svelte";
   import GoalTrajectory from "./GoalTrajectory.svelte";
   import type { GoalsFirstRead } from "./goals-first-read.js";
+  import { GOAL_PARAM } from "./goal-link.js";
   import { cannotSetLine, goalRefusals, missingScopeLine } from "./goal-editor-phrases.svelte.js";
-  import { declinedLine, endedLine, goalRule, measureName, uncheckableLine } from "./goal-phrases.svelte.js";
+  import {
+    declinedLine,
+    endedLine,
+    goalRule,
+    measureName,
+    trajectoryWindow,
+    uncheckableLine,
+  } from "./goal-phrases.svelte.js";
 
   interface Props {
     /** What the route's load read on the server, which says why the page does not await it. */
@@ -58,11 +68,18 @@
   const declined = $derived(goals.filter((g) => g.state === GoalState.Declined));
   const ended = $derived(
     goals.filter(
-      (g) => g.state !== GoalState.Active && g.state !== GoalState.Proposed && g.state !== GoalState.Declined
+      (g) =>
+        g.state !== GoalState.Active &&
+        g.state !== GoalState.Proposed &&
+        g.state !== GoalState.Declined
     )
   );
 
-  let picked = $state("");
+  /**
+   * The selected goal, by id: the address names it, so a goal opened from elsewhere is the one
+   * shown.
+   */
+  let picked = $derived(page.url.searchParams.get(GOAL_PARAM) ?? "");
   let pastOpen = $state(false);
 
   const selectedGoal = $derived(inForce.find((g) => g.id === picked) ?? inForce[0]);
@@ -77,12 +94,15 @@
     return [selectedGoal, ...followed.reverse()];
   });
   const stepReached = $derived(selectedGoal?.steps.some((step) => step.reachedAt) ?? false);
-  const fadeIn = $derived({ duration: prefersReducedMotion.current ? 0 : 180 });
+  const crossfade = $derived({ duration: prefersReducedMotion.current ? 0 : 180 });
 
   const canSet = $derived(response?.canSet ?? false);
   const canWrite = $derived(canSet || (response?.canPropose ?? false));
   const cannotSet = $derived(cannotSetLine(response?.cannotSet));
-  /** Why the reader cannot write the selected goal's next step: their access does not include the goal's data. */
+  /**
+   * Why the reader cannot write the selected goal's next step: their access does not include the
+   * goal's data.
+   */
   const noNextStep = $derived(
     selectedGoal?.uncheckable === GoalUncheckableReason.MissingScope
       ? missingScopeLine(selectedGoal.missingScope ?? "")
@@ -112,14 +132,27 @@
       await retireGoal(retiring.id);
       retiring = null;
     } catch (err) {
-      retireFailure = describeSubmitError(err, "Could not retire the goal. Try again.", goalRefusals(true));
+      retireFailure = describeSubmitError(
+        err,
+        "Could not retire the goal. Try again.",
+        goalRefusals(true)
+      );
     }
     retireBusy = false;
   }
 
+  /** Selects a goal, and puts it in the address so the page can be opened on it again. */
+  function pick(id: string) {
+    picked = id;
+    const url = new URL(page.url.href);
+    url.searchParams.set(GOAL_PARAM, id);
+    // eslint-disable-next-line svelte/no-navigation-without-resolve -- the current page's URL with one param changed, already resolved
+    replaceState(url, page.state);
+  }
+
   /** Selects a goal a write put in force. */
   function select(goal: GoalView) {
-    picked = goal.id;
+    pick(goal.id);
   }
 </script>
 
@@ -130,7 +163,9 @@
     </div>
     <div class="min-w-48 flex-1">
       <h1 class="text-2xl font-bold">Goals</h1>
-      <p class="text-sm text-muted-foreground">Each goal compares one measure with a value over a number of days.</p>
+      <p class="text-sm text-muted-foreground">
+        Each goal compares one measure with a value over a number of days.
+      </p>
     </div>
     <div class="flex flex-wrap gap-2">
       {#if ended.length + declined.length > 0}
@@ -146,12 +181,18 @@
       {/if}
     </div>
     {#if cannotSet}
-      <p class="basis-full text-end text-xs text-muted-foreground" data-testid="goal-cannot-set">{cannotSet}</p>
+      <p class="basis-full text-end text-xs text-muted-foreground" data-testid="goal-cannot-set">
+        {cannotSet}
+      </p>
     {/if}
   </div>
 
   {#if failure && !response}
-    <p class="rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm" role="alert" data-testid="goals-error">
+    <p
+      class="rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm"
+      role="alert"
+      data-testid="goals-error"
+    >
       {remoteErrorMessage(failure, "Could not get the goals. Try again.")}
     </p>
   {:else if !response}
@@ -164,43 +205,85 @@
 
     {#if selectedGoal}
       <!-- Manual: the arrow keys move between the cells, and Enter or Space selects one. Each selection runs a report. -->
-      <Tabs.Root value={selectedGoal.id} onValueChange={(id) => (picked = id)} activationMode="manual" class="gap-6">
+      <Tabs.Root value={selectedGoal.id} onValueChange={pick} activationMode="manual" class="gap-6">
         <GoalStrip goals={inForce} />
 
-        <Tabs.Content value={selectedGoal.id} class="grid gap-6 @5xl:grid-cols-[minmax(0,1fr)_20rem]">
+        <Tabs.Content value={selectedGoal.id} class="grid grid-cols-[minmax(0,1fr)]">
+          <!-- The old and the new goal share one grid cell, so one fades out while the other fades in. -->
           {#key selectedGoal.id}
-            <Card class="min-w-0" data-testid="goal-trajectory-card">
-              <div in:fade={fadeIn} class="contents">
+            <div
+              class="col-start-1 row-start-1 grid min-w-0 content-start gap-6 @5xl:grid-cols-[minmax(0,1fr)_20rem]"
+              in:fade={crossfade}
+              out:fade={crossfade}
+            >
+              <Card class="min-w-0" data-testid="goal-trajectory-card">
                 <CardHeader>
                   <CardTitle>
-                    <h2 class="leading-snug text-balance">
-                      {selectedGoal.label}, last {plural(selectedGoal.days, [
-                        "# day",
-                        "# days",
-                      ])}, each week
-                    </h2>
+                    <h2 class="leading-snug text-balance">{measureName(selectedGoal)}</h2>
                   </CardTitle>
+                  <CardDescription class="col-start-1">
+                    {trajectoryWindow(selectedGoal.days)}
+                  </CardDescription>
                   {#if !unchecked}
-                    <CardDescription>
-                      The line is the measured value. The dashed steps are the goal at each date.
-                      {#if stepReached}The filled mark shows the date a step was reached.{/if}
-                    </CardDescription>
+                    <CardAction
+                      class="col-start-1 row-span-1 row-start-3 justify-self-start @lg/card-header:col-start-2 @lg/card-header:row-span-2 @lg/card-header:row-start-1 @lg/card-header:justify-self-end"
+                    >
+                      <ul
+                        class="flex flex-wrap gap-x-4 @lg/card-header:justify-end gap-y-1 text-xs text-muted-foreground"
+                        aria-label="Key"
+                        data-testid="goal-trajectory-key"
+                      >
+                        <li class="flex items-center gap-1.5">
+                          <span
+                            class="h-0.5 w-4 rounded-full bg-(--line)"
+                            style:--line={
+                              selectedGoal.color
+                                ? `var(--${selectedGoal.color})`
+                                : "var(--muted-foreground)"
+                            }
+                            aria-hidden="true"
+                          ></span>
+                          Measured
+                        </li>
+                        <li class="flex items-center gap-1.5">
+                          <span
+                            class="w-4 border-t-2 border-dashed border-foreground"
+                            aria-hidden="true"
+                          ></span>
+                          Goal
+                        </li>
+                        {#if stepReached}
+                          <li class="flex items-center gap-1.5">
+                            <span
+                              class="size-2 rounded-full bg-foreground"
+                              aria-hidden="true"
+                            ></span>
+                            Step reached
+                          </li>
+                        {/if}
+                      </ul>
+                    </CardAction>
                   {/if}
                 </CardHeader>
                 <CardContent>
                   {#if unchecked}
-                    <p class="py-12 text-center text-sm text-muted-foreground" data-testid="goal-unchecked">{unchecked}</p>
+                    <p
+                      class="py-12 text-center text-sm text-muted-foreground"
+                      data-testid="goal-unchecked"
+                    >
+                      {unchecked}
+                    </p>
                   {:else}
-                    <GoalTrajectory goal={selectedGoal} first={selectedGoal.id === first?.goalId ? first?.run : undefined} />
+                    <GoalTrajectory
+                      goal={selectedGoal}
+                      first={selectedGoal.id === first?.goalId ? first?.run : undefined}
+                    />
                   {/if}
                 </CardContent>
-              </div>
-            </Card>
-            <Card>
-              <div in:fade={fadeIn} class="contents">
+              </Card>
+              <Card>
                 <CardHeader>
                   <CardTitle><h2>Record</h2></CardTitle>
-                  <CardDescription>{goalRule(selectedGoal)}</CardDescription>
                 </CardHeader>
                 <CardContent><GoalRecord goals={chain} {viewerId} /></CardContent>
                 {#if canWrite}
@@ -228,21 +311,27 @@
                       </Button>
                     {/if}
                     {#if noNextStep}
-                      <p id="goal-no-next-step" class="basis-full text-xs text-pretty" data-testid="goal-no-next-step">
+                      <p
+                        id="goal-no-next-step"
+                        class="basis-full text-xs text-pretty"
+                        data-testid="goal-no-next-step"
+                      >
                         {noNextStep}
                       </p>
                     {/if}
                   </CardFooter>
                 {/if}
-              </div>
-            </Card>
+              </Card>
+            </div>
           {/key}
         </Tabs.Content>
       </Tabs.Root>
     {:else}
       <Card variant="dashed" data-testid="goals-empty">
         <CardContent class="flex flex-col items-center gap-3 py-12 text-center">
-          <h2 class="text-sm font-medium">{proposals.length > 0 ? "No goals in force" : "No goals"}</h2>
+          <h2 class="text-sm font-medium">
+            {proposals.length > 0 ? "No goals in force" : "No goals"}
+          </h2>
           <p class="max-w-prose text-sm text-muted-foreground">
             A goal that an owner of this site sets or accepts shows here.
           </p>
@@ -274,18 +363,18 @@
       </ul>
     {/if}
     {#if declined.length > 0}
-      <h3 class="border-y bg-muted/30 px-4 py-2 text-xs font-medium text-muted-foreground">Declined proposals</h3>
+      <h3 class="border-y bg-muted/30 px-4 py-2 text-xs font-medium text-muted-foreground">
+        Declined proposals
+      </h3>
       <ul class="divide-y divide-border" data-testid="declined-proposals">
         {#each declined as goal (goal.id)}
           <li class="space-y-0.5 px-4 py-3">
             <p class="text-sm font-medium">{measureName(goal)}</p>
-            <p class="text-xs text-muted-foreground">{goalRule(goal)}. {declinedLine(goal, viewerId)}</p>
+            <p class="text-xs text-muted-foreground">
+              {goalRule(goal)}. {declinedLine(goal, viewerId)}
+            </p>
             <details class="pt-1">
-              <summary
-                class="w-fit cursor-pointer rounded-sm text-xs text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-              >
-                Record
-              </summary>
+              <DisclosureSummary size="xs">Record</DisclosureSummary>
               <div class="pt-2"><GoalRecord goals={[goal]} {viewerId} /></div>
             </details>
           </li>
@@ -296,12 +385,7 @@
 </Sheet.Root>
 
 {#if canWrite}
-  <GoalEditor
-    bind:open={editorOpen}
-    isOwner={canSet}
-    follows={following}
-    onsaved={select}
-  />
+  <GoalEditor bind:open={editorOpen} isOwner={canSet} follows={following} onsaved={select} />
 {/if}
 
 <ConfirmDialog

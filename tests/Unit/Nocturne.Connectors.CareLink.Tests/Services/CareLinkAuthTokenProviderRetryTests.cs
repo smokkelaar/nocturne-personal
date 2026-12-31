@@ -9,6 +9,7 @@ using Nocturne.Connectors.CareLink.Services;
 using Nocturne.Connectors.Core.Interfaces;
 using Nocturne.Connectors.Core.Services;
 using Nocturne.Core.Contracts.Multitenancy;
+using Nocturne.Core.Models.Connectors;
 using Nocturne.Infrastructure.Outbound;
 using Nocturne.Tests.Shared.Connectors;
 using Nocturne.Tests.Shared.Infrastructure;
@@ -33,8 +34,13 @@ public class CareLinkAuthTokenProviderRetryTests
 
         run.Token.Should().BeNull();
         handler.LoginPosts.Should().Be(1, "retrying a rejected credential cannot help and risks lockout");
+        run.Cache.GetSignInFailure("CareLink", run.TenantId).Should().Be(ConnectorSyncReason.SignInCredentialsRefused);
     }
 
+    /// <summary>
+    ///     A CAPTCHA says nothing about the password, and only a refresh token from the connect flow
+    ///     gets past it, so the member is sent to connect again rather than to their password.
+    /// </summary>
     [Fact]
     public async Task GetValidTokenAsync_DoesNotRetry_WhenAuth0DemandsACaptcha()
     {
@@ -44,6 +50,7 @@ public class CareLinkAuthTokenProviderRetryTests
 
         run.Token.Should().BeNull();
         handler.LoginPosts.Should().Be(1, "a CAPTCHA cannot be cleared by repeating the request");
+        run.Cache.GetSignInFailure("CareLink", run.TenantId).Should().Be(ConnectorSyncReason.SignInReconnectRequired);
     }
 
     /// <summary>
@@ -111,6 +118,20 @@ public class CareLinkAuthTokenProviderRetryTests
         handler.LoginPosts.Should().Be(1, "only a real rejection falls through to one credential login");
     }
 
+    [Fact]
+    public async Task GetValidTokenAsync_WithATokenOfAnotherUsername_DoesNotSendItAndTriesThePasswordOnce()
+    {
+        var handler = new CareLinkLoginHandler { LoginPageBody = "Wrong username or password" };
+
+        var run = await AuthenticateAsync(
+            handler, refreshToken: "seed-refresh-token", refreshTokenUsername: "before@example.com");
+
+        handler.TokenPosts.Should().Be(0);
+        handler.LoginPosts.Should().Be(1);
+        run.Cache.GetSignInFailure("CareLink", run.TenantId).Should().Be(
+            ConnectorSyncReason.SignInCredentialsRefused, "the person is asked for the password of the new username");
+    }
+
     /// <summary>
     ///     CloudFront's WAF answers the authorize endpoint with a 403 and a page carrying no login
     ///     form. Rebuilding the login cannot clear it, and a WAF block says nothing about the member's
@@ -129,9 +150,7 @@ public class CareLinkAuthTokenProviderRetryTests
 
         run.Token.Should().BeNull();
         handler.Discoveries.Should().Be(1, "a WAF block cannot be cleared by rebuilding the login");
-        var failure = run.Cache.GetSignInFailure("CareLink", run.TenantId);
-        failure.Should().Contain("Could not sign in to");
-        failure.Should().NotContain("did not accept this sign-in");
+        run.Cache.GetSignInFailure("CareLink", run.TenantId).Should().Be(ConnectorSyncReason.SignInUnavailable);
     }
 
     /// <summary>
@@ -160,21 +179,21 @@ public class CareLinkAuthTokenProviderRetryTests
     [Fact]
     public async Task GetValidTokenAsync_RefreshRefused_IsSentOnceAndNamesTheRefusal()
     {
-        const string refusal = "Refusing to reach 'carelink-login.example': the address is link-local, which no connector target should be.";
+        const string refusal = "Refusing to reach 'carelink-login.minimed.eu': the address is link-local, which no connector target should be.";
         var handler = new FakeHttpHandler(_ => throw new OutboundRefusedException(refusal, isFinal: true));
 
         var run = await AuthenticateAsync(handler, refreshToken: "seed-refresh-token");
 
         run.Token.Should().BeNull();
         handler.Requests.Should().ContainSingle();
-        run.Cache.GetSignInFailure("CareLink", run.TenantId).Should().Be(refusal);
+        run.Cache.GetSignInFailure("CareLink", run.TenantId).Should().Be(ConnectorSyncReason.RequestRefused);
     }
 
     private sealed record AuthRun(string? Token, ConnectorTokenCache Cache, Guid TenantId);
 
     private static async Task<AuthRun> AuthenticateAsync(
         HttpMessageHandler handler, int maxRetryAttempts = 3, string? refreshToken = null,
-        CancellationToken cancellationToken = default)
+        string? refreshTokenUsername = null, CancellationToken cancellationToken = default)
     {
         var tenantId = Guid.NewGuid();
         var tenantAccessor = SettableTenantAccessor.Resolved(tenantId);
@@ -182,7 +201,7 @@ public class CareLinkAuthTokenProviderRetryTests
         var retryDelay = new Mock<IRetryDelayStrategy>();
         retryDelay.Setup(r => r.ApplyRetryDelayAsync(It.IsAny<int>(), It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
 
-        var cache = new ConnectorTokenCache();
+        var cache = new ConnectorTokenCache(TimeProvider.System);
         using var provider = new TestableProvider(
             new HttpClient(handler),
             cache,
@@ -192,19 +211,22 @@ public class CareLinkAuthTokenProviderRetryTests
             retryDelay.Object,
             handler);
 
-        if (refreshToken != null)
-            provider.InitializeFromSecrets(
-                refreshToken, CareLinkLoginHandler.ClientId, CareLinkLoginHandler.TokenUrl, audience: null);
+        var config = new CareLinkConnectorConfiguration
+        {
+            Username = "user@example.com",
+            Password = "hunter2",
+            Server = "EU",
+            MaxRetryAttempts = maxRetryAttempts,
+            RefreshToken = refreshToken,
+            RefreshTokenUsername = refreshTokenUsername,
+        };
+        config.HoldStoredSecrets(new Dictionary<string, string>
+        {
+            ["client_id"] = CareLinkLoginHandler.ClientId,
+            ["token_url"] = CareLinkLoginHandler.TokenUrl,
+        });
 
-        var token = await provider.GetValidTokenAsync(
-            new CareLinkConnectorConfiguration
-            {
-                Username = "user@example.com",
-                Password = "hunter2",
-                Server = "EU",
-                MaxRetryAttempts = maxRetryAttempts
-            },
-            cancellationToken);
+        var token = await provider.GetValidTokenAsync(config, cancellationToken);
 
         return new AuthRun(token, cache, tenantId);
     }
@@ -229,7 +251,7 @@ public class CareLinkAuthTokenProviderRetryTests
     /// </summary>
     private sealed class CareLinkLoginHandler : HttpMessageHandler
     {
-        private const string LoginHost = "carelink-login.example";
+        private const string LoginHost = "carelink-login.minimed.eu";
         private const string SsoConfigUrl = $"https://{LoginHost}/configs/carepartner_auth0_sso_config.json";
         private const string FormActionUrl = $"https://{LoginHost}/u/login";
 

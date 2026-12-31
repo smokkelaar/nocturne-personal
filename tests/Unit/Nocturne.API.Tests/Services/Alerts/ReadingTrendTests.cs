@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Moq;
 using Nocturne.API.Services.Alerts;
+using Nocturne.Core.Constants;
 using Nocturne.Core.Contracts.Glucose;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.V4;
@@ -39,6 +40,20 @@ public class ReadingTrendTests
 
         trend.Rate.Should().Be(0.4m);
         trend.Bucket.Should().Be(TrendBucket.Flat);
+    }
+
+    [Theory]
+    [InlineData(1e30)]
+    [InlineData(-1e30)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NaN)]
+    [InlineData(1_001)]
+    public void A_stored_rate_no_glucose_changes_by_is_derived_instead(double stored)
+    {
+        var trend = Of(Reading(At, 100, trendRate: stored), [Reading(At.AddMinutes(-5), 116)]);
+
+        trend.Rate.Should().Be(-3.2m);
+        trend.Bucket.Should().Be(TrendBucket.FallingFast);
     }
 
     [Fact]
@@ -168,15 +183,32 @@ public class ReadingTrendTests
     }
 
     [Theory]
-    [InlineData(3.5, TrendBucket.RisingFast)]
-    [InlineData(3.0, TrendBucket.RisingFast)]
-    [InlineData(1.0, TrendBucket.Rising)]
+    [InlineData(3.01, TrendBucket.RisingFast)]
+    [InlineData(3.0, TrendBucket.Rising)]
+    [InlineData(1.01, TrendBucket.Rising)]
+    [InlineData(1.0, TrendBucket.Flat)]
     [InlineData(0.0, TrendBucket.Flat)]
     [InlineData(-1.0, TrendBucket.Flat)]
-    [InlineData(-1.5, TrendBucket.Falling)]
+    [InlineData(-1.01, TrendBucket.Falling)]
     [InlineData(-3.0, TrendBucket.Falling)]
-    [InlineData(-3.5, TrendBucket.FallingFast)]
+    [InlineData(-3.01, TrendBucket.FallingFast)]
     public void Rate_bucket_boundaries(double rate, TrendBucket expected) =>
+        ReadingTrend.BucketOf(rate.ToDecimal()).Should().Be(expected);
+
+    [Theory]
+    [InlineData((double)GlucoseConstants.DoubleArrowMgdlPerMinute, TrendBucket.Rising)]
+    [InlineData((double)GlucoseConstants.DoubleArrowMgdlPerMinute + 0.001, TrendBucket.RisingFast)]
+    [InlineData((double)GlucoseConstants.SingleArrowMgdlPerMinute, TrendBucket.Rising)]
+    [InlineData((double)GlucoseConstants.SingleArrowMgdlPerMinute + 0.001, TrendBucket.Rising)]
+    [InlineData((double)GlucoseConstants.AngledArrowMgdlPerMinute, TrendBucket.Flat)]
+    [InlineData((double)GlucoseConstants.AngledArrowMgdlPerMinute + 0.001, TrendBucket.Rising)]
+    [InlineData(-(double)GlucoseConstants.AngledArrowMgdlPerMinute, TrendBucket.Flat)]
+    [InlineData(-(double)GlucoseConstants.AngledArrowMgdlPerMinute - 0.001, TrendBucket.Falling)]
+    [InlineData(-(double)GlucoseConstants.SingleArrowMgdlPerMinute, TrendBucket.Falling)]
+    [InlineData(-(double)GlucoseConstants.SingleArrowMgdlPerMinute - 0.001, TrendBucket.Falling)]
+    [InlineData(-(double)GlucoseConstants.DoubleArrowMgdlPerMinute, TrendBucket.Falling)]
+    [InlineData(-(double)GlucoseConstants.DoubleArrowMgdlPerMinute - 0.001, TrendBucket.FallingFast)]
+    public void The_bucket_changes_at_the_edges_of_the_arrow_rule(double rate, TrendBucket expected) =>
         ReadingTrend.BucketOf(rate.ToDecimal()).Should().Be(expected);
 
     [Theory]
@@ -187,6 +219,9 @@ public class ReadingTrendTests
     [InlineData(GlucoseDirection.FortyFiveDown, TrendBucket.Falling)]
     [InlineData(GlucoseDirection.SingleDown, TrendBucket.Falling)]
     [InlineData(GlucoseDirection.DoubleDown, TrendBucket.FallingFast)]
+    [InlineData(GlucoseDirection.TripleUp, TrendBucket.RisingFast)]
+    [InlineData(GlucoseDirection.TripleDown, TrendBucket.FallingFast)]
+    [InlineData(GlucoseDirection.CgmError, null)]
     [InlineData(GlucoseDirection.None, null)]
     [InlineData(GlucoseDirection.NotComputable, null)]
     [InlineData(GlucoseDirection.RateOutOfRange, null)]

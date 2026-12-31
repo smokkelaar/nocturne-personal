@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { page as pageState } from "$app/state";
 import type { AlertRuleResponse } from "@nocturne/api-client";
 import { ALERT_SETTING_OPTIONS } from "#lib/test-stubs/alert-setting-options.js";
-import { remoteCommand, remoteQuery } from "#lib/test-stubs/remote-resource.js";
+import { remoteCommand, remoteQuery, remoteQueryError } from "#lib/test-stubs/remote-resource.js";
 
 const RULE_ID = "11111111-1111-1111-1111-111111111111";
 
@@ -32,19 +32,25 @@ vi.mock("#lib/api/generated/alertRules.generated.remote.js", () => ({
   getRules: () => remoteQuery(() => [state.rule]),
   getRule: () => remoteQuery(() => state.rule),
   getSettingOptions: () =>
-    state.optionsFail
-      ? { current: undefined, error: new Error("down"), loading: false, ready: false }
-      : remoteQuery(() => state.options),
+    state.optionsFail ? remoteQueryError(new Error("down")) : remoteQuery(() => state.options),
   updateRule: remoteCommand((request: unknown) => state.update(request)),
   deleteRule: remoteCommand(() => Promise.resolve()),
   testFire: remoteCommand(() => Promise.resolve({ notSent: [] })),
   getInAppRecipients: () => remoteQuery(() => []),
   keepChannel: remoteCommand(() => Promise.reject(new Error("not under test"))),
   suggestAutoResolve: remoteCommand(() => Promise.resolve({ condition: null })),
+  checkAutoResolveOverlap: remoteCommand(() => Promise.resolve({ overlaps: false })),
+  classifyForecastUse: remoteCommand(() => Promise.resolve({ forecastUse: "none" })),
+  classifyRelayChannelRequirement: remoteCommand(() => Promise.resolve({ requirement: "none" })),
 }));
 
 vi.mock("#lib/api/generated/alerts.generated.remote.js", () => ({
   getAlertHistory: () => remoteQuery(() => ({ items: [], totalCount: 0 })),
+}));
+
+vi.mock("#lib/api/generated/stateSpans.generated.remote.js", () => ({
+  getOpenStateSpans: () => remoteQuery(() => []),
+  updateStateSpan: remoteCommand(() => Promise.resolve()),
 }));
 
 vi.mock("#lib/api/generated/alertReplays.generated.remote.js", () => ({
@@ -88,7 +94,7 @@ function sentRequest(saved: ReturnType<typeof vi.fn>): Record<string, unknown> {
 async function openEditor() {
   (pageState.params as Record<string, string>).id = RULE_ID;
   pageState.data = { effectivePermissions: ["alerts.readwrite"] };
-  render(RuleEditorPage, {});
+  await render(RuleEditorPage, {});
   await expect.element(page.getByRole("heading", { name: "Nighttime low" })).toBeVisible();
 }
 
@@ -118,10 +124,14 @@ describe("alert rule editor, Advanced section", () => {
   it("shows the stored choice and bound, with the default marked", async () => {
     await openAdvanced();
 
-    await expect.element(page.getByRole("radio", { name: /Count the condition as false/ })).toBeChecked();
-    await expect.element(page.getByTestId("alert-on-unknown-hold")).toHaveTextContent("Wait (default)");
+    await expect
+      .element(page.getByRole("radio", { name: /Count the condition as false/ }))
+      .toBeChecked();
+    await expect
+      .element(page.getByTestId("alert-on-unknown-hold"))
+      .toMatchTextContent("Wait (default)");
     await expect.element(bound()).toHaveValue(20);
-    await expect.element(page.getByText(/The default is 11 minutes\./)).toBeVisible();
+    await expect.element(page.getByText(/The default is 12 minutes\./)).toBeVisible();
   });
 
   it("warns about slow data sources for a choice other than the default only", async () => {
@@ -189,6 +199,7 @@ describe("alert rule editor, Advanced section", () => {
     await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
     expect(sentRequest(saved).clearGlucoseFreshness).toBe(true);
     expect(sentRequest(saved).glucoseFreshnessMinutes ?? null).toBeNull();
+    await expect.element(page.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
   it("describes each choice with its own sentence", async () => {
@@ -197,14 +208,14 @@ describe("alert rule editor, Advanced section", () => {
     const hold = page.getByTestId("alert-on-unknown-hold");
     const met = page.getByTestId("alert-on-unknown-met");
     const notMet = page.getByTestId("alert-on-unknown-not_met");
-    await expect.element(hold).toHaveTextContent("does not close an open alert");
-    await expect.element(hold).not.toHaveTextContent("counts its full condition");
-    await expect.element(met).toHaveTextContent("counts its full condition as true");
-    await expect.element(met).toHaveTextContent("does not delay this alert");
-    await expect.element(met).not.toHaveTextContent("as false");
-    await expect.element(notMet).toHaveTextContent("counts its full condition as false");
-    await expect.element(notMet).toHaveTextContent("An open alert closes");
-    await expect.element(notMet).not.toHaveTextContent("as true");
+    await expect.element(hold).toMatchTextContent("does not close an open alert");
+    await expect.element(hold).not.toMatchTextContent("counts its full condition");
+    await expect.element(met).toMatchTextContent("counts its full condition as true");
+    await expect.element(met).toMatchTextContent("does not delay this alert");
+    await expect.element(met).not.toMatchTextContent("as false");
+    await expect.element(notMet).toMatchTextContent("counts its full condition as false");
+    await expect.element(notMet).toMatchTextContent("An open alert closes");
+    await expect.element(notMet).not.toMatchTextContent("as true");
   });
 
   it("clears a stored bound when the field is emptied", async () => {
@@ -260,14 +271,16 @@ describe("alert rule editor, Advanced section", () => {
     await page.getByTestId("alert-on-unknown-met").click();
     await bound().fill("30");
 
-    await vi.waitFor(() => expect(lastReplayed()).toMatchObject({ onUnknown: "met", glucoseFreshnessMinutes: 30 }));
+    await vi.waitFor(() =>
+      expect(lastReplayed()).toMatchObject({ onUnknown: "met", glucoseFreshnessMinutes: 30 })
+    );
   });
 
   it("replays with the default bound sent out, because a replay has no clear flag", async () => {
     await openAdvanced();
     await page.getByRole("button", { name: "Use the default" }).click();
 
-    await vi.waitFor(() => expect(lastReplayed().glucoseFreshnessMinutes).toBe(11));
+    await vi.waitFor(() => expect(lastReplayed().glucoseFreshnessMinutes).toBe(12));
   });
 
   it("does not save a bound that is out of range, and says why", async () => {
@@ -279,7 +292,10 @@ describe("alert rule editor, Advanced section", () => {
     await expect.element(bound()).toHaveAttribute("aria-invalid", "true");
     await expect
       .element(bound())
-      .toHaveAttribute("aria-describedby", "alert-glucose-freshness-help alert-glucose-freshness-error");
+      .toHaveAttribute(
+        "aria-describedby",
+        "alert-glucose-freshness-help alert-glucose-freshness-error"
+      );
     await page.getByRole("button", { name: "Save" }).click();
 
     await expect.element(page.getByRole("alert").first()).toBeVisible();
@@ -291,7 +307,7 @@ describe("alert rule editor, Advanced section", () => {
 
     await expect
       .element(page.getByTestId("alert-advanced-summary"))
-      .toHaveTextContent("Count the condition as false, 20 min");
+      .toMatchTextContent("Count the condition as false, 20 min");
   });
 
   it("shows nothing extra on the closed section of a rule with the defaults", async () => {
@@ -308,7 +324,9 @@ describe("alert rule editor, Advanced section", () => {
     await openAdvanced();
 
     await expect.element(page.getByText("The choices could not be loaded.")).toBeVisible();
-    await expect.element(page.getByTestId("alert-on-unknown-not_met")).toHaveTextContent("Count the condition as false");
+    await expect
+      .element(page.getByTestId("alert-on-unknown-not_met"))
+      .toMatchTextContent("Count the condition as false");
     await page.getByLabelText("Name").fill("Night low");
     await page.getByRole("button", { name: "Save" }).click();
 
@@ -317,9 +335,14 @@ describe("alert rule editor, Advanced section", () => {
   });
 
   it("shows a choice it does not know as the raw value, without a description", async () => {
-    state.options = { ...ALERT_SETTING_OPTIONS, onUnknownValues: ["hold", "met", "not_met", "later"] };
+    state.options = {
+      ...ALERT_SETTING_OPTIONS,
+      onUnknownValues: ["hold", "met", "not_met", "later"],
+    };
     await openAdvanced();
 
-    await expect.element(page.getByTestId("alert-on-unknown-later")).toHaveTextContent(/^\s*later\s*$/);
+    await expect
+      .element(page.getByTestId("alert-on-unknown-later"))
+      .toMatchTextContent(/^\s*later\s*$/);
   });
 });

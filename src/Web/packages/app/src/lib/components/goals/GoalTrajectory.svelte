@@ -1,7 +1,7 @@
 <!--
   A goal over time, as a custom report the API runs: the goal's fact over its own number of days, at each week, as a
   line, and the goal as dashed steps with each reached step marked. The chart runs on past today, with the time after
-  today shaded and the due date named. Every value is the API's. The goal's steps are in the chart's own ink, as the
+  today shaded, and the goal's pin where its step meets the due date. Every value is the API's. The goal's steps are in the chart's own ink, as the
   pin is on the strip, and the line of a fact with no colour is in muted ink, so the two are never one ink. A run that
   fails says so here, and the page around it stays.
 
@@ -16,14 +16,23 @@
   import { customReportLabels } from "#lib/components/reports/custom/custom-report-labels.svelte.js";
   import SpecErrorList from "#lib/components/reports/custom/SpecErrorList.svelte";
   import { Skeleton } from "#lib/components/ui/skeleton/index.js";
-  import { chartFormat } from "#lib/utils/formatting.js";
+  import { chartFormat, formatMediumDay } from "#lib/utils/formatting.js";
   import { getLocalDayBoundariesUtc } from "#lib/utils/timezone.js";
-  import { dueDate } from "./goal-phrases.svelte.js";
-  import { forCard, GOAL_LAYER, MEASURE_LAYER, trajectoryAhead, trajectoryRequest } from "./goal-trajectory-spec.js";
+  import { pinHead } from "./goal-phrases.svelte.js";
+  import {
+    forCard,
+    GOAL_LAYER,
+    MEASURE_LAYER,
+    trajectoryAhead,
+    trajectoryRequest,
+  } from "./goal-trajectory-spec.js";
 
   interface Props {
     goal: GoalView;
-    /** What the goal's run came to where the page waited for it: on the server, whose queries hold no `current`. */
+    /**
+     * What the goal's run came to where the page waited for it: on the server, whose queries hold
+     * no `current`.
+     */
     first?: { value?: CustomReportRunResponse; error?: unknown };
   }
 
@@ -53,21 +62,42 @@
       now,
       until: now + trajectoryAhead(due, now, now - window.from),
       nowLabel: "Today",
-      mark: due !== undefined && goal.dueOn ? { at: due, label: `Due ${dueDate(goal.dueOn)}` } : undefined,
+      mark:
+        due !== undefined && goal.dueOn
+          ? {
+              at: due,
+              label: `Due ${formatMediumDay(goal.dueOn)}`,
+              pin: { layer: GOAL_LAYER, head: pinHead(goal) },
+            }
+          : undefined,
     };
   });
 </script>
 
 <div data-testid="goal-trajectory">
   {#if failure && !run}
-    <p class="text-sm" role="alert">{remoteErrorMessage(failure, "Could not get the chart. Try again.")}</p>
+    <p class="text-sm" role="alert">
+      {remoteErrorMessage(failure, "Could not get the chart. Try again.")}
+    </p>
   {:else if !run}
     <Skeleton class="h-60 w-full" />
   {:else if errors.length > 0}
     <SpecErrorList {errors} spec={run.spec} />
   {:else if report}
-    <ReportView {report} format={chartFormat()} labels={customReportLabels()} headingLevel={3} facts={false} legend={false} ssr {horizon} {layerColors} />
+    <ReportView
+      {report}
+      format={chartFormat()}
+      labels={customReportLabels()}
+      headingLevel={3}
+      facts={false}
+      legend={false}
+      ssr
+      {horizon}
+      {layerColors}
+    />
   {:else}
-    <p class="text-sm text-muted-foreground" role="alert">The report data has a form that this page cannot show.</p>
+    <p class="text-sm text-muted-foreground" role="alert">
+      The report data has a form that this page cannot show.
+    </p>
   {/if}
 </div>

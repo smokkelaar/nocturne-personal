@@ -1,11 +1,14 @@
 <script lang="ts" module>
   import { NightscoutEventType } from "#lib/constants/nightscout-event-types.js";
-  import type {
-    EntryRecord,
-    EntryCategoryId,
-  } from "#lib/constants/entry-categories.js";
+  import type { EntryRecord, LogRecord, LogCategoryId } from "#lib/constants/entry-categories.js";
   import { entryCategoryName } from "#lib/constants/entry-category-labels.svelte.js";
-  import { getEntryStyle } from "#lib/constants/entry-categories.js";
+  import {
+    getEntryStyle,
+    isEntryRecord,
+    recordMills,
+    recordSource,
+  } from "#lib/constants/entry-categories.js";
+  import { spanDetails, spanName } from "#lib/utils/entry-summary.svelte.js";
   import type {
     Column,
     ColumnDef,
@@ -29,6 +32,7 @@
 </script>
 
 <script lang="ts">
+  import { getRecordZone } from "#lib/hooks/record-zone.svelte.js";
   import { PrintMode } from "#lib/components/charts/print/print-mode.svelte.js";
   import { cn } from "#lib/utils/index.js";
   import { distinct } from "#lib/utils/collections.js";
@@ -40,21 +44,30 @@
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
   import ArrowDown from "@lucide/svelte/icons/arrow-down";
   import Trash2 from "@lucide/svelte/icons/trash-2";
-  import { formatDateTimeCompact, formatList, bg, bgLabel } from "#lib/utils/formatting.js";
-  import { ENTRY_CATEGORIES } from "#lib/constants/entry-categories.js";
+  import {
+    formatDateTimeCompact,
+    formatInsulinDisplay,
+    formatList,
+    bgLabel,
+    bgText,
+  } from "#lib/utils/formatting.js";
+  import { LOG_CATEGORIES } from "#lib/constants/entry-categories.js";
   import DataTableToolbar from "./DataTableToolbar.svelte";
   import DataTablePagination from "./DataTablePagination.svelte";
   import ColumnFilterPopover from "./ColumnFilterPopover.svelte";
   import { getDeviceEventTypeLabel } from "#lib/constants/device-event-types.svelte.js";
 
   interface Props {
-    rows: EntryRecord[];
-    onDelete?: (row: EntryRecord) => void;
-    onBulkDelete?: (rows: EntryRecord[]) => void;
+    rows: LogRecord[];
+    onDelete?: (row: LogRecord) => void;
+    onBulkDelete?: (rows: LogRecord[]) => void;
+    /** Opens an entry; an override or a temporary target has no editor. */
     onRowClick?: (row: EntryRecord) => void;
   }
 
   let { rows, onDelete, onBulkDelete, onRowClick }: Props = $props();
+
+  const zone = getRecordZone();
 
   // Table state
   let sorting = $state<SortingState>([{ id: "time", desc: true }]);
@@ -94,46 +107,45 @@
   let selectedSources = $state<string[]>([]);
 
   // Map category IDs to display labels
-  const categoryLabels: Record<EntryCategoryId, string> = {
+  const categoryLabels: Record<LogCategoryId, string> = {
     bolus: "Bolus",
     carbs: "Carb intake",
     bgCheck: "BG check",
     note: "Note",
     deviceEvent: "Device event",
     basalInjection: "Long-acting injection",
+    override: "Override",
+    temporaryTarget: "Temporary target",
   };
 
   // Compute unique sources from data
-  let uniqueSources = $derived(
-    distinct(rows.map((r) => r.data.dataSource || r.data.app || null)).sort()
-  );
+  let uniqueSources = $derived(distinct(rows.map((r) => recordSource(r) || null)).sort());
 
   // Format functions
-  function formatNumber(
-    value: number | undefined | null,
-    unit?: string
-  ): string {
+  function formatNumber(value: number | undefined | null, unit?: string): string {
     if (value === undefined || value === null) return "\u2014";
-    const formatted = Number.isInteger(value)
-      ? value.toString()
-      : value.toFixed(1);
+    const formatted = Number.isInteger(value) ? value.toString() : value.toFixed(1);
     return unit ? `${formatted}${unit}` : formatted;
+  }
+
+  function formatUnits(units: number | undefined): string {
+    return units == null ? "\u2014" : `${formatInsulinDisplay(units)}U`;
   }
 
   function formatMills(mills: number | undefined): string {
     if (!mills) return "\u2014";
-    return formatDateTimeCompact(new Date(mills).toISOString());
+    return formatDateTimeCompact(mills, zone.current);
   }
 
   /** Get the primary value column content for an entry record */
-  function getPrimaryValue(record: EntryRecord): string {
+  function getPrimaryValue(record: LogRecord): string {
     switch (record.kind) {
       case "bolus":
-        return formatNumber(record.data.insulin, "U");
+        return formatUnits(record.data.insulin);
       case "carbs":
         return formatNumber(record.data.carbs, "g");
       case "bgCheck":
-        return record.data.mgdl != null ? `${bg(record.data.mgdl)} ${bgLabel()}` : "\u2014";
+        return record.data.mgdl != null ? `${bgText(record.data.mgdl)} ${bgLabel()}` : "\u2014";
       case "note":
         return record.data.text
           ? record.data.text.length > 40
@@ -143,12 +155,15 @@
       case "deviceEvent":
         return record.data.eventType ? getDeviceEventTypeLabel(record.data.eventType) : "\u2014";
       case "basalInjection":
-        return formatNumber(record.data.units, "U");
+        return formatUnits(record.data.units);
+      case "override":
+      case "temporaryTarget":
+        return spanName(record.data);
     }
   }
 
   /** Get details column content */
-  function getDetails(record: EntryRecord): string {
+  function getDetails(record: LogRecord): string {
     switch (record.kind) {
       case "bolus": {
         const parts: string[] = [];
@@ -178,11 +193,14 @@
           : "\u2014";
       case "basalInjection":
         return record.data.insulinContext?.insulinName ?? "\u2014";
+      case "override":
+      case "temporaryTarget":
+        return spanDetails(record.data);
     }
   }
 
   // Column definitions
-  const columns: ColumnDef<EntryRecord, unknown>[] = [
+  const columns: ColumnDef<LogRecord, unknown>[] = [
     // Selection column
     {
       id: "select",
@@ -206,18 +224,23 @@
     // Time column
     {
       id: "time",
-      accessorFn: (row) => row.data.mills,
-      header: ({ column }) =>
-        renderSnippet(sortableHeaderSnippet, { column, label: "Time" }),
-      cell: ({ row }) => formatMills(row.original.data.mills),
+      accessorFn: recordMills,
+      header: ({ column }) => renderSnippet(sortableHeaderSnippet, { column, label: "Time" }),
+      cell: ({ row }) => formatMills(recordMills(row.original)),
       sortingFn: (rowA, rowB) =>
-        (rowA.original.data.mills ?? 0) - (rowB.original.data.mills ?? 0),
+        (recordMills(rowA.original) ?? 0) - (recordMills(rowB.original) ?? 0),
     },
     // Type column
     {
       id: "type",
       accessorFn: (row) => row.kind,
-      header: () => renderSnippet(typeFilterHeaderSnippet, { typeFilterOptions, selectedTypes, toggleTypeFilter, clearTypeFilter }),
+      header: () =>
+        renderSnippet(typeFilterHeaderSnippet, {
+          typeFilterOptions,
+          selectedTypes,
+          toggleTypeFilter,
+          clearTypeFilter,
+        }),
       cell: ({ row }) => {
         const label = categoryLabels[row.original.kind];
         const styles = getEntryStyle(row.original.kind);
@@ -287,16 +310,22 @@
     // Source column
     {
       id: "source",
-      accessorFn: (row) => row.data.dataSource || row.data.app,
-      header: () => renderSnippet(sourceFilterHeaderSnippet, { uniqueSources, selectedSources, toggleSourceFilter, clearSourceFilter }),
+      accessorFn: recordSource,
+      header: () =>
+        renderSnippet(sourceFilterHeaderSnippet, {
+          uniqueSources,
+          selectedSources,
+          toggleSourceFilter,
+          clearSourceFilter,
+        }),
       cell: ({ row }) => {
-        const source = row.original.data.dataSource || row.original.data.app;
+        const source = recordSource(row.original);
         if (!source) return "\u2014";
         return source.length > 25 ? source.slice(0, 25) + "\u2026" : source;
       },
       filterFn: (row, _id, filterValue: string[]) => {
         if (!filterValue.length) return true;
-        const source = row.original.data.dataSource || row.original.data.app || "";
+        const source = recordSource(row.original) || "";
         return filterValue.includes(source);
       },
     },
@@ -304,8 +333,7 @@
     {
       id: "actions",
       header: "",
-      cell: ({ row }) =>
-        renderSnippet(actionsSnippet, { entry: row.original }),
+      cell: ({ row }) => renderSnippet(actionsSnippet, { entry: row.original }),
       enableSorting: false,
       enableHiding: false,
       size: 50,
@@ -327,24 +355,19 @@
       sorting = typeof updater === "function" ? updater(sorting) : updater;
     },
     onColumnFiltersChange: (updater) => {
-      columnFilters =
-        typeof updater === "function" ? updater(columnFilters) : updater;
+      columnFilters = typeof updater === "function" ? updater(columnFilters) : updater;
     },
     onColumnVisibilityChange: (updater) => {
-      columnVisibility =
-        typeof updater === "function" ? updater(columnVisibility) : updater;
+      columnVisibility = typeof updater === "function" ? updater(columnVisibility) : updater;
     },
     onRowSelectionChange: (updater) => {
-      rowSelection =
-        typeof updater === "function" ? updater(rowSelection) : updater;
+      rowSelection = typeof updater === "function" ? updater(rowSelection) : updater;
     },
     onPaginationChange: (updater) => {
-      pagination =
-        typeof updater === "function" ? updater(pagination) : updater;
+      pagination = typeof updater === "function" ? updater(pagination) : updater;
     },
     onGlobalFilterChange: (updater) => {
-      globalFilter =
-        typeof updater === "function" ? updater(globalFilter) : updater;
+      globalFilter = typeof updater === "function" ? updater(globalFilter) : updater;
     },
     globalFilterFn: (row, _columnId, filterValue) => {
       const search = filterValue.toLowerCase();
@@ -372,11 +395,18 @@
           if (r.data.insulinContext?.insulinName) values.push(r.data.insulinContext.insulinName);
           if (r.data.notes) values.push(r.data.notes);
           break;
+        case "override":
+        case "temporaryTarget":
+          values.push(spanName(r.data));
+          if (r.data.source) values.push(r.data.source);
+          break;
       }
 
-      if (r.data.dataSource) values.push(r.data.dataSource);
-      if (r.data.app) values.push(r.data.app);
-      if (r.data.device) values.push(r.data.device);
+      if (isEntryRecord(r)) {
+        if (r.data.dataSource) values.push(r.data.dataSource);
+        if (r.data.app) values.push(r.data.app);
+        if (r.data.device) values.push(r.data.device);
+      }
 
       return values.join(" ").toLowerCase().includes(search);
     },
@@ -403,10 +433,10 @@
     enableRowSelection: true,
   });
 
-  // Selected rows
-  let selectedRows = $derived.by(() => {
-    return table.getSelectedRowModel().rows.map((row) => row.original);
-  });
+  // A row the filters hide stays selected, and only counts again once it is shown.
+  const selectedRows = $derived(
+    table.getFilteredSelectedRowModel().rows.map((row) => row.original)
+  );
 
   const visibleRows = $derived(
     print.active ? table.getPrePaginationRowModel().rows : table.getRowModel().rows
@@ -440,9 +470,7 @@
   function applyTypeFilter() {
     const column = table.getColumn("type");
     if (column) {
-      column.setFilterValue(
-        selectedTypes.length > 0 ? selectedTypes : undefined
-      );
+      column.setFilterValue(selectedTypes.length > 0 ? selectedTypes : undefined);
     }
   }
 
@@ -463,21 +491,21 @@
   function applySourceFilter() {
     const column = table.getColumn("source");
     if (column) {
-      column.setFilterValue(
-        selectedSources.length > 0 ? selectedSources : undefined
-      );
+      column.setFilterValue(selectedSources.length > 0 ? selectedSources : undefined);
     }
   }
 
   const printFilters = $derived([
     ...(globalFilter.trim() ? [`Filtered by search "${globalFilter.trim()}".`] : []),
     ...(selectedTypes.length > 0
-      ? [`Filtered by type: ${formatList(selectedTypes.map((t) => (typeFilterOptions.find((o) => o.value === t)?.label ?? t)))}.`]
+      ? [
+          `Filtered by type: ${formatList(selectedTypes.map((t) => typeFilterOptions.find((o) => o.value === t)?.label ?? t))}.`,
+        ]
       : []),
     ...(selectedSources.length > 0 ? [`Filtered by source: ${formatList(selectedSources)}.`] : []),
   ]);
 
-  const typeFilterOptions: FilterOption[] = Object.values(ENTRY_CATEGORIES).map((cat) => ({
+  const typeFilterOptions: FilterOption[] = Object.values(LOG_CATEGORIES).map((cat) => ({
     value: cat.id,
     label: entryCategoryName(cat.id),
   }));
@@ -501,7 +529,7 @@
   />
 {/snippet}
 
-{#snippet selectCellSnippet({ checked, row }: { checked: boolean; row: Row<EntryRecord> })}
+{#snippet selectCellSnippet({ checked, row }: { checked: boolean; row: Row<LogRecord> })}
   <Checkbox
     {checked}
     onCheckedChange={(value: boolean) => row.toggleSelected(!!value)}
@@ -513,7 +541,7 @@
   column,
   label,
 }: {
-  column: Column<EntryRecord, unknown>;
+  column: Column<LogRecord, unknown>;
   label: string;
 })}
   <span class="hidden print:inline">{label}</span>
@@ -547,7 +575,12 @@
   <span class="hidden print:inline">{label}</span>
 {/snippet}
 
-{#snippet typeFilterHeaderSnippet({ typeFilterOptions, selectedTypes, toggleTypeFilter, clearTypeFilter }: TypeFilterHeaderProps)}
+{#snippet typeFilterHeaderSnippet({
+  typeFilterOptions,
+  selectedTypes,
+  toggleTypeFilter,
+  clearTypeFilter,
+}: TypeFilterHeaderProps)}
   <ColumnFilterPopover
     label="Type"
     options={typeFilterOptions}
@@ -557,7 +590,12 @@
   />
 {/snippet}
 
-{#snippet sourceFilterHeaderSnippet({ uniqueSources, selectedSources, toggleSourceFilter, clearSourceFilter }: SourceFilterHeaderProps)}
+{#snippet sourceFilterHeaderSnippet({
+  uniqueSources,
+  selectedSources,
+  toggleSourceFilter,
+  clearSourceFilter,
+}: SourceFilterHeaderProps)}
   <ColumnFilterPopover
     label="Source"
     options={uniqueSources.map((source: string) => ({
@@ -572,7 +610,7 @@
   />
 {/snippet}
 
-{#snippet actionsSnippet({ entry }: { entry: EntryRecord })}
+{#snippet actionsSnippet({ entry }: { entry: LogRecord })}
   <div class="flex items-center gap-1">
     {#if onDelete}
       <Button
@@ -618,9 +656,7 @@
                   "whitespace-nowrap w-(--col-w)",
                   CONTROL_COLUMNS.has(header.column.id) && "print:hidden"
                 )}
-                style={header.getSize()
-                  ? `--col-w: ${header.getSize()}px`
-                  : undefined}
+                style={header.getSize() ? `--col-w: ${header.getSize()}px` : undefined}
               >
                 {#if !header.isPlaceholder}
                   <FlexRender
@@ -638,34 +674,26 @@
           <Table.Row
             data-testid="treatment-row"
             data-state={row.getIsSelected() ? "selected" : undefined}
-            class={onRowClick ? "cursor-pointer" : ""}
+            class={onRowClick && isEntryRecord(row.original) ? "cursor-pointer" : ""}
             onclick={(e: MouseEvent) => {
               const target = e.target;
-              if (target instanceof Element && target.closest('button, input[type="checkbox"], [role="checkbox"]')) return;
-              onRowClick?.(row.original);
+              if (
+                target instanceof Element &&
+                target.closest('button, input[type="checkbox"], [role="checkbox"]')
+              )
+                return;
+              if (isEntryRecord(row.original)) onRowClick?.(row.original);
             }}
           >
             {#each row.getVisibleCells() as cell (cell.id)}
-              <Table.Cell
-                class={cn(
-                  "py-2",
-                  CONTROL_COLUMNS.has(cell.column.id) && "print:hidden"
-                )}
-              >
-                <FlexRender
-                  content={cell.column.columnDef.cell}
-                  context={cell.getContext()}
-                />
+              <Table.Cell class={cn("py-2", CONTROL_COLUMNS.has(cell.column.id) && "print:hidden")}>
+                <FlexRender content={cell.column.columnDef.cell} context={cell.getContext()} />
               </Table.Cell>
             {/each}
           </Table.Row>
         {:else}
           <Table.Row>
-            <Table.Cell
-              variant="muted"
-              colspan={columns.length}
-              class="h-24 text-center"
-            >
+            <Table.Cell variant="muted" colspan={columns.length} class="h-24 text-center">
               No records found.
             </Table.Cell>
           </Table.Row>
@@ -677,7 +705,7 @@
   <div class="print:hidden">
     <DataTablePagination
       {table}
-      selectedCount={table.getFilteredSelectedRowModel().rows.length}
+      selectedCount={selectedRows.length}
       totalCount={table.getFilteredRowModel().rows.length}
     />
   </div>

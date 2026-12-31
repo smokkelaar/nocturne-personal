@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Nocturne.Core.Models.Authorization;
 using Nocturne.Infrastructure.Data.Security;
 
@@ -12,6 +13,7 @@ namespace Nocturne.Infrastructure.Data.Tests.Authorization;
 /// member, by being forgotten.
 /// </summary>
 [Trait("Category", "Unit")]
+[Trait("Category", "Guard")]
 public class ShareDataCategoriesGuardTests
 {
     /// <summary>
@@ -24,11 +26,22 @@ public class ShareDataCategoriesGuardTests
         // profile schedules, alert and tracker setup, devices and connector settings.
         "alert_condition_not_true", "alert_condition_timers", "alert_custom_sounds", "alert_rule_channels", "alert_tracker_state",
         "basal_schedules", "carb_ratio_schedules", "client_devices", "clock_faces", "coach_mark_states",
-        "connector_configurations", "data_source_metadata", "devices", "patient_devices",
+        "connector_configurations", "data_source_metadata", "devices", "notification_bell_mutes", "patient_devices",
         "patient_insulins", "patient_records", "sensitivity_schedules", "settings", "target_range_schedules",
         "tenant_alert_settings", "tenant_data_retention_config", "therapy_settings", "timezone_timeline",
         "tracker_definitions", "tracker_notification_thresholds", "tracker_presets", "translation_drafts",
-        "user_food_favorites", "ui_settings", "myfitnesspal_matching_settings",
+        "user_food_favorites", "ui_settings", "myfitnesspal_matching_settings", "glucose_processing_settings",
+
+        // The uploader's push token and remote-command settings: a description of the device, which the profile
+        // document serves whole, no readings.
+        "remote_control_registrations",
+
+        // Which fallback channels were told that Nocturne Relay stopped: no readings, and a clamped reader that
+        // missed an old outage would tell nobody that it is over.
+        "relay_notice_deliveries",
+
+        // When those registrations last changed: a timestamp, no readings.
+        "remote_control_changes",
 
         // Where the sample-data simulation stands, which the live feed reads to continue it.
         "sample_data_timelines",
@@ -52,6 +65,11 @@ public class ShareDataCategoriesGuardTests
         // Internal bookkeeping. The evaluated reading's key is the newest reading's, which the
         // evaluation that wrote it read in full, so it is not history.
         "alert_evaluated_readings", "dedup_reconcile_state", "google_health_work",
+
+        // Which records a connector could not read: their keys and times and the names of basal programs, no doses
+        // or readings. The sync that ends a note runs
+        // as the tenant, and connector status shows every reader of it the same.
+        "connector_unread_records",
 
         // The identities an erased record leaves to stop its re-creation: keys and provenance, no readings.
         "recreation_blocks",
@@ -100,6 +118,30 @@ public class ShareDataCategoriesGuardTests
         ShareDataCategories.GovernedTables.Values.SelectMany(t => t)
             .Where(t => !real.Contains(t))
             .Should().BeEmpty("GovernedTables must not reference a non-ITenantScoped table");
+    }
+
+    [Fact]
+    public void PartlySharedTables_OnlyReferenceRealTenantScopedTables()
+    {
+        var real = TenantScopedTables.Value;
+
+        ShareDataCategories.PartlySharedTables.Keys
+            .Where(t => !real.Contains(t))
+            .Should().BeEmpty("a table a share reads part of must not be a stale, non-ITenantScoped one");
+    }
+
+    [Fact]
+    public void EveryPartlySharedTable_IsHiddenFromAShareByTheDataOverview()
+    {
+        using var context = OfflineDbContext.Create();
+        var hidden = V4RecordTables.All
+            .Where(t => t.PartlyShared)
+            .Select(t => context.Model.FindEntityType(t.Entity)?.GetTableName())
+            .ToHashSet(StringComparer.Ordinal);
+
+        ShareDataCategories.PartlySharedTables.Keys
+            .Where(t => !hidden.Contains(t))
+            .Should().BeEmpty("a table a share reads part of must be one the overview and last change tell it nothing of");
     }
 
     [Fact]

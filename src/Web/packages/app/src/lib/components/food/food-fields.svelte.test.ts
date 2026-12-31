@@ -6,6 +6,7 @@ import Composer from "#routes/(authenticated)/food/Composer.svelte";
 import InlineEditor from "#routes/(authenticated)/food/InlineEditor.svelte";
 import FoodStateHost from "#lib/test-stubs/FoodStateHost.test-stub.svelte";
 import AddFoodDialog from "./AddFoodDialog.svelte";
+import { renderDialog } from "#lib/test-utils/overlay-focus.js";
 import { energyUnit } from "#lib/stores/appearance-store.svelte.js";
 
 const remote = vi.hoisted(() => ({
@@ -25,14 +26,7 @@ const food: Food = {
   type: "food",
 };
 
-const textFields = [
-  /^Name/,
-  /^Carbs/,
-  /^Portion/,
-  /^Fat/,
-  /^Protein/,
-  /^Energy/,
-];
+const textFields = [/^Name/, /^Carbs/, /^Portion/, /^Fat/, /^Protein/, /^Energy/];
 const selectFields = [/^Category$/];
 const groupFields = [/^Unit$/, /^Glycemic index$/];
 
@@ -44,9 +38,7 @@ async function expectAllFields() {
     await expect.element(page.getByLabelText(label)).toBeVisible();
   }
   for (const label of groupFields) {
-    await expect
-      .element(page.getByRole("group", { name: label }))
-      .toBeVisible();
+    await expect.element(page.getByRole("group", { name: label })).toBeVisible();
   }
 }
 
@@ -59,29 +51,24 @@ function overflowingElements(form: Element) {
 
 function crushedToggles(form: Element) {
   const minimumGroupWidth = { Unit: 200, "Glycemic index": 180 };
-  return [...form.querySelectorAll("[data-toggle-group-root]")].flatMap(
-    (group) => {
-      const box = group.getBoundingClientRect();
-      const label = document.getElementById(
-        group.getAttribute("aria-labelledby") ?? ""
-      )?.textContent;
-      const minimum =
-        minimumGroupWidth[label?.trim() as keyof typeof minimumGroupWidth];
-      const spilling = [
-        ...group.querySelectorAll('[data-slot="toggle-group-item"]'),
-      ].filter((item) => {
+  return [...form.querySelectorAll("[data-toggle-group-root]")].flatMap((group) => {
+    const box = group.getBoundingClientRect();
+    const label = document.getElementById(group.getAttribute("aria-labelledby") ?? "")?.textContent;
+    const minimum = minimumGroupWidth[label?.trim() as keyof typeof minimumGroupWidth];
+    const spilling = [...group.querySelectorAll('[data-slot="toggle-group-item"]')].filter(
+      (item) => {
         const rect = item.getBoundingClientRect();
         return rect.left < box.left - 0.5 || rect.right > box.right + 0.5;
-      });
-      return box.width < minimum || spilling.length > 0 ? [group] : [];
-    }
-  );
+      }
+    );
+    return box.width < minimum || spilling.length > 0 ? [group] : [];
+  });
 }
 
 describe("food form fields", () => {
   it("the composer renders every field and edits its draft", async () => {
     const onadd = vi.fn();
-    render(FoodStateHost, {
+    await render(FoodStateHost, {
       Form: Composer,
       formProps: { onadd, onclose: vi.fn() },
     });
@@ -111,7 +98,7 @@ describe("food form fields", () => {
 
   it("the inline editor renders every field and edits its draft", async () => {
     const onsave = vi.fn();
-    render(FoodStateHost, {
+    await render(FoodStateHost, {
       Form: InlineEditor,
       formProps: { food, onsave, oncancel: vi.fn() },
     });
@@ -141,13 +128,13 @@ describe("food form fields", () => {
 
 describe("food energy", () => {
   afterEach(() => {
-    energyUnit.current = null;
+    energyUnit.current = "";
   });
 
   it("shows stored kilojoules in kilocalories and stores an entry as kilojoules", async () => {
     energyUnit.current = "kcal";
     const onsave = vi.fn();
-    render(FoodStateHost, {
+    await render(FoodStateHost, {
       Form: InlineEditor,
       formProps: { food: { ...food, energy: 1046 }, onsave, oncancel: vi.fn() },
     });
@@ -165,7 +152,7 @@ describe("food energy", () => {
   it("keeps what is typed while the field has focus", async () => {
     energyUnit.current = "kcal";
     const onsave = vi.fn();
-    render(FoodStateHost, {
+    await render(FoodStateHost, {
       Form: InlineEditor,
       formProps: { food: { ...food, energy: 1046 }, onsave, oncancel: vi.fn() },
     });
@@ -184,7 +171,7 @@ describe("food energy", () => {
   it("shows and stores kilojoules unchanged for a kilojoule user", async () => {
     energyUnit.current = "kJ";
     const onsave = vi.fn();
-    render(FoodStateHost, {
+    await render(FoodStateHost, {
       Form: InlineEditor,
       formProps: { food: { ...food, energy: 1046 }, onsave, oncancel: vi.fn() },
     });
@@ -202,7 +189,7 @@ describe("food energy", () => {
   it("saves an energy the user did not touch exactly as stored", async () => {
     energyUnit.current = "kcal";
     const onsave = vi.fn();
-    render(FoodStateHost, {
+    await render(FoodStateHost, {
       Form: InlineEditor,
       formProps: { food: { ...food, energy: 1500 }, onsave, oncancel: vi.fn() },
     });
@@ -216,14 +203,14 @@ describe("food energy", () => {
 
 describe("add food dialog", () => {
   afterEach(() => {
-    energyUnit.current = null;
+    energyUnit.current = "";
     remote.createFood.mockClear();
     remote.updateFood.mockClear();
   });
 
   it("renders the food fields once and updates an existing food in kilojoules", async () => {
     energyUnit.current = "kcal";
-    render(AddFoodDialog, {
+    await renderDialog(AddFoodDialog, {
       open: true,
       onOpenChange: vi.fn(),
       initialFood: { ...food, energy: 418.4 },
@@ -239,14 +226,17 @@ describe("add food dialog", () => {
     await page.getByRole("button", { name: "Update" }).click();
 
     expect(remote.updateFood).toHaveBeenCalledOnce();
-    const { foodId, request } = remote.updateFood.mock.calls[0][0] as { foodId: string; request: Food };
+    const { foodId, request } = remote.updateFood.mock.calls[0][0] as {
+      foodId: string;
+      request: Food;
+    };
     expect(foodId).toBe("f1");
     expect(request).toMatchObject({ _id: "f1", name: "Oats", carbs: 30 });
     expect(request.energy).toBeCloseTo(1046, 6);
   });
 
   it("creates a new food", async () => {
-    render(AddFoodDialog, {
+    await renderDialog(AddFoodDialog, {
       open: true,
       onOpenChange: vi.fn(),
       categories: {},
@@ -274,7 +264,7 @@ describe("food form layout", () => {
 
   for (const width of containerWidths) {
     it(`the composer fits a ${width}px container`, async () => {
-      render(FoodStateHost, {
+      await render(FoodStateHost, {
         Form: Composer,
         formProps: { onadd: vi.fn(), onclose: vi.fn() },
         width,
@@ -288,7 +278,7 @@ describe("food form layout", () => {
     });
 
     it(`the inline editor fits a ${width}px container`, async () => {
-      render(FoodStateHost, {
+      await render(FoodStateHost, {
         Form: InlineEditor,
         formProps: { food, onsave: vi.fn(), oncancel: vi.fn() },
         width,

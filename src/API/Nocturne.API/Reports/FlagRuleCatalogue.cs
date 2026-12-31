@@ -8,6 +8,10 @@ using Nocturne.Core.Models.Identity;
 namespace Nocturne.API.Reports;
 
 /// <summary>A suggested flag rule: a fact, its range and a value, which the editor offers first.</summary>
+/// <param name="Dataset">The reports dataset that holds the fact.</param>
+/// <param name="Field">The field of <paramref name="Dataset"/> that is the fact.</param>
+/// <param name="Days">How many of the last days the fact is read over; null for a fact read as it is now.</param>
+/// <param name="Comparison">Whether the rule flags a figure above or below <paramref name="Value"/>.</param>
 /// <param name="Value">In the fact's unit.</param>
 public sealed record FlagRulePreset(
     [property: Required] string Dataset,
@@ -69,6 +73,9 @@ internal sealed class FlagRuleCatalogue(IReportDatasetRegistry registry, FlagFac
 
     private static readonly ClinicalTargets OlderOrHighRisk = ClinicalTargets.ForPopulation(DiabetesPopulation.Elderly);
 
+    private static double Goal(double? goal) =>
+        goal ?? throw new InvalidOperationException("A preset limit needs a population that sets the goal.");
+
     /// <summary>
     /// Each consensus range fact sits beside its own range twin, so a viewer sees both families side by side. Values are
     /// in each fact's unit: percent, or hours.
@@ -80,13 +87,13 @@ internal sealed class FlagRuleCatalogue(IReportDatasetRegistry registry, FlagFac
     /// </remarks>
     internal static readonly IReadOnlyList<FlagRulePreset> PresetRules =
     [
-        new(Statistics, "timeVeryLow", PresetDays, FlagRuleComparison.Above, Adult.MaxTBRVeryLow),
-        new(Statistics, "timeBelow", PresetDays, FlagRuleComparison.Above, Adult.MaxTBR),
-        new(Statistics, "timeBelowOwnRange", PresetDays, FlagRuleComparison.Above, Adult.MaxTBR),
-        new(Statistics, "timeInRangePercent", PresetDays, FlagRuleComparison.Below, OlderOrHighRisk.TargetTIR),
-        new(Statistics, "timeAbove", PresetDays, FlagRuleComparison.Above, Adult.MaxTAR),
-        new(Statistics, "timeAboveOwnRange", PresetDays, FlagRuleComparison.Above, Adult.MaxTAR),
-        new(Statistics, "timeVeryHigh", PresetDays, FlagRuleComparison.Above, OlderOrHighRisk.MaxTARVeryHigh),
+        new(Statistics, "timeVeryLow", PresetDays, FlagRuleComparison.Above, Goal(Adult.MaxTBRVeryLow)),
+        new(Statistics, "timeBelow", PresetDays, FlagRuleComparison.Above, Goal(Adult.MaxTBR)),
+        new(Statistics, "timeBelowOwnRange", PresetDays, FlagRuleComparison.Above, Goal(Adult.MaxTBR)),
+        new(Statistics, "timeInRangePercent", PresetDays, FlagRuleComparison.Below, Goal(OlderOrHighRisk.TargetTIR)),
+        new(Statistics, "timeAbove", PresetDays, FlagRuleComparison.Above, Goal(Adult.MaxTAR)),
+        new(Statistics, "timeAboveOwnRange", PresetDays, FlagRuleComparison.Above, Goal(Adult.MaxTAR)),
+        new(Statistics, "timeVeryHigh", PresetDays, FlagRuleComparison.Above, Goal(OlderOrHighRisk.MaxTARVeryHigh)),
         new(Statistics, GlucoseStatisticsDataset.CoverageField, PresetDays, FlagRuleComparison.Below, DataSufficiencyAssessment.MinimumCompleteness),
         new(Status, CurrentStatusDataset.SensorHoursLeft, null, FlagRuleComparison.Below, 24),
         new(Status, CurrentStatusDataset.SiteHoursLeft, null, FlagRuleComparison.Below, 24),

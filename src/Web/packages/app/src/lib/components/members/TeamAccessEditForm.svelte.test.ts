@@ -49,11 +49,16 @@ const team: TenantTeamAccess = {
   staff: [],
 };
 
-function show(
-  overrides: Partial<{ team: TenantTeamAccess; roles: TenantRoleDto[]; limitForced: boolean; callerAccessEndsAt: string }> = {},
+async function show(
+  overrides: Partial<{
+    team: TenantTeamAccess;
+    roles: TenantRoleDto[];
+    limitForced: boolean;
+    callerAccessEndsAt: string;
+  }> = {}
 ) {
   const onSave = vi.fn();
-  render(TeamAccessEditForm, {
+  await render(TeamAccessEditForm, {
     team,
     roles: [viewer, caretaker, owner, beyondCaller],
     limitForced: false,
@@ -67,7 +72,7 @@ function show(
 
 describe("TeamAccessEditForm roles", () => {
   it("offers only the roles the API says the caller may give a team, with the team's roles chosen", async () => {
-    show();
+    await show();
 
     await expect.element(page.getByRole("checkbox", { name: "Viewer" })).toBeChecked();
     await expect.element(page.getByRole("checkbox", { name: "Caretaker" })).not.toBeChecked();
@@ -76,24 +81,40 @@ describe("TeamAccessEditForm roles", () => {
   });
 
   it("says which of the team's roles the caller cannot give, and that a save takes them away", async () => {
-    show({ team: { ...team, roles: [...(team.roles ?? []), { id: beyondCaller.id, name: "Night nurse", slug: "night-nurse" }] } });
+    await show({
+      team: {
+        ...team,
+        roles: [
+          ...(team.roles ?? []),
+          { id: beyondCaller.id, name: "Night nurse", slug: "night-nurse" },
+        ],
+      },
+    });
 
     await expect
-      .element(page.getByText("The team has roles that you cannot give: Night nurse. If you save, the team loses them."))
+      .element(
+        page.getByText(
+          "The team has roles that you cannot give: Night nurse. If you save, the team loses them."
+        )
+      )
       .toBeVisible();
   });
 
   it("offers no control, with the reason, when the caller may give a team no role", async () => {
-    show({ roles: [owner, beyondCaller] });
+    await show({ roles: [owner, beyondCaller] });
 
     await expect
-      .element(page.getByText("You cannot give a team any role of this site, so you cannot change this access."))
+      .element(
+        page.getByText(
+          "You cannot give a team any role of this site, so you cannot change this access."
+        )
+      )
       .toBeVisible();
     expect(page.getByRole("button", { name: "Save" }).elements()).toHaveLength(0);
   });
 
   it("disables Save, with the reason, when no role is chosen", async () => {
-    show();
+    await show();
 
     await page.getByRole("checkbox", { name: "Viewer" }).click();
 
@@ -102,13 +123,13 @@ describe("TeamAccessEditForm roles", () => {
   });
 
   it("says that a change applies to every staff member at once", async () => {
-    show();
+    await show();
 
     await expect
       .element(
         page.getByText(
-          "The change applies to all staff of the team at once. Less access stops at once, and more access never makes approved staff wait again.",
-        ),
+          "The change applies to all staff of the team at once. Less access stops at once, and more access never makes approved staff wait again."
+        )
       )
       .toBeVisible();
   });
@@ -116,7 +137,7 @@ describe("TeamAccessEditForm roles", () => {
 
 describe("TeamAccessEditForm 24-hour limit", () => {
   it("keeps the limit on and disabled for a caller who reads only the last 24 hours, with the reason", async () => {
-    const { onSave } = show({ limitForced: true });
+    const { onSave } = await show({ limitForced: true });
 
     const limit = page.getByRole("checkbox", { name: "Only the last 24 hours" });
     await expect.element(limit).toBeChecked();
@@ -124,7 +145,7 @@ describe("TeamAccessEditForm 24-hour limit", () => {
     await expect
       .element(limit)
       .toHaveAccessibleDescription(
-        "You can see only the last 24 hours, so the access that you give must keep this limit.",
+        "You can see only the last 24 hours, so the access that you give must keep this limit."
       );
 
     await page.getByRole("button", { name: "Save" }).click();
@@ -133,7 +154,7 @@ describe("TeamAccessEditForm 24-hour limit", () => {
   });
 
   it("lets a caller who is not limited lift the team's limit", async () => {
-    const { onSave } = show({ team: { ...team, limitTo24Hours: true } });
+    const { onSave } = await show({ team: { ...team, limitTo24Hours: true } });
 
     const limit = page.getByRole("checkbox", { name: "Only the last 24 hours" });
     await expect.element(limit).toBeChecked();
@@ -146,21 +167,21 @@ describe("TeamAccessEditForm 24-hour limit", () => {
 
 describe("TeamAccessEditForm end", () => {
   it("prefills an end that has not passed", async () => {
-    show({ team: { ...team, accessEndsAt: accessEndInstant("2099-07-14") } });
+    await show({ team: { ...team, accessEndsAt: accessEndInstant("2099-07-14") } });
 
     await expect.element(page.getByLabelText("Access ends (optional)")).toHaveValue("2099-07-14");
   });
 
   it("does not prefill an end that has passed, and says that a new end or none starts the access again", async () => {
     const passed = accessEndInstant("2020-01-31");
-    const { onSave } = show({ team: { ...team, accessEndsAt: passed, hasEnded: true } });
+    const { onSave } = await show({ team: { ...team, accessEndsAt: passed, hasEnded: true } });
 
     await expect.element(page.getByLabelText("Access ends (optional)")).toHaveValue("");
     await expect
       .element(
         page.getByText(
-          `This access ended on ${formatMediumDate(accessEndDate(passed))}. A new end date, or no end date, starts the access again for the approved staff.`,
-        ),
+          `This access ended on ${formatMediumDate(accessEndDate(passed))}. A new end date, or no end date, starts the access again for the approved staff.`
+        )
       )
       .toBeVisible();
 
@@ -170,7 +191,7 @@ describe("TeamAccessEditForm end", () => {
   });
 
   it("requires an end no later than the caller's own", async () => {
-    show({ callerAccessEndsAt: accessEndInstant("2099-07-14") });
+    await show({ callerAccessEndsAt: accessEndInstant("2099-07-14") });
 
     const end = page.getByLabelText("Access ends", { exact: true });
     await expect.element(end).toHaveAttribute("max", "2099-07-14");
@@ -180,7 +201,7 @@ describe("TeamAccessEditForm end", () => {
 
 describe("TeamAccessEditForm sending", () => {
   it("sends every field, with null for no end", async () => {
-    const { onSave } = show();
+    const { onSave } = await show();
 
     await page.getByRole("checkbox", { name: "Caretaker" }).click();
     await page.getByRole("button", { name: "Save" }).click();
@@ -193,22 +214,26 @@ describe("TeamAccessEditForm sending", () => {
   });
 
   it("sends a body with no end that the schema of the remote function keeps the roles and the limit of", async () => {
-    const { onSave } = show();
+    const { onSave } = await show();
 
     await page.getByRole("checkbox", { name: "Caretaker" }).click();
     await page.getByRole("button", { name: "Save" }).click();
 
-    const body = JSON.parse(JSON.stringify(EditTeamAccessRequestSchema.parse(onSave.mock.calls[0][0])));
+    const body = JSON.parse(
+      JSON.stringify(EditTeamAccessRequestSchema.parse(onSave.mock.calls[0][0]))
+    );
     expect(body).toEqual({ roleIds: [viewer.id, caretaker.id], limitTo24Hours: false });
   });
 
   it("sends a body with an end that the schema of the remote function keeps the end of", async () => {
-    const { onSave } = show();
+    const { onSave } = await show();
 
     await page.getByLabelText("Access ends (optional)").fill("2099-07-14");
     await page.getByRole("button", { name: "Save" }).click();
 
-    const body = JSON.parse(JSON.stringify(EditTeamAccessRequestSchema.parse(onSave.mock.calls[0][0])));
+    const body = JSON.parse(
+      JSON.stringify(EditTeamAccessRequestSchema.parse(onSave.mock.calls[0][0]))
+    );
     expect(body).toEqual({
       roleIds: [viewer.id],
       limitTo24Hours: false,
@@ -217,7 +242,7 @@ describe("TeamAccessEditForm sending", () => {
   });
 
   it("sends the instant the picked day ends", async () => {
-    const { onSave } = show();
+    const { onSave } = await show();
 
     await page.getByLabelText("Access ends (optional)").fill("2099-07-14");
     await page.getByRole("button", { name: "Save" }).click();
@@ -231,7 +256,7 @@ describe("TeamAccessEditForm sending", () => {
 
   it("disables Save while the edit runs", async () => {
     const onSave = vi.fn();
-    render(TeamAccessEditForm, {
+    await render(TeamAccessEditForm, {
       team,
       roles: [viewer],
       limitForced: false,

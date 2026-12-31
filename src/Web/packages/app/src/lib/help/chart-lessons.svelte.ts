@@ -11,8 +11,7 @@ export function chartLessons() {
       title: "Missing data",
       meaning:
         "Blank sections indicate missing aggregate data for that period, not a value of zero.",
-      check:
-        "Move across the blank section and compare it with the neighboring time slots.",
+      check: "Move across the blank section and compare it with the neighboring time slots.",
     },
     comparison: {
       title: "Comparison period",
@@ -25,8 +24,7 @@ export function chartLessons() {
       title: "Compare amounts",
       meaning:
         "Dashed outlines show the amount in the second period, over the same time intervals as the filled bars.",
-      check:
-        "Check both date ranges and their units before comparing bar heights.",
+      check: "Check both date ranges and their units before comparing bar heights.",
     },
     bars: {
       title: "Amounts and intervals",

@@ -6,7 +6,7 @@ import type {
   TrackerRealtimeAction,
   InAppNotificationDto,
   SyncPhase,
-} from '@nocturne/api-client';
+} from "@nocturne/api-client";
 
 // Re-export API client types for convenience
 export type { Entry, Treatment };
@@ -17,25 +17,31 @@ export type WebSocketConnectionStatus =
   // is a connection that was attempted and is now down: the store connects only
   // after its historical fetch resolves, and reporting that wait as a drop is
   // what made the dashboard flash "Connection Error" on a slow page load.
-  | 'idle'
-  | 'connecting'
-  | 'connected'
-  | 'disconnected'
-  | 'reconnecting'
+  | "idle"
+  | "connecting"
+  | "connected"
+  | "disconnected"
+  | "reconnecting"
   // The API's read policy denied this viewer realtime for the tenant. Terminal,
   // and not a fault: the UI shows "no live updates" rather than an error.
-  | 'unauthorized'
-  | 'error';
+  | "unauthorized"
+  | "error";
 
 // WebSocket client configuration
 export interface WebSocketConfig {
   url: string;
   /** The bridge namespace the socket joins, such as `/overview`; the tenant namespace when absent. */
   namespace?: string;
-  /** The path of the BFF route that mints this namespace's handshake ticket; `/realtime/ticket` when absent. */
+  /**
+   * The path of the BFF route that mints this namespace's handshake ticket; `/realtime/ticket` when
+   * absent.
+   */
   ticketPath?: string;
-  /** The host has no realtime feed, so the client never asks for a ticket or opens a socket. */
-  disabled?: boolean;
+  /**
+   * The host is a public share, which has no realtime feed and no current therapy state: the client
+   * never asks for a ticket or opens a socket.
+   */
+  shareHost?: boolean;
   reconnectAttempts: number;
   reconnectDelay: number;
   maxReconnectDelay: number;
@@ -63,6 +69,8 @@ export interface StorageEvent {
   recordType?: string;
   /** The removed record's id on a native record delete, which carries no `doc`. */
   id?: string;
+  /** How many records a delete too large to name each of them removed. */
+  deletedCount?: number;
 }
 
 export interface AnnouncementEvent {
@@ -81,12 +89,6 @@ export interface AlarmEvent {
   key?: string;
 }
 
-export interface StatusEvent {
-  status: string;
-  message?: string;
-  timestamp?: string;
-}
-
 export interface TrackerUpdateEvent {
   action: TrackerRealtimeAction;
   instance: TrackerInstanceDto;
@@ -97,7 +99,7 @@ export interface TrackerDefinitionUpdateEvent {
 }
 
 export interface NotificationUpdateEvent {
-  action: 'created' | 'archived' | 'updated';
+  action: "created" | "archived" | "updated";
   notification: InAppNotificationDto;
 }
 
@@ -137,6 +139,8 @@ export interface WebSocketEventHandlers {
   reconnect: (attemptNumber: number) => void;
   reconnect_failed: () => void;
   connect_ack: (info: ConnectionInfo) => void;
+  /** The bridge lost the API for a while and has it back: no event tells what changed meanwhile. */
+  relay_returned: () => void;
 
   // Data events
   dataUpdate: (event: DataUpdateEvent) => void;
@@ -148,7 +152,6 @@ export interface WebSocketEventHandlers {
   announcement: (event: AnnouncementEvent) => void;
   alarm: (event: AlarmEvent) => void;
   clear_alarm: () => void;
-  status: (event: StatusEvent) => void;
 
   // Tracker events
   trackerUpdate: (event: TrackerUpdateEvent) => void;
@@ -168,7 +171,7 @@ export interface WebSocketEventHandlers {
 
 // Error types
 export interface WebSocketError {
-  type: 'connection' | 'authentication' | 'message' | 'timeout';
+  type: "connection" | "authentication" | "message" | "timeout";
   message: string;
   timestamp: number;
   details?: unknown;

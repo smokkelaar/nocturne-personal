@@ -3,7 +3,8 @@ import type { Adapter } from "chat";
 import { createBotState } from "./lib/bot-state.js";
 import { errorMessage } from "./lib/error-message.js";
 import { createLogger } from "./lib/logger.js";
-import { PLATFORMS, type PlatformSettings } from "./platforms/registry.js";
+import { PLATFORMS, isRelaySetting, type PlatformSettings } from "./platforms/registry.js";
+import { RelayDiscordAdapter } from "./adapters/relay-discord.js";
 import type { PlatformModule } from "./platforms/platform.js";
 
 export type { PlatformCredentials } from "./platforms/platform.js";
@@ -18,13 +19,24 @@ export interface BotOptions {
 /** The SDK lists its adapters nowhere public, and a platform that cannot run has to leave that list. */
 function heldAdapters(bot: Chat): Map<string, Adapter> {
   const held: unknown = Reflect.get(bot, "adapters");
-  if (!(held instanceof Map)) throw new Error("The chat SDK no longer keeps its adapters in a map.");
+  if (!(held instanceof Map))
+    throw new Error("The chat SDK no longer keeps its adapters in a map.");
   return held;
 }
 
-/** The platforms the bot can send on and take webhooks for. A platform that failed to start is not one. */
+/**
+ * The platforms the bot can send on and take webhooks for. A platform that failed to start is not
+ * one.
+ */
 export function runningPlatforms(bot: Chat): string[] {
   return [...heldAdapters(bot).keys()].map(String);
+}
+
+/** The running platforms the bot reaches through Nocturne Relay. */
+export function relayedPlatforms(bot: Chat): string[] {
+  return [...heldAdapters(bot)]
+    .filter(([, adapter]) => adapter instanceof RelayDiscordAdapter)
+    .map(([name]) => String(name));
 }
 
 const failedToInitialize = new WeakMap<Chat, Set<string>>();
@@ -39,8 +51,8 @@ export function platformsFailedToInitialize(bot: Chat): string[] {
 }
 
 /**
- * Chat initialises its adapters together and fails whole when one throws. An adapter that throws
- * is taken out of the bot instead, with its webhook, so it neither sends nor answers.
+ * Chat initialises its adapters together and fails whole when one throws. An adapter that throws is
+ * taken out of the bot instead, with its webhook, so it neither sends nor answers.
  */
 function leaveOnFailedInitialize(bot: Chat, platform: PlatformModule, adapter: Adapter): void {
   const initialize = adapter.initialize.bind(adapter);
@@ -48,7 +60,9 @@ function leaveOnFailedInitialize(bot: Chat, platform: PlatformModule, adapter: A
     try {
       await initialize(chat);
     } catch (error) {
-      logger.error(`${platform.displayName} is not running: its adapter failed to initialise: ${errorMessage(error)}`);
+      logger.error(
+        `${platform.displayName} is not running: its adapter failed to initialise: ${errorMessage(error)}`
+      );
       heldAdapters(bot).delete(platform.name);
       failedToInitialize.get(bot)?.add(platform.name);
       Reflect.deleteProperty(bot.webhooks, platform.name);
@@ -60,16 +74,24 @@ export function createBot(options: BotOptions): Chat {
   const adapters: Record<string, Adapter> = {};
   const created: Array<[PlatformModule, Adapter]> = [];
 
-  for (const platform of PLATFORMS) {
-    const setting = options.platforms?.[platform.name];
+  for (const entry of PLATFORMS) {
+    const platform: PlatformModule = entry;
+    const setting = options.platforms?.[entry.name];
     if (!setting) continue;
-    logger.info(`Enabling ${platform.displayName} adapter`);
+    logger.info(
+      `Enabling ${platform.displayName} adapter${isRelaySetting(setting) ? " through Nocturne Relay" : ""}`
+    );
     try {
-      const adapter = platform.createAdapter(typeof setting === "object" ? setting : undefined);
+      const adapter = isRelaySetting(setting)
+        ? platform.createRelayAdapter?.(setting.relay)
+        : platform.createAdapter(typeof setting === "object" ? setting : undefined);
+      if (!adapter) continue;
       adapters[platform.name] = adapter;
       created.push([platform, adapter]);
     } catch (error) {
-      logger.error(`${platform.displayName} is not running: its adapter could not be created: ${errorMessage(error)}`);
+      logger.error(
+        `${platform.displayName} is not running: its adapter could not be created: ${errorMessage(error)}`
+      );
     }
   }
 

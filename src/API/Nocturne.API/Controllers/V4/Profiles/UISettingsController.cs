@@ -2,11 +2,16 @@ using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using OpenApi.Remote.Attributes;
 using Nocturne.API.Attributes;
 using Nocturne.API.Authorization;
 using Nocturne.API.Controllers.V4.Base;
 using Nocturne.API.Extensions;
+using Nocturne.API.Helpers;
+using Nocturne.API.Services.Alerts;
+using Nocturne.API.Services.Analytics;
+using Nocturne.API.Services.Caching;
 using Nocturne.API.Services.Platform;
 using Nocturne.API.Services.Profiles;
 using Nocturne.Connectors.Core.Services;
@@ -31,6 +36,7 @@ namespace Nocturne.API.Controllers.V4.Profiles;
 [ClientPropertyName("uiSettings")]
 [Authorize]
 [ErrorEnvelope]
+[ClearsTenantCache(TenantCacheFamily.Wrapped)]
 public class UISettingsController : ControllerBase, IWriteScopedController
 {
     /// <summary>
@@ -50,6 +56,9 @@ public class UISettingsController : ControllerBase, IWriteScopedController
     private readonly IDemoModeService _demoMode;
     private readonly DemoUISettingsProxy _demoSettings;
     private readonly IUISettingsService _settingsService;
+    private readonly TenantClockResolver _clock;
+    private readonly IDoNotDisturbNow _doNotDisturb;
+    private readonly TimeProvider _time;
 
     /// <summary>
     /// Initializes a new instance of <see cref="UISettingsController"/>.
@@ -58,17 +67,26 @@ public class UISettingsController : ControllerBase, IWriteScopedController
     /// <param name="demoMode">Owner of whether this deployment is a demo, and of the demo service URL.</param>
     /// <param name="demoSettings">The demo service's ui-settings, served in demo mode.</param>
     /// <param name="settingsService">Service for persisting and retrieving UI settings.</param>
+    /// <param name="clock">The tenant's time zone, which an alarm schedule without its own reads the clock in.</param>
+    /// <param name="doNotDisturb">Whether Do not disturb is in effect, which is the alarm's quiet hours.</param>
+    /// <param name="time">The clock a schedule is read against.</param>
     public UISettingsController(
         ILogger<UISettingsController> logger,
         IDemoModeService demoMode,
         DemoUISettingsProxy demoSettings,
-        IUISettingsService settingsService
+        IUISettingsService settingsService,
+        TenantClockResolver clock,
+        IDoNotDisturbNow doNotDisturb,
+        TimeProvider time
     )
     {
         _logger = logger;
         _demoMode = demoMode;
         _demoSettings = demoSettings;
         _settingsService = settingsService;
+        _clock = clock;
+        _doNotDisturb = doNotDisturb;
+        _time = time;
     }
 
     /// <summary>
@@ -93,9 +111,21 @@ public class UISettingsController : ControllerBase, IWriteScopedController
                 if (!CanRead(section))
                     section.Set(config, null);
             }
+
+            HideHealthSources(config.DataQuality);
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// The chosen sources name the person's apps, which a caller without an account does not get from the lists either
+    /// (<c>stepcount/sources</c>). That caller cannot save the settings, so the missing choice is never written back.
+    /// </summary>
+    private void HideHealthSources(DataQualitySettings? settings)
+    {
+        if (settings is not null && DenyNoAccountViewerAttribute.Refuses(HttpContext))
+            settings.HealthSources = new HealthSourceSettings();
     }
 
     private bool CanRead(UISettingsSection section) =>
@@ -119,18 +149,18 @@ public class UISettingsController : ControllerBase, IWriteScopedController
         // defaults here instead meant a saved setting never came back on the
         // next load, so every settings page appeared to revert on reload.
         //
-        // A null is a read the service could not make. Serving defaults instead would not
+        // A read the service could not make throws. Serving defaults instead would not
         // merely mislead the reader: a client that saves the whole document writes a defaults
         // document handed out here back over every section the tenant owns. 503 keeps that
         // write from ever being composed, and says the condition is transient.
-        var settings = await _settingsService.GetSettingsAsync(cancellationToken);
-        if (settings == null)
+        UISettingsConfiguration settings;
+        try
         {
-            return Problem(
-                detail: "Settings could not be read and have not been changed. Try again.",
-                statusCode: StatusCodes.Status503ServiceUnavailable,
-                title: "Settings Unavailable"
-            );
+            settings = await _settingsService.GetSettingsAsync(cancellationToken);
+        }
+        catch (Exception ex) when (SettingsReadFailure.Is(ex))
+        {
+            return SettingsUnavailable(ex);
         }
 
         // The connector catalog is static metadata, not persisted tenant state.
@@ -138,6 +168,13 @@ public class UISettingsController : ControllerBase, IWriteScopedController
         settings.Services.AvailableServices = GenerateAvailableServices();
 
         return Ok(settings);
+    }
+
+    /// <summary>Answers a settings read that failed as <see cref="ReadUISettings"/> describes.</summary>
+    private ObjectResult SettingsUnavailable(Exception failure)
+    {
+        _logger.LogWarning(failure, "UI settings could not be read");
+        return this.SettingsUnavailableProblem("Settings could not be read and have not been changed. Try again.");
     }
 
     /// <summary>
@@ -160,7 +197,7 @@ public class UISettingsController : ControllerBase, IWriteScopedController
         if (UISettingsSections.Find(section) is not { } known)
         {
             return Problem(
-                detail: $"Unknown settings section: {section}",
+                detail: $"Unknown settings section: {LogText.Quote(section)}",
                 statusCode: 404,
                 title: "Not Found"
             );
@@ -171,11 +208,27 @@ public class UISettingsController : ControllerBase, IWriteScopedController
         if (!CanRead(known))
             return Forbid();
 
-        var settings = await ReadUISettings(cancellationToken);
+        if (_demoMode.IsEnabled)
+        {
+            var demo = await ReadUISettings(cancellationToken);
+            return demo.Result is OkObjectResult { Value: UISettingsConfiguration config }
+                ? Ok(known.Get(config))
+                : demo.Result ?? StatusCode(500);
+        }
 
-        return settings.Result is OkObjectResult { Value: UISettingsConfiguration config }
-            ? Ok(known.Get(config))
-            : settings.Result ?? StatusCode(500);
+        try
+        {
+            var value = await _settingsService.GetSectionAsync<object>(known.Name, cancellationToken);
+            if (value is ServicesSettings services)
+                services.AvailableServices = GenerateAvailableServices();
+            HideHealthSources(value as DataQualitySettings);
+
+            return Ok(value);
+        }
+        catch (Exception ex) when (SettingsReadFailure.Is(ex))
+        {
+            return SettingsUnavailable(ex);
+        }
     }
 
     /// <summary>
@@ -295,35 +348,26 @@ public class UISettingsController : ControllerBase, IWriteScopedController
     {
         _logger.LogDebug("Patching {Section} settings", section);
 
-        try
+        var patch = await Request.ReadBufferedJsonAsync(cancellationToken);
+
+        if (_demoMode.IsEnabled)
         {
-            Request.Body.Position = 0;
-            // Decoded with the request's charset, as the typed binder decodes it.
-            var patch = await Request.ReadFromJsonAsync<JsonElement>(cancellationToken);
-
-            if (_demoMode.IsEnabled)
-            {
-                var shown = await ReadUISettings(cancellationToken);
-                if (shown.Result is not OkObjectResult { Value: UISettingsConfiguration config })
-                    return shown.Result ?? StatusCode(500);
-
-                return Ok(
-                    _settingsService.PreviewPatch(
-                        section,
-                        UISettingsSections.Find(section)!.Get(config) as T,
-                        patch
-                    )
-                );
-            }
+            var shown = await ReadUISettings(cancellationToken);
+            if (shown.Result is not OkObjectResult { Value: UISettingsConfiguration config })
+                return shown.Result ?? StatusCode(500);
 
             return Ok(
-                await _settingsService.PatchSectionAsync<T>(section, patch, cancellationToken)
+                _settingsService.PreviewPatch(
+                    section,
+                    UISettingsSections.Find(section)!.Get(config) as T,
+                    patch
+                )
             );
         }
-        catch (ArgumentException ex)
-        {
-            return this.BadRequestProblem($"Invalid {section} patch: {ex.Message}");
-        }
+
+        return Ok(
+            await _settingsService.PatchSectionAsync<T>(section, patch, cancellationToken)
+        );
     }
 
     /// <summary>
@@ -334,6 +378,7 @@ public class UISettingsController : ControllerBase, IWriteScopedController
     [HttpGet("notifications/alarms")]
     [DenyNoAccountViewer]
     [RequireScope(Scope.AlertsRead)]
+    [RemoteQuery]
     [ProducesResponseType(typeof(UserAlarmConfiguration), 200)]
     [ProducesResponseType(500)]
     public async Task<ActionResult<UserAlarmConfiguration>> GetAlarmConfiguration(
@@ -344,12 +389,82 @@ public class UISettingsController : ControllerBase, IWriteScopedController
 
         if (_demoMode.IsEnabled)
         {
-            return Ok(GenerateDemoAlarmConfiguration());
+            return Ok(DemoAlarmConfiguration.Create());
         }
 
-        var config = await _settingsService.GetAlarmConfigurationAsync(cancellationToken);
+        try
+        {
+            return Ok(await _settingsService.GetAlarmConfigurationAsync(cancellationToken));
+        }
+        catch (Exception ex) when (SettingsReadFailure.Is(ex))
+        {
+            _logger.LogError(ex, "Alarm configuration could not be read");
+            return AlarmConfigurationUnavailable();
+        }
+    }
 
-        return config == null ? AlarmConfigurationUnavailable() : Ok(config);
+    /// <summary>
+    /// What an in-app alarm of an urgency does now: the first enabled profile, by display order, of that
+    /// urgency whose schedule is active, else the generic profile of the urgency, with whether the alarm
+    /// fires and plays its sound, and the emergency contacts it offers.
+    /// </summary>
+    /// <remarks>
+    /// The tenant's Do not disturb, the recurring schedule or a manual mute of every alert, is the
+    /// alarm's quiet hours. The alert of a critical rule passes Do not disturb, so it has none.
+    /// </remarks>
+    /// <param name="urgency">Whether the alarm is a warning or an urgent alarm</param>
+    /// <param name="ruleAlert">Whether it sounds the alert of a rule, urgent for a critical rule</param>
+    /// <param name="cancellationToken">Cancellation token</param>
+    /// <returns>The alarm to raise</returns>
+    [HttpGet("notifications/alarms/effective")]
+    [DenyNoAccountViewer]
+    [RequireScope(Scope.AlertsRead)]
+    [RemoteQuery]
+    [ProducesResponseType(typeof(EffectiveAlarm), 200)]
+    [ProducesResponseType(500)]
+    public async Task<ActionResult<EffectiveAlarm>> GetEffectiveAlarm(
+        [FromQuery, BindRequired] AlarmUrgency urgency,
+        [FromQuery] bool ruleAlert = false,
+        CancellationToken cancellationToken = default
+    )
+    {
+        _logger.LogDebug("Getting the effective {Urgency} alarm", urgency);
+
+        if (_demoMode.IsEnabled)
+        {
+            return Ok(
+                AlarmProfileSelection.Resolve(DemoAlarmConfiguration.Create(), urgency, _time.GetUtcNow(), null, false)
+            );
+        }
+
+        try
+        {
+            var config = await _settingsService.GetAlarmConfigurationAsync(cancellationToken);
+            var zone = (await _clock.ResolveAsync(cancellationToken)).Zone;
+            var now = _time.GetUtcNow();
+            var passesDoNotDisturb = ruleAlert && urgency == AlarmUrgency.Urgent;
+            var quietHours = !passesDoNotDisturb && (await _doNotDisturb.ReadAsync(now.UtcDateTime, ct: cancellationToken)).Active;
+
+            return Ok(AlarmProfileSelection.Resolve(config, urgency, now, zone, quietHours));
+        }
+        catch (Exception ex) when (SettingsReadFailure.Is(ex))
+        {
+            _logger.LogError(ex, "Alarm configuration could not be read");
+            return AlarmConfigurationUnavailable();
+        }
+    }
+
+    /// <summary>
+    /// A failed read answers 500 and never an empty configuration, which a client that saves it back would
+    /// write over the profiles the tenant has.
+    /// </summary>
+    private ObjectResult AlarmConfigurationUnavailable()
+    {
+        return Problem(
+            detail: "Failed to retrieve alarm configuration",
+            statusCode: 500,
+            title: "Internal Server Error"
+        );
     }
 
     /// <summary>
@@ -360,6 +475,7 @@ public class UISettingsController : ControllerBase, IWriteScopedController
     /// <returns>The saved alarm configuration</returns>
     [HttpPut("notifications/alarms")]
     [RequireDeclaredWriteScope]
+    [RemoteCommand(Invalidates = [nameof(GetAlarmConfiguration)])]
     [ProducesResponseType(typeof(UserAlarmConfiguration), 200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(500)]
@@ -394,6 +510,7 @@ public class UISettingsController : ControllerBase, IWriteScopedController
     /// <returns>The saved alarm configuration</returns>
     [HttpPost("notifications/alarms/profiles")]
     [RequireDeclaredWriteScope]
+    [RemoteCommand(Invalidates = [nameof(GetAlarmConfiguration)])]
     [ProducesResponseType(typeof(UserAlarmConfiguration), 200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(500)]
@@ -456,121 +573,6 @@ public class UISettingsController : ControllerBase, IWriteScopedController
                 title: "Not Found"
             )
             : Ok(config);
-    }
-
-    /// <summary>
-    /// <see cref="IUISettingsService.GetAlarmConfigurationAsync"/> normalizes every successful read
-    /// to a configuration, so null means the read failed. Substituting a value here would serve a
-    /// tenant with profiles an empty list.
-    /// </summary>
-    private ObjectResult AlarmConfigurationUnavailable()
-    {
-        return Problem(
-            detail: "Failed to retrieve alarm configuration",
-            statusCode: 500,
-            title: "Internal Server Error"
-        );
-    }
-
-    /// <summary>
-    /// Sample alarm profiles for the demo tenant. Real tenants are deliberately not seeded with
-    /// these: profiles nobody configured would fire alarms nobody asked for.
-    /// </summary>
-    private static UserAlarmConfiguration GenerateDemoAlarmConfiguration()
-    {
-        return new UserAlarmConfiguration
-        {
-            Profiles = new List<AlarmProfileConfiguration>
-            {
-                new()
-                {
-                    Id = "default-urgent-low",
-                    Name = "Urgent Low",
-                    Description = "Critical low glucose alarm",
-                    Enabled = true,
-                    AlarmType = AlarmTriggerType.UrgentLow,
-                    Threshold = 55,
-                    PersistenceMinutes = 0,
-                    Priority = AlarmPriority.Critical,
-                    OverrideQuietHours = true,
-                    DisplayOrder = 0,
-                    Audio = new AlarmAudioSettings
-                    {
-                        Enabled = true,
-                        SoundId = "alarm-urgent",
-                        AscendingVolume = true,
-                        StartVolume = 50,
-                        MaxVolume = 100,
-                        AscendDurationSeconds = 30,
-                    },
-                    Visual = new AlarmVisualSettings
-                    {
-                        ScreenFlash = true,
-                        PersistentBanner = true,
-                        WakeScreen = true,
-                    },
-                },
-                new()
-                {
-                    Id = "default-low",
-                    Name = "Low",
-                    Description = "Low glucose warning",
-                    Enabled = true,
-                    AlarmType = AlarmTriggerType.Low,
-                    Threshold = 70,
-                    PersistenceMinutes = 5,
-                    Priority = AlarmPriority.High,
-                    DisplayOrder = 1,
-                    Audio = new AlarmAudioSettings
-                    {
-                        Enabled = true,
-                        SoundId = "alarm-low",
-                        AscendingVolume = false,
-                        MaxVolume = 80,
-                    },
-                },
-                new()
-                {
-                    Id = "default-high",
-                    Name = "High",
-                    Description = "High glucose warning",
-                    Enabled = true,
-                    AlarmType = AlarmTriggerType.High,
-                    Threshold = 180,
-                    PersistenceMinutes = 15,
-                    Priority = AlarmPriority.Normal,
-                    DisplayOrder = 2,
-                    Audio = new AlarmAudioSettings
-                    {
-                        Enabled = true,
-                        SoundId = "alarm-high",
-                        AscendingVolume = false,
-                        MaxVolume = 70,
-                    },
-                },
-                new()
-                {
-                    Id = "default-urgent-high",
-                    Name = "Urgent High",
-                    Description = "Critical high glucose alarm",
-                    Enabled = true,
-                    AlarmType = AlarmTriggerType.UrgentHigh,
-                    Threshold = 250,
-                    PersistenceMinutes = 10,
-                    Priority = AlarmPriority.High,
-                    DisplayOrder = 3,
-                    Audio = new AlarmAudioSettings
-                    {
-                        Enabled = true,
-                        SoundId = "alarm-urgent",
-                        AscendingVolume = true,
-                        StartVolume = 40,
-                        MaxVolume = 100,
-                        AscendDurationSeconds = 45,
-                    },
-                },
-            },
-        };
     }
 
     /// <summary>

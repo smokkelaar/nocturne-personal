@@ -1,9 +1,12 @@
+using Nocturne.API.Tests.TestDoubles;
+using Nocturne.Tests.Shared.Infrastructure;
 using dotAPNS;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Moq;
 using Nocturne.API.Services.Devices;
 using Nocturne.API.Services.Notifications;
+using Nocturne.Tests.Shared.Logging;
 using Xunit;
 
 namespace Nocturne.API.Tests.Services.Devices;
@@ -45,7 +48,7 @@ public class LoopServiceTests
             .Setup(x => x.SendAsync(It.IsAny<ApplePush>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(ApnsResponse.Successful());
 
-        _loopService = new LoopService(_mockLogger.Object, options, _mockApnsClientFactory.Object, TimeProvider.System);
+        _loopService = new LoopService(_mockLogger.Object, options, _mockApnsClientFactory.Object, new SettableTenantAccessor(), FixedOnlySite.Yes, TimeProvider.System);
     }
 
     [Parity]
@@ -63,7 +66,7 @@ public class LoopServiceTests
                     LogLevel.Information,
                     It.IsAny<EventId>(),
                     It.Is<It.IsAnyType>(
-                        (v, t) => v!.ToString()!.Contains("Loop service initialized successfully")
+                        (v, t) => LoggedState.Text(v).Contains("Loop service initialized successfully")
                     ),
                     It.IsAny<Exception>(),
                     It.IsAny<Func<It.IsAnyType, Exception?, string>>()
@@ -83,7 +86,7 @@ public class LoopServiceTests
             _mockLogger.Object,
             invalidOptions,
             _mockApnsClientFactory.Object,
-            TimeProvider.System
+            new SettableTenantAccessor(), FixedOnlySite.Yes, TimeProvider.System
         );
 
         var data = new LoopNotificationData { EventType = "loop-completed" };

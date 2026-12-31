@@ -55,7 +55,9 @@ public abstract class V4RecordBase : IV4Record
     public Guid? CorrelationId { get; set; }
 
     /// <inheritdoc />
-    public string? LegacyId { get; set; }
+    public string? LegacyId { get => _legacyId; set => _legacyId = LegacyIdCase.Stored(value); }
+
+    private string? _legacyId;
 
     /// <inheritdoc />
     public DateTime CreatedAt { get; set; }
@@ -65,4 +67,12 @@ public abstract class V4RecordBase : IV4Record
 
     /// <inheritdoc />
     public Dictionary<string, object?>? AdditionalProperties { get; set; }
+
+    /// <summary>A shallow copy with another <see cref="CorrelationId"/>.</summary>
+    public V4RecordBase InGroup(Guid? correlationId)
+    {
+        var copy = (V4RecordBase)MemberwiseClone();
+        copy.CorrelationId = correlationId;
+        return copy;
+    }
 }

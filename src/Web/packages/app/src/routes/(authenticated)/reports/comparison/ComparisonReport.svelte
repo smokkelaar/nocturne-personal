@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { enumValue } from "#lib/components/ui/enum-value.js";
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import ArrowLeftRight from "@lucide/svelte/icons/arrow-left-right";
   import ArrowRight from "@lucide/svelte/icons/arrow-right";
@@ -10,12 +11,16 @@
   import * as Select from "#lib/components/ui/select/index.js";
   import GlucoseRangeCalendarPicker from "#lib/components/alerts/GlucoseRangeCalendarPicker.svelte";
   import TemplateChart from "#lib/components/reports/TemplateChart.svelte";
+  import ExcludedTimeNotice from "#lib/components/reports/ExcludedTimeNotice.svelte";
+  import AidSetupComparison from "#lib/components/aid-setup/AidSetupComparison.svelte";
   import TimeZoneNote from "#lib/components/reports/TimeZoneNote.svelte";
   import { openAsCustomQuery } from "#lib/components/reports/custom/workspace/open-as-custom.js";
+  import { useReportMenuLinks } from "#lib/hooks/report-slots.svelte.js";
+  import LayoutDashboard from "@lucide/svelte/icons/layout-dashboard";
   import { setReportPrintMeta } from "#lib/components/reports/print/report-print.svelte.js";
   import { getV4ApiLimits } from "#lib/api/generated/metadatas.generated.remote.js";
   import { TimeZoneUnavailableReason } from "#lib/api/index.js";
-  import { satisfiesAllScopes } from "#lib/authorization/scopes.js";
+  import { canOpenReport, reportViewer } from "#lib/navigation/report-navigation.svelte.js";
   import { formatShortDate } from "#lib/utils/formatting.js";
   import { page } from "$app/state";
   import { resolve } from "$app/paths";
@@ -23,12 +28,8 @@
   import { untrack } from "svelte";
   import { useSearchParams } from "runed/kit";
   import { z } from "zod";
-  import {
-    dayCount,
-    dayPart,
-    isDayString,
-    startOfDay,
-  } from "#lib/utils/date-range.js";
+  import { reportInstants } from "#lib/reports/report-day.js";
+  import { dayCount, dayPart, isDayString, startOfDay } from "#lib/utils/date-range.js";
 
   let { today }: { today: string } = $props();
 
@@ -51,11 +52,10 @@
   const DEFAULT_PRESET: Preset = "last14-prior14";
 
   /**
-   * The comparison lives in the URL, so refresh, share and Back all reproduce it,
-   * and the committed periods the queries read are the same values the labels and
-   * range lines render from — previously the header read a draft the numbers had
-   * never been loaded for, so after Swap period A's figures sat under period B's
-   * label until Load was pressed.
+   * The comparison lives in the URL, so refresh, share and Back all reproduce it, and the committed
+   * periods the queries read are the same values the labels and range lines render from —
+   * previously the header read a draft the numbers had never been loaded for, so after Swap period
+   * A's figures sat under period B's label until Load was pressed.
    */
   const ComparisonParamsSchema = z.object({
     preset: z.enum(PRESETS).nullable().default(null),
@@ -114,9 +114,8 @@
   });
 
   /**
-   * The committed comparison, read out of the URL with the preset as fallback.
-   * A day that isn't resolvable falls back to the preset's rather than being fed
-   * to the queries.
+   * The committed comparison, read out of the URL with the preset as fallback. A day that isn't
+   * resolvable falls back to the preset's rather than being fed to the queries.
    */
   function readCommitted(): Periods {
     const preset = urlParams.preset ?? DEFAULT_PRESET;
@@ -138,6 +137,13 @@
   }
 
   const committed = $derived.by(readCommitted);
+
+  /** The instants of a period, with the name the member gave it or else its days. */
+  const instantsOf = (period: Periods[Side]) => ({
+    ...reportInstants(period),
+    label: period.label.trim() || rangeDisplay(period.from, period.to),
+  });
+  const named = $derived({ a: instantsOf(committed.a), b: instantsOf(committed.b) });
 
   setReportPrintMeta(() => ({
     period: {
@@ -173,14 +179,17 @@
     commit(computePreset(p), p);
   }
 
-  /** Swapping exchanges the two committed periods, so it applies straight away rather than waiting for Load. */
+  /**
+   * Swapping exchanges the two committed periods, so it applies straight away rather than waiting
+   * for Load.
+   */
   function swap() {
     commit({ a: committed.b, b: committed.a }, "custom");
   }
 
   /**
-   * A name commits on its own, without Load, once the member leaves the field: the report names its periods, so each
-   * keystroke would run it again.
+   * A name commits on its own, without Load, once the member leaves the field: the report names its
+   * periods, so each keystroke would run it again.
    */
   function setLabel(side: Side, label: string) {
     draft = { ...draft, [side]: { ...draft[side], label } };
@@ -188,27 +197,32 @@
   }
 
   /** The member's builder takes the periods compared here, and their names. */
-  const canOpenAsCustom = $derived(!!page.data.user && satisfiesAllScopes(page.data.effectivePermissions ?? [], ["reports.read"]));
-  const openAsCustomHref = $derived(resolve("/(authenticated)/reports/custom/new") + openAsCustomQuery("comparison", {}, committed));
+  const canOpenAsCustom = $derived(canOpenReport("/reports/custom/new", reportViewer(page.data)));
+  const openAsCustomHref = $derived(
+    resolve("/(authenticated)/reports/custom/new") + openAsCustomQuery("comparison", {}, committed)
+  );
+  useReportMenuLinks(() =>
+    canOpenAsCustom
+      ? [{ label: "Open as custom report", href: openAsCustomHref, icon: LayoutDashboard }]
+      : []
+  );
 
   /** The run's reason for having no time zone, when it is one the note knows. */
   function timeZoneReason(reason: string | null | undefined): TimeZoneUnavailableReason | null {
-    return Object.values(TimeZoneUnavailableReason).find((known) => known === reason) ?? null;
+    return enumValue(TimeZoneUnavailableReason, reason) ?? null;
   }
 
   // Only the compared windows need reloading; labels are excluded.
   const isDirty = $derived(
     draft.a.from !== committed.a.from ||
-    draft.a.to !== committed.a.to ||
-    draft.b.from !== committed.b.from ||
-    draft.b.to !== committed.b.to
+      draft.a.to !== committed.a.to ||
+      draft.b.from !== committed.b.from ||
+      draft.b.to !== committed.b.to
   );
 
   const limits = getV4ApiLimits();
 
-  const presetLabel = $derived(
-    presetOptions.find((p) => p.value === preset)?.label ?? "Custom"
-  );
+  const presetLabel = $derived(presetOptions.find((p) => p.value === preset)?.label ?? "Custom");
 
   const sideConfigs = [
     { side: "a" as const, color: "var(--muted-foreground)" },
@@ -217,6 +231,8 @@
 </script>
 
 <div class="@container space-y-6">
+  <ExcludedTimeNotice periods={[named.a, named.b]} />
+
   <!-- Period controls — pickers/toggles are print chaff; compared period
        labels + ranges remain visible in the diff strip and TIR cards below. -->
   <Card.Root class="print:hidden">
@@ -249,13 +265,7 @@
           <ArrowLeftRight class="h-4 w-4" />
           Swap
         </Button>
-        <Button
-          size="sm"
-          disabled={!isDirty}
-          onclick={() => commit(draft, preset)}
-        >
-          Load
-        </Button>
+        <Button size="sm" disabled={!isDirty} onclick={() => commit(draft, preset)}>Load</Button>
       </div>
 
       <div class="grid gap-4 border-t border-border pt-4 @xl:grid-cols-2">
@@ -270,7 +280,8 @@
               <Input
                 value={p.label}
                 onchange={(e: Event & { currentTarget: HTMLInputElement }) =>
-                  setLabel(cfg.side, e.currentTarget.value)}
+                  setLabel(cfg.side, e.currentTarget.value)
+                }
                 size="sm"
                 variant="title"
               />
@@ -284,12 +295,7 @@
             >
               <Popover.Trigger>
                 {#snippet child({ props }: { props: Record<string, unknown> })}
-                  <Button
-                    {...props}
-                    variant="outline"
-                    size="sm"
-                    class="w-full justify-start"
-                  >
+                  <Button {...props} variant="outline" size="sm" class="w-full justify-start">
                     <CalendarDays class="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                     <span class="tabular-nums">
                       {rangeDisplay(p.from, p.to)}
@@ -324,16 +330,12 @@
     <Card.Content class="space-y-4 p-4 @md:p-6 print:space-y-2 print:p-4">
       <div class="flex flex-wrap items-center gap-3 border-b border-border pb-3 print:hidden">
         <span class="inline-flex items-center gap-2 text-sm font-medium">
-          <span
-            class="inline-block h-2 w-2 rounded-full bg-muted-foreground"
-          ></span>
+          <span class="inline-block h-2 w-2 rounded-full bg-muted-foreground"></span>
           {committed.a.label}
         </span>
         <span class="text-sm text-muted-foreground">vs</span>
         <span class="inline-flex items-center gap-2 text-sm font-medium">
-          <span
-            class="inline-block h-2 w-2 rounded-full bg-glucose-in-range"
-          ></span>
+          <span class="inline-block h-2 w-2 rounded-full bg-glucose-in-range"></span>
           {committed.b.label}
         </span>
         <span class="ml-auto text-xs text-muted-foreground tabular-nums">
@@ -341,11 +343,6 @@
           <ArrowRight class="mx-1 inline h-3 w-3" />
           {rangeDisplay(committed.b.from, committed.b.to)}
         </span>
-        {#if canOpenAsCustom}
-          <Button href={openAsCustomHref} variant="outline" size="sm" data-testid="open-as-custom-report">
-            Open as custom report
-          </Button>
-        {/if}
       </div>
 
       <TemplateChart template="comparison" panels={["comparison"]} periods={committed}>
@@ -354,8 +351,8 @@
           {#if reason}
             <p class="text-sm text-muted-foreground" data-testid="comparison-time-zone-note">
               <TimeZoneNote {reason}>
-                The average daily risk range (ADRR) is not shown for either period, and days with data
-                are counted on UTC days.
+                The average daily risk range (ADRR) is not shown for either period, and days with
+                data are counted on UTC days.
               </TimeZoneNote>
             </p>
           {/if}
@@ -375,4 +372,6 @@
       </div>
     </Card.Content>
   </Card.Root>
+
+  <AidSetupComparison a={named.a} b={named.b} />
 </div>

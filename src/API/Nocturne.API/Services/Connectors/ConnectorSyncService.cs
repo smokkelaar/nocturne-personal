@@ -1,12 +1,14 @@
-using Nocturne.Core.Contracts.Connectors;
 using Nocturne.API.Helpers;
 using Nocturne.API.Multitenancy;
 using Nocturne.API.Services.Jobs;
 using Nocturne.Connectors.Core.Interfaces;
 using Nocturne.Connectors.Core.Models;
+using Nocturne.Connectors.Core.Utilities;
+using Nocturne.Core.Contracts.Connectors;
 using Nocturne.Core.Contracts.Jobs;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Models;
+using Nocturne.Core.Models.Connectors;
 using Nocturne.Infrastructure.Data.Services;
 
 namespace Nocturne.API.Services.Connectors;
@@ -29,6 +31,12 @@ public interface IConnectorSyncService
         SyncRequest request,
         CancellationToken ct
     );
+
+    /// <summary>
+    /// Whether this instance can run a sync of the connector: its executor is registered, which an
+    /// instance setting that turns the connector off prevents whatever the tenant stored.
+    /// </summary>
+    bool CanSync(string connectorId);
 }
 
 /// <summary>
@@ -88,11 +96,23 @@ public class ConnectorSyncService : IConnectorSyncService
         _timeProvider = timeProvider;
     }
 
+    public bool CanSync(string connectorId) =>
+        _serviceProvider.GetServices<IConnectorSyncExecutor>()
+            .Any(e => e.ConnectorId.Equals(connectorId, StringComparison.OrdinalIgnoreCase));
+
     public async Task<SyncResult> TriggerSyncAsync(
         string connectorId,
         SyncRequest request,
         CancellationToken ct
     )
+    {
+        var result = await RunAsync(connectorId, request, ct);
+        if (!result.Success)
+            result.SourceEnd = ConnectorSourceEnds.Behind(connectorId, result.Reason, _timeProvider.GetUtcNow());
+        return result;
+    }
+
+    private async Task<SyncResult> RunAsync(string connectorId, SyncRequest request, CancellationToken ct)
     {
         var loggedConnectorId = LogText.Sanitize(connectorId);
 
@@ -100,7 +120,13 @@ public class ConnectorSyncService : IConnectorSyncService
         {
             _logger.LogWarning(
                 "Refused manual sync for connector {ConnectorId}: {WindowError}", loggedConnectorId, windowError);
-            return new SyncResult { Success = false, Message = windowError, Errors = { windowError } };
+            return new SyncResult
+            {
+                Success = false,
+                Reason = ConnectorSyncReason.InvalidRange,
+                Message = windowError,
+                Errors = { windowError },
+            };
         }
 
         var tenantId = _tenantAccessor.Context?.TenantId ?? Guid.Empty;
@@ -123,6 +149,7 @@ public class ConnectorSyncService : IConnectorSyncService
                 return new SyncResult
                 {
                     Success = false,
+                    Reason = ConnectorSyncReason.ConnectorUnavailable,
                     Message = $"Unknown connector: {connectorId}",
                 };
             }
@@ -167,6 +194,7 @@ public class ConnectorSyncService : IConnectorSyncService
             return new SyncResult
             {
                 Success = false,
+                Reason = ConnectorSyncReason.ConnectorUnavailable,
                 Message = $"Connector '{connectorId}' is not configured or is disabled",
             };
         }
@@ -180,6 +208,7 @@ public class ConnectorSyncService : IConnectorSyncService
             return new SyncResult
             {
                 Success = false,
+                Reason = ConnectorFaults.ReasonOf(ex) ?? ConnectorSyncReason.Failed,
                 Message = $"Sync failed: {ex.Message}",
                 DurationMs = ElapsedMs(started),
             };
@@ -215,6 +244,7 @@ public class ConnectorSyncService : IConnectorSyncService
             Success = false,
             AlreadyRunning = true,
             LedgerHeld = ledgerHeld,
+            Reason = ConnectorSyncReason.AlreadyRunning,
             Message = $"A sync for connector '{connectorId}' is already running",
         };
     }

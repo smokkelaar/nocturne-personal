@@ -72,8 +72,21 @@ public interface ITenantMembershipRepository
     /// <summary>Whether a membership of <paramref name="tenantId"/> has per-tenant username <paramref name="username"/>.</summary>
     Task<bool> UsernameExistsAsync(Guid tenantId, string username, CancellationToken ct);
 
+    /// <summary>
+    /// Whether any membership of <paramref name="tenantId"/>, in force or not, holds
+    /// <paramref name="username"/>, on the membership or on its subject, the two places sign-in
+    /// resolves a username from. Not <see cref="UsernameExistsAsync"/>, which reads the membership alone.
+    /// The rows of <paramref name="exceptSubjectId"/>, on either side, do not count.
+    /// </summary>
+    Task<bool> MemberHoldsUsernameAsync(Guid tenantId, string username, CancellationToken ct, Guid? exceptSubjectId = null);
+
     /// <summary>The tenant's membership held by the Public system subject, with its roles; null when there is none.</summary>
     Task<TenantMemberRecord?> FindPublicMemberAsync(Guid tenantId, CancellationToken ct);
+
+    /// <summary>
+    /// Whether <paramref name="member"/> is the Public member of a tenant whose share link is off; false for anyone else.
+    /// </summary>
+    Task<bool> IsShareLinkOffAsync(TenantMemberRecord member, CancellationToken ct);
 
     /// <summary>
     /// What membership <paramref name="memberId"/> grants, keyed on the membership alone, which is
@@ -145,10 +158,21 @@ public interface ITenantMembershipRepository
     Task<bool> SetDirectPermissionsAsync(Guid tenantId, Guid memberId, IReadOnlyList<string>? permissions, DateTime now, CancellationToken ct);
 
     /// <summary>
+    /// <see cref="SetDirectPermissionsAsync"/> for an edit judged on an earlier read: under the
+    /// membership's lock, applies to the stored permissions only the change from
+    /// <paramref name="read"/> to <paramref name="wanted"/> (<see cref="PermissionEdit.Onto"/>).
+    /// Refused when that leaves the direct reason with neither a role nor a permission.
+    /// </summary>
+    Task<DirectPermissionEditOutcome> EditDirectPermissionsAsync(
+        Guid tenantId, Guid memberId, IReadOnlyList<string>? read, IReadOnlyList<string>? wanted, DateTime now,
+        CancellationToken ct);
+
+    /// <summary>
     /// Sets the 24-hour history limit of the membership's direct reason and stamps it updated at
     /// <paramref name="now"/>; false when there is no such membership or it holds no direct reason.
     /// </summary>
-    Task<bool> SetLimitTo24HoursAsync(Guid tenantId, Guid memberId, bool limitTo24Hours, DateTime now, CancellationToken ct);
+    Task<bool> SetLimitTo24HoursAsync(
+        Guid tenantId, Guid memberId, bool limitTo24Hours, DateTime now, CancellationToken ct);
 
     /// <summary>Sets the membership's per-tenant sign-in name.</summary>
     Task<bool> SetUsernameAsync(Guid tenantId, Guid memberId, string? username, CancellationToken ct);
@@ -158,7 +182,7 @@ public interface ITenantMembershipRepository
     /// <paramref name="addedRoleIds"/>, and stamps it updated at <paramref name="now"/>, in one save;
     /// false when there is no such membership or it holds no direct reason.
     /// </summary>
-    /// <remarks>Does not check for the last owner. For a membership a person holds, use <see cref="ITenantService.ReplaceMemberRolesAsync"/>.</remarks>
+    /// <remarks>Does not check for the last owner. For a membership a person holds, use <see cref="ITenantService.ChangeMemberAsync"/>.</remarks>
     Task<bool> ReplaceRolesAsync(
         Guid tenantId, Guid memberId, IReadOnlyCollection<Guid> removedRoleIds, IReadOnlyCollection<Guid> addedRoleIds,
         DateTime now, CancellationToken ct);
@@ -212,9 +236,9 @@ public interface ITenantMembershipRepository
     Task<IReadOnlyDictionary<Guid, MembershipSources>> ListSourcesOfSubjectAsync(Guid subjectId, DateTime now, CancellationToken ct);
 
     /// <summary>
-    /// Whether any member of <paramref name="tenantId"/> holds a passkey or a working OIDC identity,
-    /// and whether the site is in recovery mode (<see cref="SetupGate"/>); null when the tenant has
-    /// no member, so no member can hold a credential.
+    /// Whether any member of <paramref name="tenantId"/> holds a passkey or an identity at any
+    /// provider (<c>SetupCredentialFilter</c>), and whether the site is in recovery mode
+    /// (<see cref="SetupGate"/>); null when the tenant has no member, so no member can hold a credential.
     /// </summary>
     /// <remarks>
     /// One statement for a site with no stuck member; a second only when one is stuck.
@@ -222,16 +246,21 @@ public interface ITenantMembershipRepository
     /// which read as a share and are hidden every table no category governs. The callers are
     /// pinned by <c>SystemPinnedAllowlistTests</c>.
     /// </remarks>
+    /// <param name="tenantId">The tenant the request is for.</param>
     /// <param name="now">
     /// Judges only who can still administer the site for recovery mode: an administrator whose
     /// membership has ended at <paramref name="now"/> cannot sign in. Whether any member holds a
     /// credential reads every membership, ended ones included.
     /// </param>
+    /// <param name="ct">Stops the read.</param>
     Task<SetupGate?> ReadSetupGateAsync(Guid tenantId, DateTime now, CancellationToken ct);
 
-    /// <summary>How many members, passkeys and working OIDC identities the tenant has, for the log line of a refused setup gate.</summary>
+    /// <summary>
+    /// How many members the tenant has, ended memberships included, as <see cref="ReadSetupGateAsync"/>
+    /// reads them, for the log line of a refused setup gate.
+    /// </summary>
     /// <remarks>System-pinned, as <see cref="ReadSetupGateAsync"/> is.</remarks>
-    Task<SetupCredentialCounts> CountSetupCredentialsAsync(Guid tenantId, CancellationToken ct);
+    Task<int> CountMembersAsync(Guid tenantId, CancellationToken ct);
 
     /// <summary>The members of <paramref name="tenantId"/> who cannot sign in (<c>OrphanedSubjectFilter</c>).</summary>
     /// <remarks>System-pinned, as <see cref="ReadSetupGateAsync"/> is.</remarks>
@@ -261,11 +290,14 @@ public interface ITenantMembershipRepository
 
     /// <summary>
     /// Deletes the role together with every member's assignment of it, in one save. Refused with
-    /// <see cref="RoleChangeOutcome.HeldByTeam"/> while a team's access gives the role, checked under the
-    /// site's owners lock and team access lock. Each holder's row is projected from its reasons in force
+    /// <see cref="RoleChangeOutcome.HeldByTeam"/> while a team's access gives the role and with
+    /// <see cref="RoleChangeOutcome.LeavesMembersWithNone"/> while a member holds nothing else, both checked under
+    /// the site's owners lock and team access lock. Each holder's row is projected from its reasons in force
     /// at <paramref name="now"/>.
     /// </summary>
-    Task<RoleChangeOutcome> DeleteRoleAsync(Guid tenantId, Guid roleId, DateTime now, CancellationToken ct);
+    /// <exception cref="CallerAccessLoweredException"><paramref name="caller"/> holds less than the deletion was judged on.</exception>
+    Task<RoleChangeOutcome> DeleteRoleAsync(
+        Guid tenantId, Guid roleId, CallerStanding? caller, DateTime now, CancellationToken ct);
 
     /// <summary>Stores the tenant's seed roles whose slugs it does not have yet.</summary>
     Task SeedRolesAsync(Guid tenantId, CancellationToken ct);
@@ -306,6 +338,7 @@ public sealed record TenantMembershipFacts(Guid Id, TenantMemberAccess Access, T
 
 /// <summary>A subject's platform-admin standing, active state and membership of the resolved tenant, as the authentication of a request reads them.</summary>
 /// <param name="IsPlatformAdmin">Whether the subject is an active platform admin (<see cref="Nocturne.Core.Models.Authorization.SubjectSignInState.IsActivePlatformAdmin"/>).</param>
+/// <param name="IsActive">Whether the subject is active; an inactive one cannot sign in.</param>
 /// <param name="Kind">The kind of account the subject is, which types its session (<see cref="SessionCredentials.TypeFor"/>).</param>
 /// <param name="Membership">The subject's membership of the tenant, or null when they hold none.</param>
 public sealed record SubjectMembershipRead(bool IsPlatformAdmin, bool IsActive, SubjectKind Kind, TenantMembershipFacts? Membership);

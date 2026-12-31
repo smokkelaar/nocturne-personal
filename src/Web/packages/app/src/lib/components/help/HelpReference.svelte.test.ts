@@ -6,18 +6,25 @@ import HelpReference from "./HelpReference.svelte";
 import { glucoseUnits } from "#lib/stores/appearance-store.svelte.js";
 
 const reference = vi.hoisted(() => ({
-  current: undefined as HelpReferenceFacts | undefined,
-  error: undefined as unknown,
-  refresh: vi.fn(),
+  value: undefined as HelpReferenceFacts | undefined,
+  failure: undefined as unknown,
+  retry: vi.fn(),
 }));
-vi.mock("#lib/api/generated/metadatas.generated.remote.js", () => ({
-  getHelpReference: () => reference,
-}));
+vi.mock("#lib/api/generated/metadatas.generated.remote.js", async () => {
+  const { remoteQuery } = await import("#lib/test-stubs/remote-resource.js");
+  return {
+    getHelpReference: () =>
+      remoteQuery(() => reference.value, {
+        error: () => reference.failure,
+        refresh: () => reference.retry(),
+      }),
+  };
+});
 beforeEach(() => {
   glucoseUnits.current = "mg/dl";
-  reference.error = undefined;
-  reference.refresh.mockClear();
-  reference.current = {
+  reference.failure = undefined;
+  reference.retry.mockClear();
+  reference.value = {
     reportBands: {
       veryLow: 54,
       low: 70,
@@ -33,9 +40,7 @@ beforeEach(() => {
     googleHealthDefaultHistoryDays: 7,
     googleHealthMinimumHistoryDays: 1,
     googleHealthMaximumHistoryDays: 90,
-    googleHealthReadScopes: [
-      "https://www.googleapis.com/auth/googlehealth.sleep.readonly",
-    ],
+    googleHealthReadScopes: ["https://www.googleapis.com/auth/googlehealth.sleep.readonly"],
     googleHealthCapabilities: [
       { dataType: "steps", supported: true, destination: "step-counts" },
       { dataType: "blood-glucose", supported: false },
@@ -45,7 +50,7 @@ beforeEach(() => {
 
 describe("code-backed documentation reference", () => {
   it("renders changed server limits and inclusive edges without a copied default", async () => {
-    reference.current!.reportBands!.targetTop = 195;
+    reference.value!.reportBands!.targetTop = 195;
     render(HelpReference, { kind: "glucose" });
     await expect
       .element(page.getByRole("cell", { name: "70 ≤ x ≤ 195", exact: true }))
@@ -54,43 +59,34 @@ describe("code-backed documentation reference", () => {
       .element(page.getByRole("cell", { name: "195 < x ≤ 250", exact: true }))
       .toBeVisible();
     await expect
-      .element(
-        page.getByText(
-          "Example: invented readings, using the real report chart"
-        )
-      )
+      .element(page.getByText("Example: invented readings, using the real report chart"))
       .toBeVisible();
-    await expect
-      .element(page.getByText(/50%\s+is\s+already\s+included/))
-      .toBeVisible();
+    await expect.element(page.getByText(/50%\s+is\s+already\s+included/)).toBeVisible();
   });
   it("uses the live capability and scope catalogue, with non-interactive shared examples", async () => {
     render(HelpReference, { kind: "google-health" });
-    await expect
-      .element(page.getByRole("cell", { name: "Steps", exact: true }))
-      .toBeVisible();
+    await expect.element(page.getByRole("cell", { name: "Steps", exact: true })).toBeVisible();
     await expect
       .element(page.getByRole("cell", { name: "Blood glucose", exact: true }))
       .not.toBeInTheDocument();
     await expect
       .element(
-        page.getByText(
-          "https://www.googleapis.com/auth/googlehealth.sleep.readonly",
-          { exact: true }
-        )
+        page.getByText("https://www.googleapis.com/auth/googlehealth.sleep.readonly", {
+          exact: true,
+        })
       )
       .toBeVisible();
     expect(page.getByRole("button").all()).toHaveLength(0);
   });
   it("offers a retry when reference loading fails, without showing invented limits", async () => {
-    reference.current = undefined;
-    reference.error = new Error("offline");
+    reference.value = undefined;
+    reference.failure = new Error("offline");
     render(HelpReference, { kind: "glucose" });
     await expect
-      .element(page.getByRole("status"))
-      .toHaveTextContent("could not be loaded");
+      .poll(() => page.getByRole("status").element().textContent)
+      .toContain("could not be loaded");
     await page.getByRole("button", { name: "Retry reference values" }).click();
-    expect(reference.refresh).toHaveBeenCalledOnce();
+    expect(reference.retry).toHaveBeenCalledOnce();
     await expect.element(page.getByRole("table")).not.toBeInTheDocument();
   });
 });

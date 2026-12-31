@@ -3,13 +3,11 @@
   import { Badge } from "#lib/components/ui/badge/index.js";
   import { Button } from "#lib/components/ui/button/index.js";
   import { getRealtimeStore } from "#lib/stores/realtime-store.svelte.js";
+  import { serverTime } from "#lib/stores/server-clock.svelte.js";
   import { relativeAge, time } from "#lib/utils/formatting.js";
 
   interface Props {
-    /**
-     * Adds the reconnect count, the error heading "Connection error:" and the
-     * error time
-     */
+    /** Adds the reconnect count, the error heading "Connection error:" and the error time */
     detailed?: boolean;
   }
 
@@ -18,12 +16,16 @@
   const realtimeStore = getRealtimeStore();
   const examples = dashboardExamples();
 
-  const connection = $derived(examples ? (examples.connected ? "live" : "unavailable") : realtimeStore.connectionPresentation);
+  const connection = $derived(
+    examples ? (examples.connected ? "live" : "unavailable") : realtimeStore.connectionPresentation
+  );
   const isConnected = $derived(connection === "live");
   const connectionError = $derived(
     connection === "unavailable" ? realtimeStore.connectionError : null
   );
-  const stats = $derived(examples ? { messageCount: 144, reconnectCount: 0 } : realtimeStore.connectionStats);
+  const stats = $derived(
+    examples ? { messageCount: 144, reconnectCount: 0 } : realtimeStore.connectionStats
+  );
 
   const statusConfig = $derived.by(() => {
     switch (connection) {
@@ -59,9 +61,10 @@
   });
 
   const lastUpdateText = $derived(
-    examples ? "Just now" : realtimeStore.timeSinceUpdate
-      ? relativeAge(realtimeStore.lastUpdated, { now: realtimeStore.now })
-      : "Never"
+    relativeAge(realtimeStore.lastUpdated, {
+      now: serverTime(realtimeStore.now),
+      fallback: "Unknown",
+    })
   );
 </script>
 
@@ -77,7 +80,7 @@
     <Button
       variant="outline"
       size="xs"
-      onclick={() => { if (examples) examples.connected = true; else realtimeStore.reconnect(); }}
+      onclick={() => (examples ? (examples.connected = true) : realtimeStore.reconnect())}
     >
       Retry
     </Button>

@@ -2,13 +2,14 @@ using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
-using Moq;
+using Nocturne.Core.Contracts.Connectors;
 using Nocturne.Core.Contracts.V4;
 using Nocturne.Core.Models;
 using Nocturne.Infrastructure.Data.Entities;
 using Nocturne.Infrastructure.Data.Entities.V4;
 using Nocturne.Infrastructure.Data.Repositories;
 using Nocturne.Tests.Shared.Infrastructure;
+using Nocturne.Tests.Shared.Mocks;
 using Xunit;
 
 namespace Nocturne.Infrastructure.Data.Tests.Repositories;
@@ -25,7 +26,7 @@ public class ConnectorFoodEntryRepositoryAcceptMatchTests : IDisposable
 
     private readonly SqliteTestDatabase _db;
     private readonly NocturneDbContext _context;
-    private readonly List<Type> _written = [];
+    private readonly RecordingRecordChanges _changes = new();
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 7, 21, 9, 30, 0, TimeSpan.Zero));
     private readonly ConnectorFoodEntryRepository _repository;
     private readonly TreatmentFoodRepository _breakdowns;
@@ -34,15 +35,12 @@ public class ConnectorFoodEntryRepositoryAcceptMatchTests : IDisposable
     {
         _db = TestDbContextFactory.CreateSqliteWithTenant(TenantId, "test");
         _context = _db.CreateContext();
-        var legacyReads = new Mock<ILegacyReadCacheInvalidation>();
-        legacyReads
-            .Setup(r => r.WrittenAsync(It.IsAny<IReadOnlyCollection<Type>>()))
-            .Callback((IReadOnlyCollection<Type> models) => _written.AddRange(models))
-            .Returns(Task.CompletedTask);
         _repository = new ConnectorFoodEntryRepository(
-            _context.AsFactory(), NullLogger<ConnectorFoodEntryRepository>.Instance, legacyReads.Object, _time);
+            _context.AsFactory(), NullLogger<ConnectorFoodEntryRepository>.Instance, _time, _changes);
         _breakdowns = new TreatmentFoodRepository(_context.AsFactory());
     }
+
+    private IEnumerable<Type> WrittenTypes => _changes.Changes.Select(change => change.RecordType);
 
     public void Dispose()
     {
@@ -109,7 +107,83 @@ public class ConnectorFoodEntryRepositoryAcceptMatchTests : IDisposable
         stored.MatchedCarbIntakeId.Should().Be(carbIntake);
         stored.ResolvedAt.Should().NotBeNull();
         (await BreakdownCarbsAsync(carbIntake)).Should().Be(12);
-        _written.Should().Equal(typeof(TreatmentFood));
+        WrittenTypes.Should().Equal(typeof(TreatmentFood));
+    }
+
+    [Fact]
+    public async Task AFoodLineKeepsThatItsCarbsAreUnknownUntilTheyAreGiven()
+    {
+        var carbIntake = await SeedCarbIntakeAsync();
+        var line = Row(carbIntake);
+        (line.Carbs, line.CarbsUnknown) = (0, true);
+        await _repository.AcceptMatchAsync(await SeedEntryAsync(), line);
+        (await _breakdowns.GetByCarbIntakeIdAsync(carbIntake)).Should().ContainSingle().Which.CarbsUnknown.Should().BeTrue();
+
+        (line.Carbs, line.CarbsUnknown) = (12, false);
+        await _breakdowns.UpdateAsync(line);
+
+        (await _breakdowns.GetByCarbIntakeIdAsync(carbIntake)).Should().ContainSingle().Which.CarbsUnknown.Should().BeFalse();
+    }
+
+    private async Task<(Guid Entry, Guid CarbIntake)> LinkUnmeasuredAsync()
+    {
+        var carbIntake = await SeedCarbIntakeAsync();
+        var entry = await SeedEntryAsync();
+        await _context.ConnectorFoodEntries.Where(e => e.Id == entry)
+            .ExecuteUpdateAsync(s => s.SetProperty(e => e.Carbs, (decimal?)null));
+        var line = Row(carbIntake);
+        (line.Id, line.Carbs, line.CarbsUnknown) = (entry, 0, true);
+        await _repository.AcceptMatchAsync(entry, line);
+        _context.ChangeTracker.Clear();
+        _changes.Clear();
+        return (entry, carbIntake);
+    }
+
+    private Task<ConnectorFoodEntryUpsert> SourceSendsAsync(Guid entry, decimal? carbs) =>
+        _repository.UpsertAsync([new ConnectorFoodEntryImport
+        {
+            ConnectorSource = "test-connector", ExternalEntryId = entry.ToString(), ConsumedAt = Written, Carbs = carbs,
+        }]);
+
+    [Fact]
+    public async Task CarbsTheSourceSendsLater_ReachTheFoodLineOfTheMatchedEntry()
+    {
+        var (entry, carbIntake) = await LinkUnmeasuredAsync();
+
+        await SourceSendsAsync(entry, 7);
+
+        (await _breakdowns.GetByCarbIntakeIdAsync(carbIntake)).Should().ContainSingle()
+            .Which.Should().Match<TreatmentFood>(l => l.Carbs == 7 && !l.CarbsUnknown);
+        WrittenTypes.Should().Equal(typeof(TreatmentFood));
+    }
+
+    [Fact]
+    public async Task CarbsTheSourceSendsLater_LeaveTheCarbsAPersonGaveTheLine()
+    {
+        var (entry, carbIntake) = await LinkUnmeasuredAsync();
+        var line = Row(carbIntake);
+        (line.Id, line.Carbs) = (entry, 20);
+        await _breakdowns.UpdateAsync(line);
+        _context.ChangeTracker.Clear();
+
+        await SourceSendsAsync(entry, 7);
+
+        (await BreakdownCarbsAsync(carbIntake)).Should().Be(20);
+    }
+
+    [Fact]
+    public async Task AFoodAcceptedAgain_ReplacesTheLineOfItsEarlierMatch()
+    {
+        var (entry, _) = await LinkUnmeasuredAsync();
+        await _repository.SetResolutionAsync([entry], ConnectorFoodEntryStatus.Pending, null);
+        _context.ChangeTracker.Clear();
+        var other = await SeedCarbIntakeAsync();
+        var line = Row(other);
+        line.Id = entry;
+
+        (await _repository.AcceptMatchAsync(entry, line)).Should().Be(AcceptMatchOutcome.Linked);
+
+        (await _context.TreatmentFoods.AsNoTracking().SingleAsync()).CarbIntakeId.Should().Be(other);
     }
 
     [Fact]
@@ -119,14 +193,14 @@ public class ConnectorFoodEntryRepositoryAcceptMatchTests : IDisposable
         var entry = await SeedEntryAsync();
         await _repository.AcceptMatchAsync(entry, Row(carbIntake));
         var before = await BreakdownCarbsAsync(carbIntake);
-        _written.Clear();
+        _changes.Clear();
 
         var second = await _repository.AcceptMatchAsync(entry, Row(carbIntake));
 
         second.Should().Be(AcceptMatchOutcome.AlreadyLinked);
         (await _breakdowns.GetByCarbIntakeIdAsync(carbIntake)).Should().ContainSingle();
         (await BreakdownCarbsAsync(carbIntake)).Should().Be(before);
-        _written.Should().BeEmpty("nothing was written, so no legacy read is stale");
+        WrittenTypes.Should().BeEmpty("nothing was written, so no legacy read is stale");
     }
 
     [Fact]
@@ -136,7 +210,7 @@ public class ConnectorFoodEntryRepositoryAcceptMatchTests : IDisposable
         var other = await SeedCarbIntakeAsync();
         var entry = await SeedEntryAsync();
         await _repository.AcceptMatchAsync(entry, Row(first));
-        _written.Clear();
+        _changes.Clear();
 
         var outcome = await _repository.AcceptMatchAsync(entry, Row(other));
 
@@ -144,7 +218,7 @@ public class ConnectorFoodEntryRepositoryAcceptMatchTests : IDisposable
         (await _breakdowns.GetByCarbIntakeIdAsync(other)).Should().BeEmpty();
         (await _breakdowns.GetByCarbIntakeIdAsync(first)).Should().ContainSingle();
         (await StoredAsync(entry)).MatchedCarbIntakeId.Should().Be(first);
-        _written.Should().BeEmpty();
+        WrittenTypes.Should().BeEmpty();
     }
 
     [Fact]

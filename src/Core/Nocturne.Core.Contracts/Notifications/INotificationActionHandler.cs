@@ -1,3 +1,4 @@
+using Nocturne.Core.Contracts.Alerts;
 using Nocturne.Core.Models;
 
 namespace Nocturne.Core.Contracts.Notifications;
@@ -16,8 +17,7 @@ namespace Nocturne.Core.Contracts.Notifications;
 /// </param>
 /// <param name="Archive">If non-null, the orchestrator archives the notification with this reason.</param>
 /// <param name="RefusedScope">
-/// The scope the caller lacks, when the handler refused the action for it. A refusal is never
-/// handled and never archives, not even <c>dismiss</c> or <c>navigate</c>, so the notification stays.
+/// The scope the caller lacks when the orchestrator refused the action without running anything.
 /// </param>
 public readonly record struct NotificationActionResult(
     bool Handled,
@@ -32,24 +32,32 @@ public readonly record struct NotificationActionResult(
 }
 
 /// <summary>
-/// Handles notification-specific actions. Registered per notification type string.
+/// Handles notification-specific actions. Registered per notification type.
 /// </summary>
 public interface INotificationActionHandler
 {
-    /// <summary>
-    /// The notification type string this handler is responsible for (e.g., "SuggestedMealMatch")
-    /// </summary>
-    string NotificationType { get; }
+    /// <summary>The notification type this handler is responsible for.</summary>
+    InAppNotificationType NotificationType { get; }
 
-    /// <param name="notificationId">The notification ID being acted on.</param>
-    /// <param name="actionId">The specific action to execute (e.g., "accept", "dismiss").</param>
-    /// <param name="userId">The user executing the action.</param>
-    /// <param name="sourceId">The source entity ID from the notification, if any.</param>
-    /// <param name="metadata">Notification-specific metadata, if any.</param>
+    /// <summary>
+    /// The scope a caller needs, beyond the gate on the action endpoint, for this handler to run
+    /// <paramref name="actionId"/>, or null when it needs none. The orchestrator never hands a caller
+    /// without it to <see cref="HandleAsync"/>: <c>dismiss</c> and <c>navigate</c> are then only
+    /// archived, and any other action is refused for the scope.
+    /// </summary>
+    string? RequiredScope(string actionId);
+
+    /// <summary>
+    /// Runs <paramref name="actionId"/>, such as "accept" or "dismiss". The handler acts with
+    /// <paramref name="caller"/>, the authority the orchestrator admitted the run with, and reads no other.
+    /// <paramref name="sourceId"/> and <paramref name="metadata"/> are those of the notification, null when it has
+    /// none.
+    /// </summary>
     Task<NotificationActionResult> HandleAsync(
         Guid notificationId,
         string actionId,
         string userId,
+        AlertAcknowledgementAuthority caller,
         string? sourceId,
         Dictionary<string, object>? metadata,
         CancellationToken cancellationToken = default);

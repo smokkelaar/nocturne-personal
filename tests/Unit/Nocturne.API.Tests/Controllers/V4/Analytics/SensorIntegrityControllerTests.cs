@@ -1,8 +1,14 @@
+using Microsoft.AspNetCore.Http;
+using Nocturne.Core.Models.Authorization;
+using Nocturne.API.Authorization;
+using Nocturne.API.Extensions;
 using Microsoft.AspNetCore.Mvc;
+using Nocturne.API.Attributes;
 using Nocturne.API.Controllers.V4.Analytics;
 using Nocturne.API.Controllers.V4.Base;
 using Nocturne.Core.Contracts.Analytics;
 using Nocturne.Core.Models.Analytics;
+using Nocturne.Core.Models.Authorization;
 
 namespace Nocturne.API.Tests.Controllers.V4.Analytics;
 
@@ -20,7 +26,11 @@ public class SensorIntegrityControllerTests
 
     public SensorIntegrityControllerTests()
     {
-        _controller = new SensorIntegrityController(_service.Object);
+        _controller = new SensorIntegrityController(_service.Object)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() },
+        };
+        _controller.HttpContext.SetGrantedScopes(Scope.Normalize([Scope.ReportsRead, Scope.TreatmentsRead]));
     }
 
     private void SetupService(Action<HypoEventOptions?>? captureOptions = null)
@@ -48,6 +58,34 @@ public class SensorIntegrityControllerTests
         captured.RequireInsulin.Should().BeFalse();
         captured.HypoThresholdMgdl.Should().Be(70.0);
         captured.WindowHours.Should().Be(3.0);
+    }
+
+    [Fact]
+    public async Task Analyze_carries_and_filters_by_doses_only_with_the_treatments_scope()
+    {
+        var hypo = new HypoEvent
+        {
+            Cluster = null!, NadirMgdl = 54, NadirTime = Start, TimeToNadirHours = 1, ReadingsBelowThreshold = 3,
+            InsulinDuringCluster = [new InsulinDose { Time = Start, Units = 2 }],
+        };
+        var report = EmptyReport() with { HypoEvents = [new SensorIntegrityHypoEvent { Event = hypo, IsNocturnal = false }] };
+        _service
+            .Setup(s => s.AnalyzeAsync(
+                It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<bool>(),
+                It.IsAny<HypoEventOptions?>(), It.IsAny<DetectorConfig?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(report);
+
+        async Task<HypoEvent> EventAsync() => (await _controller.Analyze(Start, End)).Result.Should().BeOfType<OkObjectResult>()
+            .Which.Value.Should().BeOfType<SensorIntegrityReport>().Which.HypoEvents.Single().Event;
+
+        (await EventAsync()).InsulinDuringCluster.Should().NotBeEmpty();
+        (await _controller.Analyze(Start, End, requireInsulin: true)).Result.Should().BeOfType<OkObjectResult>();
+
+        _controller.HttpContext.SetGrantedScopes(Scope.Normalize([Scope.ReportsRead]));
+        var narrowed = await EventAsync();
+        narrowed.InsulinDuringCluster.Should().BeEmpty();
+        narrowed.NadirMgdl.Should().Be(report.HypoEvents.Single().Event.NadirMgdl);
+        (await _controller.Analyze(Start, End, requireInsulin: true)).Result.Should().BeOfType<ScopeForbiddenResult>();
     }
 
     [Fact]
@@ -87,6 +125,32 @@ public class SensorIntegrityControllerTests
         result.Result.Should().BeOfType<OkObjectResult>();
     }
 
+    [Fact]
+    public async Task GetTrace_returns_the_readings_of_the_window()
+    {
+        IReadOnlyList<SensorIntegrityReading> trace = [new() { Mills = 1, Mgdl = 100, StartsRun = true }];
+        _service.Setup(s => s.ReadTraceAsync(Start, End, It.IsAny<CancellationToken>())).ReturnsAsync(trace);
+
+        (await _controller.GetTrace(Start, End)).Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeSameAs(trace);
+    }
+
+    [Fact]
+    public async Task GetTrace_refuses_an_empty_and_an_overlong_window()
+    {
+        foreach (var end in new[] { Start, Start.AddDays(V4ReadLimits.MaxDateSpanDays + 1) })
+            (await _controller.GetTrace(Start, end)).Result.Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(400);
+        _service.Verify(s => s.ReadTraceAsync(It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>The controller's own gate is reports.read, which gives no glucose reading.</summary>
+    [Fact]
+    public void GetTrace_needs_the_glucose_scope()
+    {
+        typeof(SensorIntegrityController).GetMethod(nameof(SensorIntegrityController.GetTrace))!
+            .GetCustomAttributes(typeof(RequireScopeAttribute), inherit: false).Cast<RequireScopeAttribute>()
+            .Should().ContainSingle().Which.Scopes.Should().Equal(Scope.GlucoseRead);
+    }
+
     private static ProblemDetails ProblemOf(ActionResult<SensorIntegrityReport> result)
     {
         var objectResult = result.Result.Should().BeOfType<ObjectResult>().Subject;
@@ -117,4 +181,25 @@ public class SensorIntegrityControllerTests
             NocturnalEvents = 0,
         },
     };
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(-1)]
+    [InlineData(24.5)]
+    [InlineData(double.MaxValue)]
+    public async Task Analyze_refuses_a_window_longer_than_a_day_or_none_at_all(double windowHours)
+    {
+        var result = await _controller.Analyze(Start, End, windowHours: windowHours);
+
+        ProblemOf(result).Detail.Should().Be("windowHours must be between 0 and 24.");
+        VerifyNotAnalyzed();
+    }
+
+    [Fact]
+    public async Task Analyze_accepts_a_window_of_a_day()
+    {
+        SetupService();
+
+        (await _controller.Analyze(Start, End, windowHours: 24)).Result.Should().BeOfType<OkObjectResult>();
+    }
 }

@@ -1,19 +1,24 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { transformWithEsbuild } from "vite";
 import { error } from "@sveltejs/kit";
-import config from "../../../../../remote-codegen.config";
-import { parseCode, parseErrorBody } from "#lib/api/error-body.js";
+import config from "@nocturne/web-test-sources/remote-codegen-config";
+import { parseCode, parseErrorBody, parseScopes } from "#lib/api/error-body.js";
+import { compileArm } from "#lib/test-utils/compile-arm.js";
 import {
+  CODED_READ_SURFACE,
+  CODED_WRITE_SURFACE,
   describeRemoteError,
   describeSubmitError,
   errorIssues,
   errorMessage,
+  errorScopes,
   isSignInRequired,
   PERMISSION_GATED_MUTATION,
   permissionGatedMutationError,
 } from "./submit-error";
 import {
   genericSubmitError,
+  guestLinkExpiredError,
+  guestLinkForbiddenError,
   missingItemError,
   missingScopeError,
   rateLimitedError,
@@ -21,37 +26,33 @@ import {
 } from "./submit-messages.svelte";
 import { confirmIdentity } from "#lib/components/auth/confirm-identity.svelte.js";
 import { remoteErrorMessage } from "#lib/api/remote-error.js";
+import { refuseExpiredGuestLink } from "#lib/navigation/guest-link-expired.js";
+import { refuseGuestLink } from "#lib/navigation/guest-link-forbidden.js";
 
 /**
- * What a 403 looks like by the time a page sees it: the thrown value put
- * through the generated client's own 403 arm, compiled from the codegen config
- * the build reads, so the body is whichever field that arm picked.
+ * What a 403 looks like by the time a page sees it: the thrown value put through the generated
+ * client's own 403 arm, compiled from the codegen config the build reads, so the body is whichever
+ * field that arm picked.
  *
- * The arm is spliced into a generated file, so it reaches the helpers that file
- * imports; they are passed in here for the same reason.
+ * The arm is spliced into a generated file, so it reaches the helpers that file imports; they are
+ * passed in here for the same reason.
  */
 type ForbidArm = (
   err: unknown,
   error: typeof import("@sveltejs/kit").error,
   parseErrorBody: typeof import("#lib/api/error-body.js").parseErrorBody,
-  parseCode: typeof import("#lib/api/error-body.js").parseCode
+  parseCode: typeof import("#lib/api/error-body.js").parseCode,
+  parseScopes: typeof import("#lib/api/error-body.js").parseScopes
 ) => never;
 
-function compileArm(source: string): ForbidArm {
-  return new Function(`return ${source}`)();
-}
+const forbid = await compileArm<ForbidArm>(
+  "err, error, parseErrorBody, parseCode, parseScopes",
+  config.errorHandling.on403
+);
 
 async function crossThe403Arm(thrown: unknown): Promise<unknown> {
-  const compiled = await transformWithEsbuild(
-    `(err, error, parseErrorBody, parseCode) => { ${config.errorHandling.on403}; }`,
-    "on403.ts",
-    { loader: "ts" }
-  );
-
-  const forbid = compileArm(compiled.code.trim().replace(/;$/, ""));
-
   try {
-    forbid(thrown, error, parseErrorBody, parseCode);
+    forbid(thrown, error, parseErrorBody, parseCode, parseScopes);
   } catch (crossed) {
     return crossed;
   }
@@ -105,7 +106,11 @@ describe("a thrown HttpError", () => {
 
 describe("a query's error", () => {
   it("is read unwrapped, as SvelteKit 3 hands it over", () => {
-    const error = { status: 400, message: "Date range must not exceed 365 days.", issues: undefined };
+    const error = {
+      status: 400,
+      message: "Date range must not exceed 365 days.",
+      issues: undefined,
+    };
 
     expect(errorMessage(error)).toBe("Date range must not exceed 365 days.");
   });
@@ -118,9 +123,7 @@ describe("a query's error", () => {
 });
 
 describe("errorIssues", () => {
-  const issues = [
-    { scope: "condition", path: "root", reason: "list_empty", field: null },
-  ];
+  const issues = [{ scope: "condition", path: "root", reason: "list_empty", field: null }];
 
   it("reads a well-formed issue set off the body", () => {
     expect(errorIssues({ status: 400, body: { issues } })).toEqual(issues);
@@ -140,6 +143,29 @@ describe("errorIssues", () => {
 });
 
 describe("describeSubmitError", () => {
+  it.each([
+    [405, "Method Not Allowed"],
+    [408, "Request Timeout"],
+    [410, "Gone"],
+    [413, "Content Too Large"],
+    [413, "Payload Too Large"],
+    [415, "Unsupported Media Type"],
+    [422, "Unprocessable Entity"],
+    [410, "Request failed (410)"],
+  ])("answers a %i that says only %j with the caller's sentence", (status, message) => {
+    expect(describeSubmitError(httpError(status, message), "The clock face is not saved.")).toBe(
+      "The clock face is not saved."
+    );
+  });
+
+  it.each([
+    "Gone: this share link has ended.",
+    "This share link is gone",
+    "Glooko: request failed (410)",
+  ])("shows %j, a reason the server wrote around a status phrase", (reason) => {
+    expect(describeSubmitError(httpError(410, reason), "The link is not saved.")).toBe(reason);
+  });
+
   it("uses the handler's message for a 4xx", () => {
     const err = { status: 400, body: { message: "Diabetes type is required" } };
     expect(describeSubmitError(err)).toBe("Diabetes type is required");
@@ -151,36 +177,28 @@ describe("describeSubmitError", () => {
   });
 
   it("falls back for a plain thrown Error", () => {
-    expect(describeSubmitError(new Error("fetch failed"))).toBe(
-      genericSubmitError()
-    );
+    expect(describeSubmitError(new Error("fetch failed"))).toBe(genericSubmitError());
   });
 
   it("falls back when the 4xx body has no message", () => {
-    expect(describeSubmitError({ status: 409, body: {} })).toBe(
-      genericSubmitError()
-    );
+    expect(describeSubmitError({ status: 409, body: {} })).toBe(genericSubmitError());
     expect(describeSubmitError({ status: 409, body: { message: "  " } })).toBe(
       genericSubmitError()
     );
   });
 
   it("reports a throttled attempt as throttled, not as the caller's fallback", () => {
-    expect(
-      describeSubmitError({ status: 429 }, "This invite link is invalid.")
-    ).toBe(rateLimitedError());
+    expect(describeSubmitError({ status: 429 }, "This invite link is invalid.")).toBe(
+      rateLimitedError()
+    );
   });
 
   it("uses the caller's fallback", () => {
-    expect(describeSubmitError(new Error("x"), "Couldn't save.")).toBe(
-      "Couldn't save."
-    );
+    expect(describeSubmitError(new Error("x"), "Couldn't save.")).toBe("Couldn't save.");
   });
 
   it("keeps the caller's wording when a bare ForbidResult is all the server sent", async () => {
-    const crossed = await crossThe403Arm(
-      nswagApiException(403, UNDECLARED_STATUS_MESSAGE)
-    );
+    const crossed = await crossThe403Arm(nswagApiException(403, UNDECLARED_STATUS_MESSAGE));
 
     expect(describeSubmitError(crossed, "You can't change this setting.")).toBe(
       "You can't change this setting."
@@ -188,9 +206,7 @@ describe("describeSubmitError", () => {
   });
 
   it("keeps the caller's wording for a declared 403 that came back empty", async () => {
-    const crossed = await crossThe403Arm(
-      nswagApiException(403, DECLARED_STATUS_MESSAGE)
-    );
+    const crossed = await crossThe403Arm(nswagApiException(403, DECLARED_STATUS_MESSAGE));
 
     expect(describeSubmitError(crossed, "You can't change this setting.")).toBe(
       "You can't change this setting."
@@ -209,9 +225,7 @@ describe("describeSubmitError", () => {
   it("shows a refusal the server worded itself", async () => {
     const crossed = await crossThe403Arm(problemDetails(403, NEEDS_SCOPE));
 
-    expect(describeSubmitError(crossed, "You can't change this setting.")).toBe(
-      NEEDS_SCOPE
-    );
+    expect(describeSubmitError(crossed, "You can't change this setting.")).toBe(NEEDS_SCOPE);
   });
 
   it("shows a refusal the server worded on a status the operation never declared", async () => {
@@ -224,9 +238,7 @@ describe("describeSubmitError", () => {
       )
     );
 
-    expect(describeSubmitError(crossed, "You can't change this setting.")).toBe(
-      NEEDS_SCOPE
-    );
+    expect(describeSubmitError(crossed, "You can't change this setting.")).toBe(NEEDS_SCOPE);
   });
 
   it("keeps the caller's wording when the undeclared body is not JSON", async () => {
@@ -295,6 +307,60 @@ describe("a sign_in_required refusal", () => {
   });
 });
 
+describe("a guest_link_expired refusal", () => {
+  function refusal(): unknown {
+    try {
+      refuseExpiredGuestLink();
+    } catch (thrown) {
+      return thrown;
+    }
+    throw new Error("the refusal returned");
+  }
+
+  it("tells a writer the guest link expired, ahead of its fallback and of a sentence it has for the code", () => {
+    expect(
+      describeSubmitError(refusal(), "Could not save the note.", {
+        guest_link_expired: "Other.",
+      })
+    ).toBe(guestLinkExpiredError());
+  });
+
+  it("tells a reader the guest link expired", () => {
+    expect(remoteErrorMessage(refusal(), "Could not load the readings.")).toBe(
+      guestLinkExpiredError()
+    );
+  });
+
+  it("tells the error page the guest link expired, from the status and body it renders", () => {
+    const { status, body } = refusal() as { status: number; body: App.Error };
+
+    expect(describeSubmitError({ status, body }, body.message)).toBe(guestLinkExpiredError());
+  });
+});
+
+describe("a guest_link_forbidden refusal", () => {
+  function refusal(): { status: number; body: App.Error } {
+    try {
+      refuseGuestLink();
+    } catch (thrown) {
+      return thrown as { status: number; body: App.Error };
+    }
+    throw new Error("the refusal returned");
+  }
+
+  it("tells the error page the guest link does not cover the page, in place of the server's wording", () => {
+    const { status, body } = refusal();
+
+    expect(describeSubmitError({ status, body }, body.message)).toBe(guestLinkForbiddenError());
+  });
+
+  it("tells a writer the same, ahead of its fallback", () => {
+    expect(describeSubmitError(refusal(), "Could not save the note.")).toBe(
+      guestLinkForbiddenError()
+    );
+  });
+});
+
 describe("a missing_scope refusal", () => {
   const scopeRefusal = {
     ...problemDetails(403, "This operation requires the 'tenant.settings' scope."),
@@ -310,14 +376,16 @@ describe("a missing_scope refusal", () => {
     expect(shown).not.toContain("tenant.settings");
   });
 
+  it("carries the scopes to the page, which can name the permission by its label", async () => {
+    expect(errorScopes(await crossThe403Arm(scopeRefusal))).toEqual(["tenant.settings"]);
+  });
+
   it("reads the same when the refusal reached NSwag unparsed", async () => {
     const crossed = await crossThe403Arm(
       nswagApiException(403, UNDECLARED_STATUS_MESSAGE, JSON.stringify(scopeRefusal))
     );
 
-    expect(describeSubmitError(crossed, "Could not save the profile.")).toBe(
-      missingScopeError()
-    );
+    expect(describeSubmitError(crossed, "Could not save the profile.")).toBe(missingScopeError());
   });
 
   it("leaves a permission-gated caller its own refusal sentence", async () => {
@@ -345,9 +413,9 @@ describe("a missing_scope refusal", () => {
   it("lets a call site's own sentence for the code win", async () => {
     const crossed = await crossThe403Arm(scopeRefusal);
 
-    expect(
-      describeSubmitError(crossed, "Fallback.", { missing_scope: "Ask an owner." })
-    ).toBe("Ask an owner.");
+    expect(describeSubmitError(crossed, "Fallback.", { missing_scope: "Ask an owner." })).toBe(
+      "Ask an owner."
+    );
   });
 
   it("lets a call site's own sentence for the code win over a permission-gated caller's sentence", async () => {
@@ -383,21 +451,16 @@ describe("the 403 arm", () => {
 });
 
 /**
- * The three points on which the reading and writing halves differ. Each row is
- * a decision recorded at `RemoteErrorPolicy`, so collapsing one reddens here.
+ * The three points on which the reading and writing halves differ. Each row is a decision recorded
+ * at `RemoteErrorPolicy`, so collapsing one reddens here.
  */
 describe("the two halves of RemoteErrorPolicy", () => {
   const WRITE_FALLBACK = "Failed to delete the alert rule.";
-  const READ_FALLBACK =
-    "Changing alerts requires the alerts.readwrite permission.";
+  const READ_FALLBACK = "Changing alerts requires the alerts.readwrite permission.";
 
   it("differs on a 404", () => {
-    expect(describeSubmitError({ status: 404 }, WRITE_FALLBACK)).toBe(
-      WRITE_FALLBACK
-    );
-    expect(remoteErrorMessage({ status: 404 }, READ_FALLBACK)).toBe(
-      missingItemError()
-    );
+    expect(describeSubmitError({ status: 404 }, WRITE_FALLBACK)).toBe(WRITE_FALLBACK);
+    expect(remoteErrorMessage({ status: 404 }, READ_FALLBACK)).toBe(missingItemError());
   });
 
   it("differs on a 403 the server worded itself", () => {
@@ -414,17 +477,14 @@ describe("the two halves of RemoteErrorPolicy", () => {
     };
 
     expect(describeSubmitError(fault, WRITE_FALLBACK)).toBe(WRITE_FALLBACK);
-    expect(remoteErrorMessage(fault, READ_FALLBACK)).toBe(
-      "npgsql: connection reset"
-    );
+    expect(remoteErrorMessage(fault, READ_FALLBACK)).toBe("npgsql: connection reset");
   });
 
   /**
-   * SvelteKit answers a non-2xx from `/_app/remote/*` with a body of its own,
-   * and the generated client answers an undeclared status with one of two of
-   * its own — at any status, so a bare `BadRequest()` reaches a 4xx arm
-   * carrying one. Neither names a cause, so a reader gains nothing by showing
-   * them and the suppression cannot be scoped to one arm.
+   * SvelteKit answers a non-2xx from `/_app/remote/*` with a body of its own, and the generated
+   * client answers an undeclared status with one of two of its own — at any status, so a bare
+   * `BadRequest()` reaches a 4xx arm carrying one. Neither names a cause, so a reader gains nothing
+   * by showing them and the suppression cannot be scoped to one arm.
    */
   it("agrees on a body the client wrote rather than carried, at every status", () => {
     for (const status of [400, 409, 500, 502]) {
@@ -436,12 +496,8 @@ describe("the two halves of RemoteErrorPolicy", () => {
       ]) {
         const synthesized = { status, body: { message } };
 
-        expect(describeSubmitError(synthesized, WRITE_FALLBACK)).toBe(
-          WRITE_FALLBACK
-        );
-        expect(remoteErrorMessage(synthesized, READ_FALLBACK)).toBe(
-          READ_FALLBACK
-        );
+        expect(describeSubmitError(synthesized, WRITE_FALLBACK)).toBe(WRITE_FALLBACK);
+        expect(remoteErrorMessage(synthesized, READ_FALLBACK)).toBe(READ_FALLBACK);
       }
     }
   });
@@ -458,9 +514,9 @@ describe("the two halves of RemoteErrorPolicy", () => {
   });
 
   /**
-   * Suppression matches a closed set of client-written strings, so what a
-   * server wrote about a rejected write — the reason retrying unchanged cannot
-   * fix — still reaches the person who has to change it.
+   * Suppression matches a closed set of client-written strings, so what a server wrote about a
+   * rejected write — the reason retrying unchanged cannot fix — still reaches the person who has to
+   * change it.
    */
   it("still carries a 4xx reason the server worded, flattened ModelState included", () => {
     const validation = {
@@ -477,33 +533,22 @@ describe("the two halves of RemoteErrorPolicy", () => {
   });
 
   it("agrees on a throttled attempt and on a 4xx the server worded", () => {
-    expect(describeSubmitError({ status: 429 }, WRITE_FALLBACK)).toBe(
-      rateLimitedError()
-    );
-    expect(remoteErrorMessage({ status: 429 }, READ_FALLBACK)).toBe(
-      rateLimitedError()
-    );
+    expect(describeSubmitError({ status: 429 }, WRITE_FALLBACK)).toBe(rateLimitedError());
+    expect(remoteErrorMessage({ status: 429 }, READ_FALLBACK)).toBe(rateLimitedError());
 
     const rejected = { status: 409, body: { message: "Already redeemed." } };
-    expect(describeSubmitError(rejected, WRITE_FALLBACK)).toBe(
-      "Already redeemed."
-    );
-    expect(remoteErrorMessage(rejected, READ_FALLBACK)).toBe(
-      "Already redeemed."
-    );
+    expect(describeSubmitError(rejected, WRITE_FALLBACK)).toBe("Already redeemed.");
+    expect(remoteErrorMessage(rejected, READ_FALLBACK)).toBe("Already redeemed.");
   });
 });
 
 describe("a mutation whose fallback names the permission its page is gated on", () => {
-  const NEEDS_ALERTS =
-    "Changing alerts requires the alerts.readwrite permission.";
+  const NEEDS_ALERTS = "Changing alerts requires the alerts.readwrite permission.";
   const describe_ = (err: unknown) =>
     describeRemoteError(err, NEEDS_ALERTS, PERMISSION_GATED_MUTATION);
 
   it("says the rule is gone rather than that the permission is missing", () => {
-    expect(describe_({ status: 404, body: { message: "Not found" } })).toBe(
-      missingItemError()
-    );
+    expect(describe_({ status: 404, body: { message: "Not found" } })).toBe(missingItemError());
   });
 
   it("does not blame the permission for a server fault", () => {
@@ -517,9 +562,9 @@ describe("a mutation whose fallback names the permission its page is gated on", 
   });
 
   it("keeps the server's internal text out of it either way", () => {
-    expect(
-      describe_({ status: 500, body: { message: "npgsql: connection reset" } })
-    ).not.toContain("npgsql");
+    expect(describe_({ status: 500, body: { message: "npgsql: connection reset" } })).not.toContain(
+      "npgsql"
+    );
   });
 
   it("does not blame the permission for a request that never got an answer", () => {
@@ -527,15 +572,11 @@ describe("a mutation whose fallback names the permission its page is gated on", 
   });
 
   it("names the permission for the refusal the scope attribute produces", () => {
-    expect(describe_({ status: 403, body: { message: "Forbidden" } })).toBe(
-      NEEDS_ALERTS
-    );
+    expect(describe_({ status: 403, body: { message: "Forbidden" } })).toBe(NEEDS_ALERTS);
   });
 
   it("still shows a refusal the server worded itself", () => {
-    expect(describe_({ status: 403, body: { message: NEEDS_SCOPE } })).toBe(
-      NEEDS_SCOPE
-    );
+    expect(describe_({ status: 403, body: { message: NEEDS_SCOPE } })).toBe(NEEDS_SCOPE);
   });
 });
 
@@ -589,5 +630,40 @@ describe("a problem code the caller has a sentence for", () => {
     const err = { status: 429, body: { message: "Too many requests", code: "role_name_taken" } };
 
     expect(describeSubmitError(err, FALLBACK, KNOWN)).toBe(rateLimitedError());
+  });
+});
+
+describe("a surface that words every refusal itself", () => {
+  const FALLBACK = "Could not start.";
+  const KNOWN = { known_code: "Known sentence." };
+  const leak = "Could not connect to mongodb://owner:hunter2@db.example/ns";
+
+  it.each([
+    ["write", CODED_WRITE_SURFACE],
+    ["read", CODED_READ_SURFACE],
+  ])("answers a known code with its sentence on the %s half", (_, policy) => {
+    const err = { status: 400, body: { message: leak, code: "known_code" } };
+
+    expect(describeRemoteError(err, FALLBACK, policy, KNOWN)).toBe("Known sentence.");
+  });
+
+  it.each([
+    ["write", CODED_WRITE_SURFACE],
+    ["read", CODED_READ_SURFACE],
+  ])("never shows the server's text on the %s half", (_, policy) => {
+    for (const status of [400, 403, 409, 500]) {
+      for (const code of [undefined, "unknown_code"]) {
+        const err = { status, body: { message: leak, ...(code ? { code } : {}) } };
+
+        expect(describeRemoteError(err, FALLBACK, policy, KNOWN)).toBe(FALLBACK);
+      }
+    }
+  });
+
+  it("leaves the default halves showing a 4xx the server worded", () => {
+    const err = { status: 400, body: { message: "Diabetes type is required" } };
+
+    expect(describeSubmitError(err, FALLBACK, KNOWN)).toBe("Diabetes type is required");
+    expect(remoteErrorMessage(err, FALLBACK)).toBe("Diabetes type is required");
   });
 });

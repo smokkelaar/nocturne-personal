@@ -5,10 +5,12 @@ using Nocturne.API.Attributes;
 using Nocturne.API.Configuration;
 using Nocturne.API.Authorization;
 using Nocturne.API.Extensions;
+using Nocturne.API.Filters;
 using Nocturne.API.Helpers;
 using Nocturne.Core.Models.Authorization;
 using Nocturne.API.Services.Legacy;
 using Nocturne.Core.Contracts.DeviceStatuses;
+using Nocturne.Core.Contracts.Legacy;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Queries;
 
@@ -29,6 +31,7 @@ namespace Nocturne.API.Controllers.V1;
 public class DeviceStatusController : ControllerBase
 {
     private readonly IDeviceStatusService _deviceStatuses;
+    private readonly IDocumentProcessingService _documentProcessingService;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<DeviceStatusController> _logger;
 
@@ -37,11 +40,13 @@ public class DeviceStatusController : ControllerBase
     /// </summary>
     public DeviceStatusController(
         IDeviceStatusService deviceStatuses,
+        IDocumentProcessingService documentProcessingService,
         TimeProvider timeProvider,
         ILogger<DeviceStatusController> logger
     )
     {
         _deviceStatuses = deviceStatuses;
+        _documentProcessingService = documentProcessingService;
         _timeProvider = timeProvider;
         _logger = logger;
     }
@@ -53,8 +58,9 @@ public class DeviceStatusController : ControllerBase
     /// <param name="skip">Number of device status entries to skip for pagination (default: 0)</param>
     /// <param name="format">Output format: json (default), csv, tsv, or txt</param>
     /// <param name="cancellationToken">Cancellation token</param>
-    /// <returns>Array of device status entries ordered by most recent first</returns>
+    /// <returns>Array of device status entries ordered by most recent first, or as <c>sort</c> asks</returns>
     [HttpGet]
+    [LegacyQuery("devicestatus", Sorts = true)]
     [NightscoutEndpoint("/api/v1/devicestatus")]
     [ProducesResponseType(typeof(DeviceStatus[]), 200)]
     [ProducesResponseType(400)]
@@ -74,12 +80,7 @@ public class DeviceStatusController : ControllerBase
             HttpContext?.GetClientAddress() ?? "unknown"
         );
 
-        var pageSize = LegacyReadLimits.ZeroAsAbsent(count) ?? 10;
-        if (pageSize < 0)
-        {
-            _logger.LogDebug("Returning empty array for count={Count}", count);
-            return Ok(Array.Empty<DeviceStatus>());
-        }
+        var pageSize = count ?? 10;
 
         // Normalize skip parameter (negative is not valid)
         if (skip < 0)
@@ -92,7 +93,8 @@ public class DeviceStatusController : ControllerBase
             _timeProvider.GetUtcNow()
         ));
         var deviceStatusEntries = await _deviceStatuses.GetDeviceStatusesAsync(
-            find, LegacyReadLimits.ClampMergedCount(pageSize), skip, cancellationToken
+            find, LegacyReadLimits.ClampMergedCount(pageSize), skip, cancellationToken,
+            descending: LegacyReadSort.Of(HttpContext?.Request, "devicestatus").Descending
         );
         var deviceStatusArray = deviceStatusEntries.ToArray();
 
@@ -132,6 +134,7 @@ public class DeviceStatusController : ControllerBase
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>Created device status entries with assigned IDs</returns>
     [HttpPost]
+    [AcceptsFormBody]
     [Authorize]
     [RequireScope(Scope.DevicesReadWrite)]
     [NightscoutEndpoint("/api/v1/devicestatus")]
@@ -145,17 +148,21 @@ public class DeviceStatusController : ControllerBase
     {
         try
         {
-            var deviceStatusEntries = NightscoutJsonBody.ReadObjects<DeviceStatus>(body);
+            var deviceStatusEntries = NightscoutUploadBody.ReadObjects<DeviceStatus>(body);
             if (deviceStatusEntries is null)
             {
                 _logger.LogWarning("Invalid JSON format for device status");
                 return BadRequest("Invalid JSON format. Expected object or array of device status entries.");
             }
 
+            if (LegacyDocumentId.RefusalOf(body) is { } malformedId)
+                return malformedId;
+
             if (deviceStatusEntries.Count == 0)
             {
-                _logger.LogWarning("Device status creation requested with no entries");
-                return BadRequest("At least one device status entry is required");
+                return NightscoutJsonBody.IsEmptyUpload(body)
+                    ? Ok(Array.Empty<DeviceStatus>())
+                    : BadRequest("At least one device status entry is required");
             }
 
             // Validate entries - device name is required (Relaxed for parity with Nightscout V1)
@@ -170,18 +177,25 @@ public class DeviceStatusController : ControllerBase
                 {
                     deviceStatus.Id = MongoObjectId.NewObjectId();
                 }
+                // NIGHTSCOUT-COMPAT: 15.0.9 overwrites utcOffset with the offset of created_at, 0 for one
+                // in UTC. A client's own utcOffset is kept when its created_at names no offset.
+                if (UploaderTimestamp.TryParse(deviceStatus.CreatedAt, out var named, out var zone)
+                    && zone == TimestampZone.Offset)
+                {
+                    deviceStatus.UtcOffset = (int)named.Offset.TotalMinutes;
+                }
             }
 
-            var createdArray = (await _deviceStatuses.CreateDeviceStatusesAsync(
-                deviceStatusEntries, cancellationToken: cancellationToken)).ToArray();
+            var created = await _deviceStatuses.CreateDeviceStatusesAsync(
+                deviceStatusEntries, cancellationToken: cancellationToken);
 
             _logger.LogDebug(
                 "Successfully created {Count} device status entries",
-                createdArray.Length
+                created.Count
             );
 
             // Nightscout returns 200 OK for POST, not 201 Created
-            return Ok(createdArray);
+            return Ok(created.Rejected.Count == 0 ? created.ToArray() : UploadEcho.InSubmittedOrder(created));
         }
         catch (JsonException ex)
         {
@@ -197,6 +211,7 @@ public class DeviceStatusController : ControllerBase
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>Success status</returns>
     [HttpDelete("{id}")]
+    [LegacyQuery("devicestatus")]
     [Authorize]
     [RequireScope(Scope.DevicesReadWrite)]
     [NightscoutEndpoint("/api/v1/devicestatus/:id")]
@@ -245,6 +260,7 @@ public class DeviceStatusController : ControllerBase
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>Number of deleted entries</returns>
     [HttpDelete]
+    [LegacyQuery("devicestatus")]
     [Authorize]
     [RequireScope(Scope.FullAccess)]
     [NightscoutEndpoint("/api/v1/devicestatus")]

@@ -4,6 +4,9 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using Nocturne.API.Services.Legacy;
+using Nocturne.API.Tests.Infrastructure;
+using Nocturne.Core.Contracts.Platform;
 using Nocturne.API.Controllers.V3;
 using Nocturne.Core.Contracts.DeviceStatuses;
 using Nocturne.Core.Contracts.Legacy;
@@ -46,7 +49,7 @@ public class UploaderIdBindingTests
                 new BulkWrite<DeviceStatus>(statuses, 0));
         var controller = WithContext(new DeviceStatusController(
             deviceStatuses.Object,
-            Mock.Of<IDocumentProcessingService>(),
+            new DocumentProcessingService(TimeProvider.System, NullLogger<DocumentProcessingService>.Instance),
             NullLogger<DeviceStatusController>.Instance));
 
         await controller.CreateDeviceStatus(Body(ids, """ "app":"AAPS","device":"openaps://phone" """));
@@ -58,22 +61,24 @@ public class UploaderIdBindingTests
 
     [Theory]
     [MemberData(nameof(KeyOrders))]
-    public async Task A_settings_record_is_identified_by_its_object_id(string ids)
+    public async Task A_settings_record_is_identified_by_its_key_alone(string ids)
     {
         var created = new List<Settings>();
         var repository = new Mock<ISettingsRepository>();
         repository
             .Setup(r => r.CreateSettingsAsync(It.IsAny<IEnumerable<Settings>>(), It.IsAny<CancellationToken>()))
             .Callback<IEnumerable<Settings>, CancellationToken>((s, _) => created.AddRange(s))
-            .ReturnsAsync([]);
+            .ReturnsAsync((IEnumerable<Settings> s, CancellationToken _) => s);
+        repository.Setup(r => r.GetSettingsTombstonesAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
         var controller = WithContext(new SettingsController(
             repository.Object,
             Mock.Of<IDocumentProcessingService>(),
             NullLogger<SettingsController>.Instance));
 
-        await controller.CreateSettings(Body(ids, """ "key":"units" """));
+        await controller.CreateSettings(Body(ids, """ "key":"units","app":"it","date":1792481008798 """));
 
-        created.Should().ContainSingle().Which.Id.Should().Be(ObjectId);
+        var settings = created.Should().ContainSingle().Subject;
+        (settings.Key, settings.Id).Should().Be(("units", null), "an _id beside the name of the document is another document's");
     }
 
     [Theory]
@@ -87,10 +92,10 @@ public class UploaderIdBindingTests
             .Callback<IEnumerable<Profile>, CancellationToken>((p, _) => created.AddRange(p))
             .ReturnsAsync((IEnumerable<Profile> p, CancellationToken _) => [.. p]);
         var controller = WithContext(new ProfileController(
-            Mock.Of<IProfileProjectionService>(),
+            ProfileProjectionDoubles.Empty(),
             writeService.Object,
             Mock.Of<IDocumentProcessingService>(),
-            NullLogger<ProfileController>.Instance));
+            NullLogger<ProfileController>.Instance, Mock.Of<ICollectionLastModifiedReader>()));
 
         await controller.CreateProfile(Body(ids, """ "defaultProfile":"Default" """));
 

@@ -20,7 +20,7 @@ describe("AidSystemUseCard", () => {
 
   it("writes the target as one range in the viewer's unit", async () => {
     glucoseUnits.current = "mmol";
-    render(AidSystemUseCard, {
+    await render(AidSystemUseCard, {
       props: {
         metrics: {
           ...metrics,
@@ -30,13 +30,11 @@ describe("AidSystemUseCard", () => {
       },
     });
 
-    await expect
-      .element(page.getByText("3.9–10.0 mmol/L", { exact: true }))
-      .toBeVisible();
+    await expect.element(page.getByText("3.9–10.0 mmol/L", { exact: true })).toBeVisible();
   });
 
   it("shows the metrics and no note when the time zone resolved", async () => {
-    render(AidSystemUseCard, { props: { metrics } });
+    await render(AidSystemUseCard, { props: { metrics } });
 
     await expect.element(page.getByText("Dexcom G7")).toBeVisible();
     await expect.element(page.getByText(/UTC days/)).not.toBeInTheDocument();
@@ -47,7 +45,9 @@ describe("AidSystemUseCard", () => {
     [TimeZoneUnavailableReason.LookupFailed, /The time zone of this data did not load/],
     [TimeZoneUnavailableReason.Unrecognised, /does not recognize the time zone/],
   ])("shows the metrics and the UTC note for %s", async (reason, cause) => {
-    render(AidSystemUseCard, { props: { metrics: { ...metrics, timeZoneUnavailableReason: reason } as AidSystemMetrics } });
+    await render(AidSystemUseCard, {
+      props: { metrics: { ...metrics, timeZoneUnavailableReason: reason } as AidSystemMetrics },
+    });
 
     await expect.element(page.getByText("Dexcom G7")).toBeVisible();
     await expect.element(page.getByText("Omnipod 5")).toBeVisible();
@@ -58,10 +58,12 @@ describe("AidSystemUseCard", () => {
   });
 
   it("says a range that ends before the visible hours has no data", async () => {
-    render(AidSystemUseCard, {
+    await render(AidSystemUseCard, {
       props: { metrics: { rangeOutsideHistory: true, historyWindowHours: 24 } as AidSystemMetrics },
     });
 
-    await expect.element(page.getByText(/The range that you selected ends before the last 24 hours/)).toBeVisible();
+    await expect
+      .element(page.getByText(/The range that you selected ends before the last 24 hours/))
+      .toBeVisible();
   });
 });

@@ -347,10 +347,7 @@ export function settingsMeanings(): Record<string, HelpSection[]> {
         "Linked accounts",
         "Each row is a Discord account linked to your Nocturne account. The label is the name that you type after /bg in Discord.",
       ],
-      [
-        "Default",
-        "The default link answers /bg when you type no label.",
-      ],
+      ["Default", "The default link answers /bg when you type no label."],
     ]),
     "/settings/connectors": items([
       [

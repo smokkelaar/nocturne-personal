@@ -59,6 +59,26 @@ public class TenantRepositoryTests : IDisposable
     }
 
     [Fact]
+    public async Task ADeletedTenantTakesItsImportsWithItAndLeavesThoseOfAnother()
+    {
+        var gone = await CreateAsync(new NewTenant("gone", "Gone"));
+        foreach (var tenant in new[] { gone, _tenant })
+        {
+            await using var seed = _db.CreateContext(tenant);
+            var source = new MigrationSourceEntity { Id = Guid.CreateVersion7(), TenantId = tenant, SourceIdentifier = "source" };
+            seed.MigrationSources.Add(source);
+            seed.MigrationRuns.Add(new MigrationRunEntity { Id = Guid.CreateVersion7(), TenantId = tenant, SourceId = source.Id });
+            await seed.SaveChangesAsync();
+        }
+
+        (await Tenants().DeleteAsync(gone, CancellationToken.None)).Should().BeTrue();
+
+        await using var db = _db.CreateContext(Guid.Empty);
+        (await db.MigrationSources.IgnoreQueryFilters().Select(s => s.TenantId).ToListAsync()).Should().Equal(_tenant);
+        (await db.MigrationRuns.IgnoreQueryFilters().Select(r => r.TenantId).ToListAsync()).Should().Equal(_tenant);
+    }
+
+    [Fact]
     public async Task TheSoleTenantIsTheOneActiveNonDemoTenantOrNothing()
     {
         (await Tenants().FindSoleTenantAsync(CancellationToken.None))!.Id.Should().Be(_tenant);
@@ -139,7 +159,8 @@ public class TenantRepositoryTests : IDisposable
         (await Tenants().ShareTokenHashExistsAsync("hash", CancellationToken.None)).Should().BeTrue();
         (await Tenants().ShareTokenHashExistsAsync("other", CancellationToken.None)).Should().BeFalse();
 
-        (await Tenants().RecordShareAccessAsync(_tenant, Now, CancellationToken.None)).Should().BeTrue();
+        (await Tenants().RecordShareAccessAsync(_tenant, "hash", Now, CancellationToken.None)).Should().BeTrue();
+        (await Tenants().RecordShareAccessAsync(_tenant, "other", Now.AddDays(1), CancellationToken.None)).Should().BeFalse();
         (await Tenants().GetAsync(_tenant, CancellationToken.None))!.ShareLastAccessedAt.Should().Be(Now);
 
         (await Tenants().SetShareTokenAsync(_tenant, ShareTokenState.Off, CancellationToken.None)).Should().BeTrue();
@@ -148,7 +169,7 @@ public class TenantRepositoryTests : IDisposable
         {
             ShareTokenHash = (string?)null, ShareTokenEncrypted = (string?)null, ShareTokenSetAt = (DateTime?)null,
         });
-        (await Tenants().RecordShareAccessAsync(Guid.CreateVersion7(), Now, CancellationToken.None)).Should().BeFalse();
+        (await Tenants().RecordShareAccessAsync(_tenant, "hash", Now, CancellationToken.None)).Should().BeFalse();
     }
 
     [Fact]

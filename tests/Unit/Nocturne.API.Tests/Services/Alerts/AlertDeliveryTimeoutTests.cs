@@ -49,6 +49,34 @@ public class AlertDeliveryTimeoutTests
     }
 
     [Fact]
+    public async Task Webhook_sender_takes_the_status_as_the_answer_and_does_not_read_the_body()
+    {
+        var sender = WebhookTestHarness.Sender(new AnswersWithABodyThatFails());
+
+        var failures = await sender.SendAsync([WebhookTestHarness.Url], "{}", null, CancellationToken.None);
+
+        failures.Should().BeEmpty();
+    }
+
+    private sealed class AnswersWithABodyThatFails : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage { Content = new FailingContent() });
+
+        private sealed class FailingContent : HttpContent
+        {
+            protected override Task SerializeToStreamAsync(Stream stream, System.Net.TransportContext? context) =>
+                throw new HttpRequestException("The body was read.");
+
+            protected override bool TryComputeLength(out long length)
+            {
+                length = 0;
+                return false;
+            }
+        }
+    }
+
+    [Fact]
     public async Task Webhook_sender_reports_a_target_that_does_not_answer_as_failed()
     {
         var sender = WebhookTestHarness.Sender(new NeverAnswers(), ShortLimit);
@@ -152,7 +180,7 @@ public class AlertDeliveryTimeoutTests
         var provider = ChatBot(new NeverAnswers(), ShortLimit);
 
         var send = () => provider.SendAsync(
-            Guid.NewGuid(), ChannelType.DiscordDm, "u1", Payload(), CancellationToken.None);
+            Guid.NewGuid(), ChannelType.DiscordDm, "u1", Payload(), ChatAlertRecipient.Unknown, CancellationToken.None);
 
         (await send.Should().ThrowAsync<TimeoutException>()).WithMessage("*did not answer*");
     }
@@ -164,7 +192,7 @@ public class AlertDeliveryTimeoutTests
         var provider = ChatBot(handler, null);
         using var cts = new CancellationTokenSource();
 
-        var send = provider.SendAsync(Guid.NewGuid(), ChannelType.DiscordDm, "u1", Payload(), cts.Token);
+        var send = provider.SendAsync(Guid.NewGuid(), ChannelType.DiscordDm, "u1", Payload(), ChatAlertRecipient.Unknown, cts.Token);
         await handler.Started;
         await cts.CancelAsync();
 
@@ -197,6 +225,43 @@ public class AlertDeliveryTimeoutTests
         var row = await seam.RowAsync();
         row.Status.Should().Be("failed");
         row.LastError.Should().Contain("did not answer");
+    }
+
+    [Fact]
+    public async Task A_fire_records_the_reason_the_chat_dispatch_route_refused_it_for()
+    {
+        var channel = new AlertRuleChannelSnapshot(
+            Guid.NewGuid(), Guid.NewGuid(), ChannelType.DiscordChannel, "123456789012345678", null, 0);
+        var seam = await SeamAsync(chatBot: new RefusesDispatch());
+
+        await seam.Service.DispatchAsync(seam.InstanceId, [channel], Payload(), CancellationToken.None);
+
+        var row = await seam.RowAsync();
+        row.Status.Should().Be("failed");
+        row.LastError.Should().Be("400: Invalid alert dispatch");
+    }
+
+    [Fact]
+    public async Task A_chat_dispatch_the_web_app_accepted_stays_pending_until_the_bot_reports_it()
+    {
+        var channel = new AlertRuleChannelSnapshot(
+            Guid.NewGuid(), Guid.NewGuid(), ChannelType.DiscordChannel, "123456789012345678", null, 0);
+        var seam = await SeamAsync(chatBot: new Scripted());
+
+        await seam.Service.DispatchAsync(seam.InstanceId, [channel], Payload(), CancellationToken.None);
+
+        var row = await seam.RowAsync();
+        (row.Status, row.DeliveredAt, row.LastError).Should().Be(("pending", null, null));
+    }
+
+    private sealed class RefusesDispatch : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.BadRequest)
+            {
+                Content = new StringContent("""{ "error": "Invalid alert dispatch" }"""),
+            });
     }
 
     private const string WebhookRequestSenderName = Nocturne.API.Services.Alerts.Webhooks.WebhookRequestSender.HttpClientName;
@@ -277,17 +342,24 @@ public class AlertDeliveryTimeoutTests
         }
     }
 
-    private static async Task<Seam> SeamAsync(TimeSpan? webhookTimeout = null, TimeSpan? chatBotTimeout = null)
+    private static async Task<Seam> SeamAsync(
+        TimeSpan? webhookTimeout = null, TimeSpan? chatBotTimeout = null, HttpMessageHandler? chatBot = null)
     {
         IDbContextFactory<NocturneDbContext> db = TestDbContextFactory.ForInMemoryDatabase($"delivery_timeout_{Guid.NewGuid()}", Tenant);
 
         var excursion = new AlertExcursionEntity
         {
-            Id = Guid.NewGuid(), TenantId = Tenant, AlertRuleId = Guid.NewGuid(), StartedAt = DateTime.UtcNow,
+            Id = Guid.NewGuid(),
+            TenantId = Tenant,
+            AlertRuleId = Guid.NewGuid(),
+            StartedAt = DateTime.UtcNow,
         };
         var instance = new AlertInstanceEntity
         {
-            Id = Guid.NewGuid(), TenantId = Tenant, AlertExcursionId = excursion.Id, TriggeredAt = DateTime.UtcNow,
+            Id = Guid.NewGuid(),
+            TenantId = Tenant,
+            AlertExcursionId = excursion.Id,
+            TriggeredAt = DateTime.UtcNow,
         };
         await using (var seed = await db.CreateDbContextAsync())
         {
@@ -301,7 +373,7 @@ public class AlertDeliveryTimeoutTests
                 WebhookTestHarness.Sender(new NeverAnswers(), webhookTimeout),
                 WebhookTestHarness.Encryption(),
                 NullLogger<WebhookProvider>.Instance))
-            .AddSingleton(ChatBot(new NeverAnswers(), chatBotTimeout))
+            .AddSingleton(ChatBot(chatBot ?? new NeverAnswers(), chatBotTimeout))
             .BuildServiceProvider();
 
         var service = DeliveryServices.Build(

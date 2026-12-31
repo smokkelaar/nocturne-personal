@@ -1108,4 +1108,156 @@ public class FindQueryTests
     }
 
     #endregion
+
+    private static readonly IReadOnlySet<string> DateFields = new HashSet<string> { "date", "created_at" };
+
+    [Theory]
+    [InlineData("find[date][$gte]=1&find[date][$lte]=2")]
+    [InlineData("find[date][$gt]=1&find[date][$lt]=2")]
+    [InlineData("find[date][$gte]=1&find[date][$lt]=2")]
+    [InlineData("find[date][$gt]=1&find[date][$lte]=2")]
+    [InlineData("find[created_at][$gte]=a&find[created_at][$lte]=b&find[type]=sgv")]
+    public void BoundsFromBothSides_IsTrueForALowerAndAnUpperBoundOnOneField(string find)
+    {
+        FindQuery.Parse(find).BoundsFromBothSides(DateFields).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("find[date][$gte]=1")]
+    [InlineData("find[date][$gt]=1")]
+    [InlineData("find[date][$lte]=2")]
+    [InlineData("find[date][$lt]=2")]
+    [InlineData("find[date][$gte]=1&find[date][$gt]=2")]
+    [InlineData("find[date][$lte]=1&find[date][$lt]=2")]
+    [InlineData("find[date][$gte]=1&find[created_at][$lte]=2")]
+    [InlineData("find[glucose][$gte]=1&find[glucose][$lte]=2")]
+    [InlineData("find[date][$eq]=1&find[date][$ne]=2")]
+    [InlineData("find[$or][0][date][$gte]=1&find[$or][0][date][$lte]=2")]
+    [InlineData("find[type]=sgv")]
+    [InlineData("")]
+    public void BoundsFromBothSides_IsFalseOtherwise(string find)
+    {
+        FindQuery.Parse(find).BoundsFromBothSides(DateFields).Should().BeFalse();
+    }
+
+    private static readonly string LongDevice = "rig-".PadRight(300, 'x');
+
+    [Theory]
+    [InlineData("find[device]={0}", true)]
+    [InlineData("find[device][$ne]={0}", false)]
+    [InlineData("find[device][$in][]={0}&find[device][$in][]=phone", true)]
+    [InlineData("find[device][$nin][]={0}&find[device][$nin][]=phone", false)]
+    [InlineData("find[$or][0][device]={0}&find[$or][1][device]=phone", true)]
+    [InlineData("""{"device":"{0}"}""", true)]
+    [InlineData("""{"device":{"$in":["{0}",null]}}""", true)]
+    [InlineData("""{"device":{"$nin":["{0}"]}}""", false)]
+    public void WithStoredDevice_ComparesALongNameAsARecordHoldsIt(string find, bool matches)
+    {
+        var query = FindQuery.Parse(find.Replace("{0}", LongDevice)).WithStoredDevice();
+
+        query.Matches(new { device = LongDevice[..256] }).Should().Be(matches);
+        query.Matches(new { device = "other" }).Should().Be(!matches);
+    }
+
+    [Theory]
+    [InlineData("find[device]={0}")]
+    [InlineData("find[device][$in][]={0}")]
+    public void WithStoredDevice_OfAQueryThatWasRead_ComparesTheStoredName(string find)
+    {
+        var query = FindQuery.Parse(find.Replace("{0}", LongDevice));
+        query.Matches(new { device = LongDevice }).Should().BeTrue();
+
+        query.WithStoredDevice().Matches(new { device = LongDevice[..256] }).Should().BeTrue();
+    }
+
+    [Fact]
+    public void WithStoredDevice_ChangesNoOtherFieldAndKeepsWhatTheQueryReads()
+    {
+        var query = FindQuery.Parse($"find[enteredBy]={LongDevice}&find[device]=phone&find[date][$gte]=5").OnlyValid().WithStoredDevice();
+
+        query.GetPushableEquality("enteredBy").Should().Be(LongDevice);
+        query.GetPushableEquality("device").Should().Be("phone");
+        query.FromMills.Should().Be(5);
+        query.IncludesDeletedWhenNamed.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("""{"created_at":{"$in":["2026-01-01T00:00:00Z"]}}""", true)]
+    [InlineData("""{"created_at":{"$in":[1767225600000]}}""", true)]
+    [InlineData("""{"created_at":{"$nin":1767225600000}}""", false)]
+    [InlineData("""{"date":{"$in":["2026-01-01T02:00:00+02:00", 5]}}""", true)]
+    [InlineData("""{"date":{"$in":["2026-01-02T00:00:00Z", 5]}}""", false)]
+    public void AListOnATimeField_ComparesEachValueAsAnInstant(string find, bool matches) =>
+        FindQuery.Parse(find).Matches(JsonSerializer.Deserialize<JsonElement>(
+            """{"created_at":"2026-01-01T00:00:00.000Z","date":1767225600000}""")).Should().Be(matches);
+
+    [Fact]
+    public void Matches_ManySlowPatterns_ShareOneBudget()
+    {
+        var clauses = Enumerable.Range(0, 100)
+            .Select(i => $$$"""{"notes":{"$regex":".*a[ab]{{{{200 + i}}}}c"}}""");
+        var query = FindQuery.Parse($$"""{"$or":[{{string.Join(',', clauses)}}]}""");
+        var random = new Random(1);
+        string Notes() => new(Enumerable.Range(0, 2_000).Select(_ => random.Next(2) == 0 ? 'a' : 'b').ToArray());
+        var rows = Enumerable.Range(0, 100).Select(_ => Doc($$"""{"notes":"{{Notes()}}"}""")).ToList();
+
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        foreach (var row in rows)
+            query.Matches(row).Should().BeFalse();
+
+        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(8));
+    }
+
+    [Fact]
+    public void Matches_ALongInList_CostsEachDocumentAboutTheSame()
+    {
+        var items = string.Join(',', Enumerable.Range(0, 100_000).Select(i => $"\"type {i}\""));
+        var query = FindQuery.Parse($$$"""{"eventType":{"$in":[{{{items}}}]}}""");
+        var last = Doc("""{"eventType":"type 99999"}""");
+        var none = Doc("""{"eventType":"Meal Bolus"}""");
+
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        for (var i = 0; i < 5_000; i++)
+        {
+            query.Matches(last).Should().BeTrue();
+            query.Matches(none).Should().BeFalse();
+        }
+
+        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
+    }
+
+    [Theory]
+    [InlineData("""{"v":{"$in":[1,2.5,3]}}""", """{"v":2.5}""", true)]
+    [InlineData("""{"v":{"$in":["1","2.5"]}}""", """{"v":2.5}""", true)]
+    [InlineData("""{"v":{"$in":[1,3]}}""", """{"v":2}""", false)]
+    [InlineData("""{"v":{"$in":[3,1,2]}}""", """{"v":2.0000000001}""", true)]
+    [InlineData("""{"v":{"$in":[true]}}""", """{"v":true}""", true)]
+    [InlineData("""{"v":{"$in":[true]}}""", """{"v":false}""", false)]
+    [InlineData("""{"v":{"$in":["a","b"]}}""", """{"v":"b"}""", true)]
+    [InlineData("""{"v":{"$in":["a","b"]}}""", """{"v":"B"}""", false)]
+    [InlineData("""{"v":{"$in":["2026-01-01T00:00:00Z"]}}""", """{"v":"2026-01-01T01:00:00+01:00"}""", true)]
+    [InlineData("""{"v":{"$nin":["a","b"]}}""", """{"v":"b"}""", false)]
+    [InlineData("""{"v":{"$nin":["a","b"]}}""", """{"v":"c"}""", true)]
+    [InlineData("find[v][$in]=a|2|true", """{"v":2}""", true)]
+    [InlineData("find[v][$in]=a|2|true", """{"v":true}""", true)]
+    [InlineData("find[v][$in]='a'|b", """{"v":"a"}""", true)]
+    public void Matches_InComparesEachKindOfValueAsEqDoes(string find, string document, bool matches) =>
+        FindQuery.Parse(find).Matches(Doc(document)).Should().Be(matches);
+
+    [Fact]
+    public void Until_ACancelledScan_EndsAtTheNextRow()
+    {
+        using var caller = new CancellationTokenSource();
+        var read = 0;
+
+        var scan = () => Enumerable.Range(0, 100).Until(caller.Token).Count(_ =>
+        {
+            if (++read == 3)
+                caller.Cancel();
+            return true;
+        });
+
+        scan.Should().Throw<OperationCanceledException>();
+        read.Should().Be(3);
+    }
 }

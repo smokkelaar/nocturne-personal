@@ -4,7 +4,6 @@ import type { UserDisplayPreferences } from "#lib/api/index.js";
 // Node env (browser=false): DOM/cookie I/O is skipped, so we exercise the pure
 // hydration mapping — the crux of the cross-device fix (server prefs -> store).
 vi.mock("$app/env", () => ({ browser: false, dev: false }));
-vi.mock("$app/navigation", () => ({}));
 vi.mock("$app/state", () => ({}));
 vi.mock("mode-watcher", () => ({
   setMode: vi.fn(),
@@ -162,13 +161,11 @@ describe("appearance-store preference sync", () => {
     expect(collected.chart?.showPoints).toBe(false);
   });
 
-  it("sends back an explicit energy unit but never the resolved one", () => {
-    applyPreferences({ energyUnit: "kJ", effectiveEnergyUnit: "kJ" });
+  it("replaces a unit this device held once the person follows their region again", () => {
+    applyPreferences({ energyUnit: "kJ" });
+    applyPreferences({ energyUnit: "" });
 
-    const collected = collectPreferences();
-
-    expect(collected.energyUnit).toBe("kJ");
-    expect(collected).not.toHaveProperty("effectiveEnergyUnit");
+    expect(collectPreferences().energyUnit).toBe("");
   });
 
   describe("hasStoredPreferences", () => {
@@ -178,8 +175,8 @@ describe("appearance-store preference sync", () => {
       expect(hasStoredPreferences({})).toBe(false);
     });
 
-    it("is false when the only value is the resolved energy unit", () => {
-      expect(hasStoredPreferences({ effectiveEnergyUnit: "kcal" })).toBe(false);
+    it("is false when every field is there without a value", () => {
+      expect(hasStoredPreferences({ glucoseUnits: undefined, energyUnit: undefined })).toBe(false);
     });
 
     it("is true when any value is present", () => {
@@ -232,8 +229,9 @@ describe("readCookieFrom", () => {
   });
 
   it("takes the newer of two same-name cookies, not the first", () => {
-    expect(readCookieFrom("nocturne-prefs=stale; nocturne-prefs=fresh", "nocturne-prefs"))
-      .toBe("fresh");
+    expect(readCookieFrom("nocturne-prefs=stale; nocturne-prefs=fresh", "nocturne-prefs")).toBe(
+      "fresh"
+    );
   });
 
   it("does not match a cookie whose name merely starts the same", () => {

@@ -49,24 +49,17 @@ public class UpdateBolusRequestValidatorTests
         result.ShouldHaveValidationErrorFor(x => x.Duration);
     }
 
-    [Fact]
-    public void SyncIdentifier_without_DataSource_fails()
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(0d, true)]
+    [InlineData(2.5, true)]
+    [InlineData(-0.1, false)]
+    [InlineData(2.6, false)]
+    public void The_part_given_at_once_is_from_0_to_the_insulin(double? immediate, bool valid)
     {
         var request = ValidRequest();
-        request.SyncIdentifier = "sync-1";
-        request.DataSource = null;
-        var result = _validator.TestValidate(request);
-        result.ShouldHaveValidationErrorFor(x => x.DataSource);
-    }
-
-    [Fact]
-    public void SyncIdentifier_with_DataSource_passes()
-    {
-        var request = ValidRequest();
-        request.SyncIdentifier = "sync-1";
-        request.DataSource = "loop";
-        var result = _validator.TestValidate(request);
-        result.ShouldNotHaveValidationErrorFor(x => x.DataSource);
+        request.ImmediateInsulin = immediate;
+        _validator.TestValidate(request).IsValid.Should().Be(valid);
     }
 
     [Fact]

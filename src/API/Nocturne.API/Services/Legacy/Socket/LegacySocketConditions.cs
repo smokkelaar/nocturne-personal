@@ -21,8 +21,9 @@ public sealed record LegacySocketPermissions(bool Read, bool Write, bool WriteTr
 {
     /// <summary>
     /// The scopes a collection checks a write against beyond <see cref="Write"/>
-    /// (<see cref="ILegacySocketCollection.PermitsAsync"/>): the granted scopes, or none for an
-    /// unauthenticated caller. Read only after <see cref="LegacySocketConditions.Refusal"/> has passed.
+    /// (<see cref="ILegacySocketCollection.Permits"/>, <see cref="ILegacySocketDocument.Permits"/>): the
+    /// granted scopes, or none for an unauthenticated caller. Read only after
+    /// <see cref="LegacySocketConditions.Refusal"/> has passed.
     /// </summary>
     public IReadOnlySet<string> WriteScopes { get; init; } = new HashSet<string>();
 
@@ -47,10 +48,12 @@ public static class LegacySocketConditions
 {
     public const string Treatments = "treatments";
 
+    public const string Profile = "profile";
+
     /// <summary>The collections a classic socket may write, as upstream's <c>supportedCollections</c> names them.</summary>
     public static readonly IReadOnlySet<string> Collections = new HashSet<string>(StringComparer.Ordinal)
     {
-        Treatments, "entries", "devicestatus", "profile", "food", "activity",
+        Treatments, "entries", "devicestatus", Profile, "food", "activity",
     };
 
     private static readonly IReadOnlyDictionary<string, string[]> DedupFields = new Dictionary<string, string[]>

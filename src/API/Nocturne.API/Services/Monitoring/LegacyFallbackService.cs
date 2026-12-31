@@ -123,8 +123,7 @@ internal sealed class LegacyFallbackService(
                             is { } fallback
                             ? await writer.CreateAsync(tx, unit, fallback.Spec, userId, withAlerts: true, token)
                             : null,
-                    async (tx, attempt, token) =>
-                        attempt is null || await ConsumableTrackerWriter.LandedAsync(tx, attempt, token),
+                    standsWithoutCheck: attempt => attempt is null,
                     ct);
             }
             catch (Exception ex) when (StoreFailure.Is(ex))
@@ -176,7 +175,8 @@ internal sealed class LegacyFallbackService(
             if (ConsumableTrackerSpecs.For(kind, devices) is not { } spec)
                 continue;
             var eventTypes = ConsumableTrackerSpecs.TriggerEventTypes(spec).ToArray();
-            if (await deviceEvents.GetLatestByEventTypesAsync(eventTypes, patientDeviceId: null, ct) is not { } latest)
+            if (await deviceEvents.GetLatestByEventTypesAsync(
+                    eventTypes, patientDeviceId: null, DeviceClockSkew.LatestCredible(now), ct) is not { } latest)
                 continue;
 
             var recentCount = LegacyFallbackRules.RequiresRepeatedEvents(kind)

@@ -1,6 +1,8 @@
 using FluentAssertions;
 using Nocturne.API.Services.SetupHub;
 using Nocturne.API.Services.SetupHub.Items;
+using Nocturne.Core.Contracts.SetupHub;
+using Nocturne.Core.Models;
 using Nocturne.Core.Models.SetupHub;
 using Nocturne.Infrastructure.Data;
 using Nocturne.Infrastructure.Data.Entities;
@@ -25,7 +27,7 @@ public class AboutItemTests
         _db.Tenants.Add(new TenantEntity { Id = TenantId, Slug = "own", DisplayName = "Own" });
         _db.SaveChanges();
         var factory = new TestNocturneDbContextFactory(_db);
-        _service = new SetupHubService(factory, new TenantRepository(factory), new TenantMembershipRepository(factory, AccountLinkRoutes.Off), [new AboutItem(factory)]);
+        _service = new SetupHubService(factory, new TenantRepository(factory), new TenantMembershipRepository(factory, AccountLinkRoutes.Off), [new AboutItem(factory)], SetupHubServiceTests.NoGaps());
     }
 
     private async Task<SetupHubItemState> StateAsync() =>
@@ -99,7 +101,7 @@ public class AboutItemTests
     {
         var act = () => _service.ConfirmAboutAsync(null, CancellationToken.None);
 
-        await act.Should().ThrowAsync<InvalidOperationException>();
+        await act.Should().ThrowAsync<ConflictRefusedException>().WithMessage("There is no patient record to confirm.");
     }
 
     [Fact]

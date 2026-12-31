@@ -12,9 +12,9 @@
   $effect(() => {
     if (!help?.open) return;
     const active = document.activeElement;
-    const book = Array.from(
-      document.querySelectorAll<HTMLElement>("[data-help-toggle]")
-    ).find((element) => element.getClientRects().length > 0);
+    const book = Array.from(document.querySelectorAll<HTMLElement>("[data-help-toggle]")).find(
+      (element) => element.getClientRects().length > 0
+    );
     const previous =
       active instanceof HTMLElement &&
       active !== document.body &&
@@ -24,8 +24,7 @@
         : book;
     return () => {
       void tick().then(() => {
-        if (!help.open && previous?.isConnected)
-          previous.focus({ preventScroll: true });
+        if (!help.open && previous?.isConnected) previous.focus({ preventScroll: true });
       });
     };
   });
@@ -37,8 +36,7 @@
     const rootOverflow = root.style.overflow;
     const gutter = root.style.scrollbarGutter;
     const { scrollX, scrollY } = window;
-    root.style.scrollbarGutter =
-      window.innerWidth > root.clientWidth ? "stable" : gutter;
+    root.style.scrollbarGutter = window.innerWidth > root.clientWidth ? "stable" : gutter;
     root.style.overflow = "hidden";
     body.style.overflow = "hidden";
     // Inner page/sidebar scrollers must not receive wheel or touch gestures either.
@@ -75,8 +73,7 @@
 
 <svelte:window
   onkeydown={(event) => {
-    if (help?.open && event.key === Key.Escape && !event.defaultPrevented)
-      help.open = false;
+    if (help?.open && event.key === Key.Escape && !event.defaultPrevented) help.open = false;
     if (help?.blocking && event.key === tabKey && !event.defaultPrevented) {
       // A higher-priority app dialog (for example an alert) owns its own focus.
       if (
@@ -98,16 +95,14 @@
       );
       if (!panel || !focusable.length) return;
       const active = document.activeElement;
-      const index =
-        active instanceof HTMLElement ? focusable.indexOf(active) : -1;
+      const index = active instanceof HTMLElement ? focusable.indexOf(active) : -1;
       event.preventDefault();
       const next =
         index < 0
           ? event.shiftKey
             ? focusable.length - 1
             : 0
-          : (index + (event.shiftKey ? -1 : 1) + focusable.length) %
-            focusable.length;
+          : (index + (event.shiftKey ? -1 : 1) + focusable.length) % focusable.length;
       focusable[next].focus({ preventScroll: true });
     }
   }}
@@ -123,23 +118,22 @@
         "[data-help-panel], [data-help-toggle], [data-help-navigation], [data-help-controls]"
       )
     ) {
-      document
-        .querySelector<HTMLElement>("[data-help-panel]")
-        ?.focus({ preventScroll: true });
+      document.querySelector<HTMLElement>("[data-help-panel]")?.focus({ preventScroll: true });
     }
   }}
 />
 
 <!-- Keep page controls and loaded data mounted while documentation replaces their view. -->
 <div
-  class={help?.open && help.layout === "page"
-    ? "page-stack"
-    : help?.open && help.layout === "alongside"
-      ? "alongside"
-      : "contents"}
-  style="--help-top: {help?.top ?? 64}px; --help-seam: {help?.seam ??
-    0}px; --help-opacity: {100 -
-    (help?.transparency ?? 22)}%; --help-blur: {help?.blur ?? 2}px"
+  class={
+    help?.open && help.layout === "page"
+      ? "page-stack"
+      : help?.open && help.layout === "alongside"
+        ? "alongside"
+        : "contents"
+  }
+  style="--help-top: {help?.top ?? 64}px; --help-seam: {help?.seam ?? 0}px; --help-opacity: {100 -
+  (help?.transparency ?? 22)}%; --help-blur: {help?.blur ?? 2}px"
 >
   <div
     inert={help?.blocking || (help?.open && help.layout === "page")}
@@ -154,10 +148,7 @@
         transition:fly={{
           x: help.seam,
           opacity: 1,
-          duration: window.matchMedia("(prefers-reduced-motion: reduce)")
-            .matches
-            ? 0
-            : 2000,
+          duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 2000,
         }}
       ></div>
     </div>

@@ -22,69 +22,72 @@ public class NightscoutCircuitBreakerTests
 
     private NightscoutCircuitBreaker CreateBreaker() => new(_time);
 
-    private static void Fail(NightscoutCircuitBreaker breaker, int times)
+    private static readonly Guid Tenant = Guid.NewGuid();
+    private static readonly Guid OtherTenant = Guid.NewGuid();
+
+    private static void Fail(NightscoutCircuitBreaker breaker, int times, Guid? tenant = null)
     {
         for (var i = 0; i < times; i++)
-            breaker.RecordFailure();
+            breaker.RecordFailure(tenant ?? Tenant);
     }
 
     [Fact]
-    public void IsOpen_IsFalse_WhenNothingHasFailed()
+    public void IsWriteBackOpen_IsFalse_WhenNothingHasFailed()
     {
-        CreateBreaker().IsOpen.Should().BeFalse();
+        CreateBreaker().IsWriteBackOpen(Tenant).Should().BeFalse();
     }
 
     [Fact]
-    public void IsOpen_IsFalse_OneFailureBelowThreshold()
+    public void IsWriteBackOpen_IsFalse_OneFailureBelowThreshold()
     {
         var sut = CreateBreaker();
 
         Fail(sut, FailureThreshold - 1);
 
-        sut.IsOpen.Should().BeFalse();
+        sut.IsWriteBackOpen(Tenant).Should().BeFalse();
     }
 
     [Fact]
-    public void IsOpen_IsTrue_AtExactlyThreshold()
+    public void IsWriteBackOpen_IsTrue_AtExactlyThreshold()
     {
         var sut = CreateBreaker();
 
         Fail(sut, FailureThreshold);
 
-        sut.IsOpen.Should().BeTrue();
+        sut.IsWriteBackOpen(Tenant).Should().BeTrue();
     }
 
     [Fact]
-    public void IsOpen_IsTrue_OneTickBeforeRecoveryTimeoutElapses()
+    public void IsWriteBackOpen_IsTrue_OneTickBeforeRecoveryTimeoutElapses()
     {
         var sut = CreateBreaker();
         Fail(sut, FailureThreshold);
 
         _time.Advance(RecoveryTimeout - TimeSpan.FromTicks(1));
 
-        sut.IsOpen.Should().BeTrue();
+        sut.IsWriteBackOpen(Tenant).Should().BeTrue();
     }
 
     [Fact]
-    public void IsOpen_IsFalse_AtExactlyRecoveryTimeout()
+    public void IsWriteBackOpen_IsFalse_AtExactlyRecoveryTimeout()
     {
         var sut = CreateBreaker();
         Fail(sut, FailureThreshold);
 
         _time.Advance(RecoveryTimeout);
 
-        sut.IsOpen.Should().BeFalse();
+        sut.IsWriteBackOpen(Tenant).Should().BeFalse();
     }
 
     [Fact]
-    public void IsOpen_IsFalse_AfterRecoveryTimeoutElapses()
+    public void IsWriteBackOpen_IsFalse_AfterRecoveryTimeoutElapses()
     {
         var sut = CreateBreaker();
         Fail(sut, FailureThreshold);
 
         _time.Advance(RecoveryTimeout + TimeSpan.FromSeconds(1));
 
-        sut.IsOpen.Should().BeFalse();
+        sut.IsWriteBackOpen(Tenant).Should().BeFalse();
     }
 
     [Fact]
@@ -93,9 +96,9 @@ public class NightscoutCircuitBreakerTests
         var sut = CreateBreaker();
         Fail(sut, FailureThreshold);
 
-        sut.RecordSuccess();
+        sut.RecordSuccess(Tenant);
 
-        sut.IsOpen.Should().BeFalse();
+        sut.IsWriteBackOpen(Tenant).Should().BeFalse();
     }
 
     [Fact]
@@ -103,15 +106,15 @@ public class NightscoutCircuitBreakerTests
     {
         var sut = CreateBreaker();
         Fail(sut, FailureThreshold);
-        sut.RecordSuccess();
+        sut.RecordSuccess(Tenant);
 
         // If the count had merely been masked by the time window, one more failure
         // would re-open the breaker. The full threshold must be reached again.
         Fail(sut, FailureThreshold - 1);
-        sut.IsOpen.Should().BeFalse();
+        sut.IsWriteBackOpen(Tenant).Should().BeFalse();
 
-        sut.RecordFailure();
-        sut.IsOpen.Should().BeTrue();
+        sut.RecordFailure(Tenant);
+        sut.IsWriteBackOpen(Tenant).Should().BeTrue();
     }
 
     [Fact]
@@ -120,17 +123,17 @@ public class NightscoutCircuitBreakerTests
         var sut = CreateBreaker();
         Fail(sut, FailureThreshold);
         _time.Advance(RecoveryTimeout);
-        sut.IsOpen.Should().BeFalse();
+        sut.IsWriteBackOpen(Tenant).Should().BeFalse();
 
         // The failure count is never decayed, so a single failed probe re-opens.
-        sut.RecordFailure();
-        sut.IsOpen.Should().BeTrue();
+        sut.RecordFailure(Tenant);
+        sut.IsWriteBackOpen(Tenant).Should().BeTrue();
 
         _time.Advance(RecoveryTimeout - TimeSpan.FromTicks(1));
-        sut.IsOpen.Should().BeTrue();
+        sut.IsWriteBackOpen(Tenant).Should().BeTrue();
 
         _time.Advance(TimeSpan.FromTicks(1));
-        sut.IsOpen.Should().BeFalse();
+        sut.IsWriteBackOpen(Tenant).Should().BeFalse();
     }
 
     [Fact]
@@ -140,12 +143,12 @@ public class NightscoutCircuitBreakerTests
         Fail(sut, FailureThreshold);
 
         _time.Advance(TimeSpan.FromSeconds(59));
-        sut.RecordFailure();
+        sut.RecordFailure(Tenant);
 
         // 60.5s after the breaker first opened, but only 1.5s after the newest failure.
         _time.Advance(TimeSpan.FromSeconds(1.5));
 
-        sut.IsOpen.Should().BeTrue();
+        sut.IsWriteBackOpen(Tenant).Should().BeTrue();
     }
 
     [Fact]
@@ -156,8 +159,8 @@ public class NightscoutCircuitBreakerTests
         _time.Advance(RecoveryTimeout);
 
         for (var i = 0; i < 50; i++)
-            sut.IsOpen.Should().BeFalse(
-                "this pins CURRENT behaviour, not desired behaviour: IsOpen is a pure "
+            sut.IsWriteBackOpen(Tenant).Should().BeFalse(
+                "this pins CURRENT behaviour, not desired behaviour: IsWriteBackOpen is a pure "
                 + "read, so nothing rations the half-open state to a single probe and "
                 + "every concurrent write-back is released at once when the window "
                 + "expires. Invert this if probe admission is ever added");
@@ -166,12 +169,60 @@ public class NightscoutCircuitBreakerTests
     [Fact]
     public void DefaultConstructor_UsesTheSystemClock_AndStaysClosedUntilThreshold()
     {
-        var sut = new NightscoutCircuitBreaker();
+        var sut = new NightscoutCircuitBreaker(TimeProvider.System);
 
         Fail(sut, FailureThreshold - 1);
-        sut.IsOpen.Should().BeFalse();
+        sut.IsWriteBackOpen(Tenant).Should().BeFalse();
 
-        sut.RecordFailure();
-        sut.IsOpen.Should().BeTrue();
+        sut.RecordFailure(Tenant);
+        sut.IsWriteBackOpen(Tenant).Should().BeTrue();
+    }
+
+    [Fact]
+    public void OneTenantsFailures_LeaveAnotherTenantsBreakerClosed()
+    {
+        var sut = CreateBreaker();
+
+        Fail(sut, FailureThreshold, Tenant);
+
+        sut.IsWriteBackOpen(Tenant).Should().BeTrue();
+        sut.IsWriteBackOpen(OtherTenant).Should().BeFalse();
+    }
+
+    [Fact]
+    public void FailuresOfTwoTenants_AreNotAddedTogether()
+    {
+        var sut = CreateBreaker();
+
+        Fail(sut, FailureThreshold - 1, Tenant);
+        Fail(sut, FailureThreshold - 1, OtherTenant);
+
+        sut.IsWriteBackOpen(Tenant).Should().BeFalse();
+        sut.IsWriteBackOpen(OtherTenant).Should().BeFalse();
+    }
+
+    [Fact]
+    public void ASuccess_OnlyClearsItsOwnTenant()
+    {
+        var sut = CreateBreaker();
+        Fail(sut, FailureThreshold, Tenant);
+        Fail(sut, FailureThreshold, OtherTenant);
+
+        sut.RecordSuccess(Tenant);
+
+        sut.IsWriteBackOpen(Tenant).Should().BeFalse();
+        sut.IsWriteBackOpen(OtherTenant).Should().BeTrue();
+    }
+
+    [Fact]
+    public void ASuccess_DropsTheFailureCountSoNoSmallerRunOpensTheBreaker()
+    {
+        var sut = CreateBreaker();
+
+        Fail(sut, FailureThreshold - 1);
+        sut.RecordSuccess(Tenant);
+        Fail(sut, FailureThreshold - 1);
+
+        sut.IsWriteBackOpen(Tenant).Should().BeFalse();
     }
 }

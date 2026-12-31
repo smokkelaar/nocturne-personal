@@ -17,6 +17,7 @@ namespace Nocturne.Connectors.FreeStyle.Configurations;
     ConnectorCategory.Cgm,
     "Connect to LibreView for CGM data",
     "FreeStyle Libre",
+    Manufacturer = "abbott", Relay = false,
     SupportsHistoricalSync = false,
     SupportsManualSync = true,
     SupportedDataTypes = [SyncDataType.Glucose, SyncDataType.DeviceEvents],
@@ -45,11 +46,11 @@ public class LibreLinkUpConnectorConfiguration : BaseConnectorConfiguration
     /// <summary>
     ///     LibreLinkUp region
     /// </summary>
-    [ConnectorProperty(ConnectorPropertyKey.Region, DefaultValue = "EU", AllowedValues = ["EU", "US", "AE", "AP", "AU", "CA", "DE", "FR", "JP"])]
+    [ConnectorProperty(ConnectorPropertyKey.Region, DefaultValue = "EU", AllowedValues = ["EU", "EU2", "US", "AE", "AP", "AU", "CA", "DE", "FR", "JP"])]
     public string Region { get; set; } = "EU";
 
     /// <summary>
-    ///     Patient ID for LibreLinkUp (for caregiver accounts)
+    ///     The LibreLinkUp patient id or full name of the person to read (for caregiver accounts)
     /// </summary>
     [ConnectorProperty(ConnectorPropertyKey.PatientId)]
     public string PatientId { get; set; } = string.Empty;

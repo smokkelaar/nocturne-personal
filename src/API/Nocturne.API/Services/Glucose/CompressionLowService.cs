@@ -1,12 +1,15 @@
 using Microsoft.Extensions.Logging;
+using Nocturne.API.Services.Profiles;
 using Nocturne.Core.Contracts.Identity;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Contracts.Notifications;
 using Nocturne.Core.Contracts.Profiles;
 using Nocturne.Core.Contracts.Treatments;
 using Nocturne.Core.Contracts.Glucose;
+using Nocturne.Core.Contracts.V4;
 using Nocturne.Core.Models;
 using Nocturne.Core.Contracts.Entries;
+using Nocturne.Core.Models.Configuration;
 using Nocturne.Infrastructure.Data;
 
 namespace Nocturne.API.Services.Glucose;
@@ -22,6 +25,7 @@ public class CompressionLowService : ICompressionLowService
 {
     private readonly ICompressionLowRepository _repository;
     private readonly IStateSpanService _stateSpanService;
+    private readonly IDataExclusionService _dataExclusions;
     private readonly IEntryService _entryService;
     private readonly ITreatmentService _treatmentService;
     private readonly IInAppNotificationService _notificationService;
@@ -35,6 +39,7 @@ public class CompressionLowService : ICompressionLowService
     public CompressionLowService(
         ICompressionLowRepository repository,
         IStateSpanService stateSpanService,
+        IDataExclusionService dataExclusions,
         IEntryService entryService,
         ITreatmentService treatmentService,
         IInAppNotificationService notificationService,
@@ -47,6 +52,7 @@ public class CompressionLowService : ICompressionLowService
     {
         _repository = repository;
         _stateSpanService = stateSpanService;
+        _dataExclusions = dataExclusions;
         _entryService = entryService;
         _treatmentService = treatmentService;
         _notificationService = notificationService;
@@ -68,6 +74,7 @@ public class CompressionLowService : ICompressionLowService
 
     public async Task<CompressionLowSuggestionWithEntries?> GetSuggestionWithEntriesAsync(
         Guid id,
+        bool withTreatments,
         CancellationToken cancellationToken = default)
     {
         var suggestion = await _repository.GetByIdAsync(id, cancellationToken);
@@ -77,8 +84,16 @@ public class CompressionLowService : ICompressionLowService
         // The overnight window is cut from the tenant's own bedtime and wake time, and a null
         // return from this method already means "no such suggestion".
         // <see cref="SettingsUnavailableException"/>.
-        var settings = await _uiSettingsService.GetSettingsAsync(cancellationToken)
-            ?? throw new SettingsUnavailableException("UI settings");
+        UISettingsConfiguration settings;
+        try
+        {
+            settings = await _uiSettingsService.GetSettingsAsync(cancellationToken);
+        }
+        catch (Exception ex) when (SettingsReadFailure.Is(ex))
+        {
+            _logger.LogWarning(ex, "UI settings could not be read for suggestion {SuggestionId}", id);
+            throw new SettingsUnavailableException("UI settings", ex);
+        }
 
         var window = await _nightWindowResolver.ResolveAsync(
             suggestion.NightOf, settings.DataQuality.SleepSchedule, cancellationToken);
@@ -91,9 +106,11 @@ public class CompressionLowService : ICompressionLowService
             cancellationToken: cancellationToken);
 
         // Get treatments for the window (boluses, temp basals, etc.)
-        var treatments = await _treatmentService.GetTreatmentsAsync(
-            find: $"{{\"mills\":{{\"$gte\":{window.WindowStart},\"$lte\":{window.WindowEnd}}}}}",
-            cancellationToken: cancellationToken);
+        var treatments = withTreatments
+            ? await _treatmentService.GetTreatmentsAsync(
+                find: $"{{\"mills\":{{\"$gte\":{window.WindowStart},\"$lte\":{window.WindowEnd}}}}}",
+                cancellationToken: cancellationToken)
+            : [];
 
         return new CompressionLowSuggestionWithEntries
         {
@@ -117,41 +134,60 @@ public class CompressionLowService : ICompressionLowService
         if (suggestion.Status != CompressionLowStatus.Pending)
             throw new InvalidOperationException($"Suggestion {id} is not pending");
 
-        // Create DataExclusion StateSpan
-        var stateSpan = new StateSpan
+        var metadata = new Dictionary<string, object>
         {
-            Category = StateSpanCategory.DataExclusion,
-            State = "CompressionLow",
-            StartTimestamp = startMills.ToUtcDateTime(),
-            EndTimestamp = endMills.ToUtcDateTime(),
-            Source = "compression-low-detection",
-            Metadata = new Dictionary<string, object>
-            {
-                ["Confidence"] = suggestion.Confidence,
-                ["DetectedAt"] = suggestion.CreatedAt,
-                ["SuggestionId"] = suggestion.Id.ToString()
-            }
+            ["Confidence"] = suggestion.Confidence,
+            ["DetectedAt"] = suggestion.CreatedAt,
+            ["SuggestionId"] = suggestion.Id.ToString()
         };
         if (demoSeed)
-            stateSpan.Metadata["DemoSeed"] = true;
+            metadata["DemoSeed"] = true;
 
-        var createdSpan = await _stateSpanService.UpsertStateSpanAsync(stateSpan, cancellationToken);
-
-        // Update suggestion
+        // The review is stored before the span: the spans of two acceptances at once are copies of one another, so a
+        // span that the later one made and deleted would take the other's with it. From here on the caller's token is
+        // not used, since a review with no span cannot be reviewed again.
         suggestion.Status = CompressionLowStatus.Accepted;
         suggestion.ReviewedAt = _time.GetUtcNow().ToUnixTimeMilliseconds();
-        suggestion.StateSpanId = Guid.TryParse(createdSpan.Id, out var spanId) ? spanId : null;
+        if (!await _repository.TryReviewAsync(suggestion, CancellationToken.None))
+            throw new InvalidOperationException($"Suggestion {id} is not pending");
 
-        await _repository.UpdateAsync(suggestion, cancellationToken);
+        StateSpan? createdSpan = null;
+        var completed = false;
+        try
+        {
+            createdSpan = await _dataExclusions.MarkAsync(
+                DataExclusionState.CompressionLow, startMills, endMills, "compression-low-detection",
+                demoSeed ? WriteOrigin.Backfill : WriteOrigin.Live, metadata, CancellationToken.None);
+            suggestion.StateSpanId = Guid.TryParse(createdSpan.Id, out var spanId) ? spanId : null;
+            completed = await _repository.CompleteAcceptanceAsync(suggestion, CancellationToken.None);
+        }
+        finally
+        {
+            if (!completed)
+                await WithdrawAcceptanceAsync(suggestion, createdSpan);
+        }
+
+        if (!completed)
+            throw new InvalidOperationException($"Suggestion {id} not found");
 
         // Check if we should archive the notification
-        await TryArchiveNotificationAsync(suggestion.NightOf, cancellationToken);
+        await TryArchiveNotificationAsync(suggestion.NightOf, CancellationToken.None);
 
         _logger.LogInformation(
             "Accepted compression low suggestion {SuggestionId}, created StateSpan {StateSpanId}",
             id, createdSpan.Id);
 
         return createdSpan;
+    }
+
+    /// <summary>Takes back an acceptance that could not be completed, so that the suggestion can be reviewed again.</summary>
+    private async Task WithdrawAcceptanceAsync(CompressionLowSuggestion suggestion, StateSpan? createdSpan)
+    {
+        if (createdSpan?.Id is { } unused)
+            await _stateSpanService.DeleteStateSpanAsync(unused, WriteOrigin.Live, CancellationToken.None);
+
+        (suggestion.Status, suggestion.ReviewedAt, suggestion.StateSpanId) = (CompressionLowStatus.Pending, null, null);
+        await _repository.CompleteAcceptanceAsync(suggestion, CancellationToken.None);
     }
 
     public async Task DismissSuggestionAsync(
@@ -168,7 +204,8 @@ public class CompressionLowService : ICompressionLowService
         suggestion.Status = CompressionLowStatus.Dismissed;
         suggestion.ReviewedAt = _time.GetUtcNow().ToUnixTimeMilliseconds();
 
-        await _repository.UpdateAsync(suggestion, cancellationToken);
+        if (!await _repository.TryReviewAsync(suggestion, cancellationToken))
+            throw new InvalidOperationException($"Suggestion {id} is not pending");
 
         // Check if we should archive the notification
         await TryArchiveNotificationAsync(suggestion.NightOf, cancellationToken);
@@ -189,6 +226,7 @@ public class CompressionLowService : ICompressionLowService
         {
             await _stateSpanService.DeleteStateSpanAsync(
                 suggestion.StateSpanId.Value.ToString(),
+                WriteOrigin.Live,
                 cancellationToken);
             _logger.LogInformation(
                 "Deleted StateSpan {StateSpanId} for suggestion {SuggestionId}",
@@ -285,7 +323,7 @@ public class CompressionLowService : ICompressionLowService
 
             await _notificationService.ArchiveBySourceAsync(
                 userId: ownerId,
-                type: InAppNotificationType.GlucoseCompressionLowReview.ToWireString(),
+                type: InAppNotificationType.GlucoseCompressionLowReview,
                 sourceId: CompressionLowDetectionService.NotificationSourceId(nightOf),
                 reason: NotificationArchiveReason.Completed,
                 cancellationToken: cancellationToken);

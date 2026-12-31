@@ -40,16 +40,34 @@ public class GlookoProfileMapper
         }
     }
 
+    /// <summary>The first pump of the response with a snapshot that maps to a profile, which owns the bare profile ids of a tenant that has none recorded. Null when none maps.</summary>
+    public string? FirstMappedPump(GlookoV3DeviceSettingsResponse response) =>
+        MapProfiles(response, null).Select(p => p.DeviceGuid).FirstOrDefault();
+
     /// <summary>
     ///     Transforms Glooko device settings into Nocturne Profile objects.
     ///     Each historical settings snapshot becomes a separate Profile.
     /// </summary>
-    public List<Profile> TransformDeviceSettingsToProfiles(GlookoV3DeviceSettingsResponse response)
+    /// <param name="response">The device settings the sync fetched.</param>
+    /// <param name="bareKeyOwner">The guid of the pump whose documents keep the bare id (<see cref="GlookoProfileIds"/>).</param>
+    public List<Profile> TransformDeviceSettingsToProfiles(GlookoV3DeviceSettingsResponse response, string? bareKeyOwner = null)
     {
-        var profiles = new List<Profile>();
+        var profiles = MapProfiles(response, bareKeyOwner).Select(p => p.Profile).ToList();
 
+        _logger.LogInformation(
+            "[{ConnectorSource}] Transformed {Count} profiles from device settings",
+            _connectorSource,
+            profiles.Count
+        );
+
+        return profiles;
+    }
+
+    private IEnumerable<(string DeviceGuid, Profile Profile)> MapProfiles(
+        GlookoV3DeviceSettingsResponse response, string? bareKeyOwner)
+    {
         if (response.DeviceSettings?.Pumps == null)
-            return profiles;
+            yield break;
 
         foreach (var (deviceGuid, settingsSnapshots) in NonNullDevices(response.DeviceSettings.Pumps))
         {
@@ -63,11 +81,10 @@ public class GlookoProfileMapper
                     continue;
                 }
 
+                Profile? profile;
                 try
                 {
-                    var profile = MapSettingsToProfile(settings, timestamp);
-                    if (profile != null)
-                        profiles.Add(profile);
+                    profile = MapSettingsToProfile(settings, timestamp, deviceGuid, bareKeyOwner);
                 }
                 catch (Exception ex) when (ConnectorFaults.IsMalformedRecord(ex))
                 {
@@ -78,17 +95,13 @@ public class GlookoProfileMapper
                         deviceGuid,
                         timestamp
                     );
+                    continue;
                 }
+
+                if (profile != null)
+                    yield return (deviceGuid, profile);
             }
         }
-
-        _logger.LogInformation(
-            "[{ConnectorSource}] Transformed {Count} profiles from device settings",
-            _connectorSource,
-            profiles.Count
-        );
-
-        return profiles;
     }
 
     /// <summary>
@@ -155,7 +168,7 @@ public class GlookoProfileMapper
             out var parsed) ? parsed : null;
     }
 
-    private Profile? MapSettingsToProfile(GlookoV3PumpSettings settings, string timestamp)
+    private Profile? MapSettingsToProfile(GlookoV3PumpSettings settings, string timestamp, string deviceGuid, string? bareKeyOwner)
     {
         if (settings.PumpProfilesBasal == null && settings.ProfilesBolus == null)
             return null;
@@ -192,29 +205,35 @@ public class GlookoProfileMapper
             }
 
         if (settings.ProfilesBolus != null)
+        {
+            var bolusProfiles = new Dictionary<string, ProfileData>();
+
             foreach (var bolusProfile in Records(settings.ProfilesBolus, "bolus profile"))
             {
                 if (bolusProfile.IsfSegments?.Data is { Length: > 0 })
                 {
                     var profileName = bolusProfile.IsfSegments.ProfileName ?? "Default";
-                    var profileData = GetOrCreateProfileData(store, profileName, settings);
+                    var profileData = GetOrCreateProfileData(bolusProfiles, profileName, settings);
                     profileData.Sens = MapSegmentsToTimeValues(Records(bolusProfile.IsfSegments.Data, "ISF segment"));
                 }
 
                 if (bolusProfile.InsulinToCarbRatioSegments?.Data is { Length: > 0 })
                 {
                     var profileName = bolusProfile.InsulinToCarbRatioSegments.ProfileName ?? "Default";
-                    var profileData = GetOrCreateProfileData(store, profileName, settings);
+                    var profileData = GetOrCreateProfileData(bolusProfiles, profileName, settings);
                     profileData.CarbRatio = MapSegmentsToTimeValues(Records(bolusProfile.InsulinToCarbRatioSegments.Data, "carb ratio segment"));
                 }
 
                 if (bolusProfile.TargetBgSegments?.Data is { Length: > 0 })
                 {
                     var profileName = bolusProfile.TargetBgSegments.ProfileName ?? "Default";
-                    var profileData = GetOrCreateProfileData(store, profileName, settings);
+                    var profileData = GetOrCreateProfileData(bolusProfiles, profileName, settings);
                     MapTargetBgSegments(profileData, Records(bolusProfile.TargetBgSegments.Data, "target BG segment"));
                 }
             }
+
+            GlookoBolusProfiles.Apply(store, bolusProfiles, _logger, _connectorSource);
+        }
 
         if (store.Count == 0)
             return null;
@@ -226,7 +245,7 @@ public class GlookoProfileMapper
 
         return new Profile
         {
-            Id = LegacyIds.Of(mills),
+            Id = GlookoProfileIds.Of(mills, deviceGuid, bareKeyOwner),
             DefaultProfile = defaultProfile,
             StartDate = IsoTimestamp.Format(syncTime),
             Mills = mills,
@@ -258,27 +277,23 @@ public class GlookoProfileMapper
 
     private static List<TimeValue> MapSegmentsToTimeValues(IReadOnlyList<GlookoV3SegmentData> segments)
     {
-        var timeValues = new List<TimeValue>();
-
-        foreach (var segment in segments)
-        {
-            // Filter out zero-duration segments (sometimes Glooko returns duplicates)
-            if (segment.Duration <= 0 && segments.Count > 1)
-                continue;
-
-            var tv = HoursToTimeValue(segment.SegmentStart, segment.Value);
-            timeValues.Add(tv);
-        }
-
-        return timeValues;
+        return [.. WithLength(segments, segment => segment.Duration)
+            .Select(segment => HoursToTimeValue(segment.SegmentStart, segment.Value))];
     }
+
+    /// <summary>
+    ///     The segments with a length: Glooko sometimes sends a segment twice, once with none. When none has a length,
+    ///     the lengths tell nothing and every segment counts.
+    /// </summary>
+    private static IEnumerable<T> WithLength<T>(IReadOnlyList<T> segments, Func<T, double> duration) =>
+        segments.Any(segment => duration(segment) > 0) ? segments.Where(segment => duration(segment) > 0) : segments;
 
     private static void MapTargetBgSegments(ProfileData profileData, IReadOnlyList<GlookoV3TargetBgSegmentData> segments)
     {
         var targetLow = new List<TimeValue>();
         var targetHigh = new List<TimeValue>();
 
-        foreach (var segment in segments)
+        foreach (var segment in WithLength(segments, segment => segment.Duration))
         {
             // When valueLow/valueHigh are 0, Glooko uses the single "value" as the target
             var low = segment.ValueLow > 0 ? segment.ValueLow : segment.Value;

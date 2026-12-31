@@ -7,7 +7,10 @@ using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Nocturne.API.Services.Auth;
+using Nocturne.API.Tests.Infrastructure;
 using Nocturne.Core.Contracts.Auth;
+using Nocturne.Core.Contracts.Multitenancy;
+using Nocturne.Core.Models;
 using Nocturne.Core.Models.Authorization;
 using Nocturne.Infrastructure.Data;
 using Nocturne.Infrastructure.Data.Entities;
@@ -21,10 +24,13 @@ public class GuestLinkServiceTests : IDisposable
     private readonly NocturneDbContext _dbContext;
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
     private readonly GuestSessionCacheService _sessionCache;
+    private readonly LinkMaker _maker = new();
     private readonly GuestLinkService _service;
     private readonly Guid _tenantId = Guid.CreateVersion7();
     private readonly Guid _dataOwnerId = Guid.CreateVersion7();
     private readonly Guid _creatorId = Guid.CreateVersion7();
+
+    private CredentialMaker Creator(DateTime? accessEndsAt) => new(_creatorId, accessEndsAt, ReadAsMember: false);
 
     private static IReadOnlySet<string> Unbounded() =>
         new HashSet<string>(StringComparer.Ordinal) { Scope.FullAccess };
@@ -48,17 +54,102 @@ public class GuestLinkServiceTests : IDisposable
         _sessionCache = new GuestSessionCacheService(new MemoryCache(new MemoryCacheOptions()));
 
         _service = new GuestLinkService(
-            _dbContext.AsFactory(), new OAuthGrantRepository(_dbContext.AsFactory()),
+            _dbContext.AsFactory(), new OAuthGrantRepository(_dbContext.AsFactory()), _maker.Members,
             _sessionCache,
             new GrantRevocationService(_sessionCache, new MemoryCache(new MemoryCacheOptions())),
             _time,
             NullLogger<GuestLinkService>.Instance);
     }
 
+    private async Task<Guid> ActivatedAsync(params string[] scopes)
+    {
+        var created = await _service.CreateGuestLinkAsync(
+            _dataOwnerId, Creator(null), "Follows", "https://example.com", Unbounded(), scopes);
+        (await _service.ActivateAsync(created.Code, null, null)).Success.Should().BeTrue();
+        return created.Info.Id;
+    }
+
+    [Fact]
+    public async Task ALinkShowsNoMoreThanItsMakerMayGiveNow()
+    {
+        var link = await ActivatedAsync(Scope.GlucoseRead, Scope.TreatmentsRead);
+        var ends = _time.GetUtcNow().UtcDateTime.AddHours(3);
+
+        _maker.Holds([Scope.GlucoseReadWrite, Scope.MembersInvite], limitTo24Hours: true, endsAt: ends);
+
+        var session = (await _service.ValidateSessionAsync(link))!;
+        session.Scopes.Should().Equal(Scope.GlucoseRead);
+        session.LimitTo24Hours.Should().BeTrue();
+        session.ExpiresAt.Should().Be(ends);
+    }
+
+    [Fact]
+    public async Task ALinkIsAsItWasMadeWhileItsMakerHoldsAsMuch()
+    {
+        var link = await ActivatedAsync(Scope.GlucoseRead, Scope.TreatmentsRead);
+        var made = (await _service.ValidateSessionAsync(link))!;
+
+        _maker.Holds([Scope.FullAccess]);
+
+        var session = (await _service.ValidateSessionAsync(link))!;
+        session.Scopes.Should().BeEquivalentTo(made.Scopes);
+        session.LimitTo24Hours.Should().BeFalse();
+        session.ExpiresAt.Should().Be(made.ExpiresAt);
+    }
+
+    [Fact]
+    public async Task ALinkShowsMoreAgainWhenItsMakerDoes()
+    {
+        var link = await ActivatedAsync(Scope.GlucoseRead, Scope.TreatmentsRead);
+        _maker.Holds([Scope.GlucoseRead]);
+        (await _service.ValidateSessionAsync(link))!.Scopes.Should().Equal(Scope.GlucoseRead);
+
+        _maker.Holds([Scope.GlucoseRead, Scope.TreatmentsRead]);
+
+        (await _service.ValidateSessionAsync(link))!.Scopes.Should().BeEquivalentTo([Scope.GlucoseRead, Scope.TreatmentsRead]);
+    }
+
+    public static TheoryData<string> MakersWithNothingToGive() => ["no-account", "no-membership", "inactive", "team-only", "other-category"];
+
+    [Theory]
+    [MemberData(nameof(MakersWithNothingToGive))]
+    public async Task ALinkOfAMakerWithNothingToGiveShowsNothing(string maker)
+    {
+        var link = await ActivatedAsync(Scope.GlucoseRead);
+        var unopened = await _service.CreateGuestLinkAsync(
+            _dataOwnerId, Creator(null), "Unopened", "https://example.com", Unbounded(), [Scope.GlucoseRead]);
+        var full = new TenantMemberAccess(new HashSet<string> { Scope.FullAccess }, false, null);
+        switch (maker)
+        {
+            case "no-account":
+                _maker.Is(null);
+                break;
+            case "no-membership":
+                _maker.Is(new SubjectMembershipRead(false, true, SubjectKind.Local, null));
+                break;
+            case "inactive":
+                _maker.Holds([Scope.FullAccess], isActive: false);
+                break;
+            case "team-only":
+                _maker.Is(new SubjectMembershipRead(
+                    false, true, SubjectKind.Local, new TenantMembershipFacts(Guid.NewGuid(), full, Direct: null, null)));
+                break;
+            default:
+                _maker.Holds([Scope.TherapyRead]);
+                break;
+        }
+
+        (await _service.ValidateSessionAsync(link)).Should().BeNull();
+        (await _service.ActivateAsync(unopened.Code, null, null)).Success.Should().BeFalse();
+
+        _maker.Holds([Scope.GlucoseRead]);
+        (await _service.ActivateAsync(unopened.Code, null, null)).Success.Should().BeTrue("the refusal left the code unused");
+    }
+
     [Fact]
     public async Task CreateGuestLink_ReturnsCodeAndInfo()
     {
-        var result = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Test Link", "https://example.com", Unbounded(), null);
+        var result = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Test Link", "https://example.com", Unbounded());
 
         result.Code.Should().MatchRegex(@"^[A-Z2-9]{3}-[A-Z2-9]{4}$");
         result.FullUrl.Should().StartWith("https://example.com/guest/");
@@ -73,7 +164,7 @@ public class GuestLinkServiceTests : IDisposable
         var creatorAccessEndsAt = _time.GetUtcNow().UtcDateTime.AddHours(6);
 
         var result = await _service.CreateGuestLinkAsync(
-            _dataOwnerId, _creatorId, "Capped", "https://example.com", Unbounded(), expiresNoLaterThan: creatorAccessEndsAt);
+            _dataOwnerId, Creator(creatorAccessEndsAt), "Capped", "https://example.com", Unbounded());
 
         result.Info.ExpiresAt.Should().Be(creatorAccessEndsAt);
     }
@@ -82,7 +173,7 @@ public class GuestLinkServiceTests : IDisposable
     public async Task CreateGuestLink_keepsItsLifetimeWhenTheCreatorsAccessEndsLater()
     {
         var result = await _service.CreateGuestLinkAsync(
-            _dataOwnerId, _creatorId, "Uncapped", "https://example.com", Unbounded(), expiresNoLaterThan: _time.GetUtcNow().UtcDateTime.AddDays(30));
+            _dataOwnerId, Creator(_time.GetUtcNow().UtcDateTime.AddDays(30)), "Uncapped", "https://example.com", Unbounded());
 
         result.Info.ExpiresAt.Should().Be(_time.GetUtcNow().UtcDateTime.AddHours(48));
     }
@@ -90,7 +181,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task CreateGuestLink_StoresHashNotPlaintext()
     {
-        var result = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Hash Test", "https://example.com", Unbounded(), null);
+        var result = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Hash Test", "https://example.com", Unbounded());
 
         var grant = await _dbContext.OAuthGrants
             .IgnoreQueryFilters()
@@ -109,10 +200,10 @@ public class GuestLinkServiceTests : IDisposable
     public async Task CreateGuestLink_RejectsWriteScopes()
     {
         var act = () => _service.CreateGuestLinkAsync(
-            _dataOwnerId, _creatorId, "Bad Scopes", "https://example.com",
-            Unbounded(), null, [Scope.GlucoseReadWrite]);
+            _dataOwnerId, Creator(null), "Bad Scopes", "https://example.com",
+            Unbounded(), [Scope.GlucoseReadWrite]);
 
-        await act.Should().ThrowAsync<ArgumentException>()
+        await act.Should().ThrowAsync<InputRefusedException>()
             .WithMessage("*not allowed*");
     }
 
@@ -128,12 +219,12 @@ public class GuestLinkServiceTests : IDisposable
     public async Task CreateGuestLink_RejectsTenantAdministrationScopes(string scope)
     {
         var act = () => _service.CreateGuestLinkAsync(
-            _dataOwnerId, _creatorId, "Admin Scopes", "https://example.com", Unbounded(), null, [scope]);
+            _dataOwnerId, Creator(null), "Admin Scopes", "https://example.com", Unbounded(), [scope]);
 
         // An administration atom is absent from ValidRequestScopes, so the recognised-scope guard
         // rejects it before the guest cap is consulted. Either guard is a correct rejection, so the
         // assertion accepts both rather than pinning one wording.
-        await act.Should().ThrowAsync<ArgumentException>()
+        await act.Should().ThrowAsync<InputRefusedException>()
             .Where(e => e.Message.Contains("not a recognised scope")
                         || e.Message.Contains("not allowed for guest links"));
     }
@@ -143,19 +234,19 @@ public class GuestLinkServiceTests : IDisposable
     {
         for (var i = 0; i < 5; i++)
         {
-            await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, $"Link {i}", "https://example.com", Unbounded(), null);
+            await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), $"Link {i}", "https://example.com", Unbounded());
         }
 
-        var act = () => _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Link 6", "https://example.com", Unbounded(), null);
+        var act = () => _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Link 6", "https://example.com", Unbounded());
 
-        await act.Should().ThrowAsync<InvalidOperationException>()
+        await act.Should().ThrowAsync<InputRefusedException>()
             .WithMessage("*Maximum*5*");
     }
 
     [Fact]
     public async Task CreateGuestLink_DefaultScopes_AreReadOnly()
     {
-        var result = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Defaults", "https://example.com", Unbounded(), null);
+        var result = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Defaults", "https://example.com", Unbounded());
 
         result.Info.Scopes.Should().BeEquivalentTo(
             Scope.HealthReadExpansion
@@ -195,8 +286,8 @@ public class GuestLinkServiceTests : IDisposable
         var creator = new HashSet<string> { Scope.GlucoseRead, Scope.SharingGuest };
 
         var act = () => _service.CreateGuestLinkAsync(
-            _dataOwnerId, _creatorId, "Too Wide", "https://example.com",
-            creatorScopes: creator, expiresNoLaterThan: null, scopes: [Scope.TreatmentsRead]);
+            _dataOwnerId, Creator(null), "Too Wide", "https://example.com",
+            creatorScopes: creator, scopes: [Scope.TreatmentsRead]);
 
         var thrown = await act.Should().ThrowAsync<GrantCeilingViolationException>();
         thrown.Which.Violation.Code.Should().Be(GrantCeilingViolation.ExceedsGranter);
@@ -210,7 +301,7 @@ public class GuestLinkServiceTests : IDisposable
         var creator = new HashSet<string> { Scope.GlucoseRead, Scope.SharingGuest };
 
         var result = await _service.CreateGuestLinkAsync(
-            _dataOwnerId, _creatorId, "Narrowed", "https://example.com", creatorScopes: creator, null);
+            _dataOwnerId, Creator(null), "Narrowed", "https://example.com", creatorScopes: creator);
 
         result.Info.Scopes.Should().BeEquivalentTo([Scope.GlucoseRead]);
         result.Info.Scopes.Should().NotContain(Scope.HealthRead);
@@ -223,7 +314,7 @@ public class GuestLinkServiceTests : IDisposable
         var creator = new HashSet<string> { Scope.SharingGuest };
 
         var act = () => _service.CreateGuestLinkAsync(
-            _dataOwnerId, _creatorId, "Empty", "https://example.com", creatorScopes: creator, null);
+            _dataOwnerId, Creator(null), "Empty", "https://example.com", creatorScopes: creator);
 
         var thrown = await act.Should().ThrowAsync<GrantCeilingViolationException>();
         thrown.Which.Violation.Code.Should().Be(GrantCeilingViolation.ExceedsGranter);
@@ -235,8 +326,8 @@ public class GuestLinkServiceTests : IDisposable
         var creator = new HashSet<string>(Scope.HealthReadExpansion, StringComparer.Ordinal);
 
         var result = await _service.CreateGuestLinkAsync(
-            _dataOwnerId, _creatorId, "Alias", "https://example.com",
-            creatorScopes: creator, expiresNoLaterThan: null, scopes: [Scope.HealthRead]);
+            _dataOwnerId, Creator(null), "Alias", "https://example.com",
+            creatorScopes: creator, scopes: [Scope.HealthRead]);
 
         var grant = await _dbContext.OAuthGrants
             .IgnoreQueryFilters()
@@ -247,7 +338,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task ActivateAsync_ValidCode_ReturnsSession()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Activate Me", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Activate Me", "https://example.com", Unbounded());
 
         var result = await _service.ActivateAsync(created.Code, "1.2.3.4", "TestAgent");
 
@@ -260,7 +351,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task ActivateAsync_AlreadyActivated_Fails()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "One-Time", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "One-Time", "https://example.com", Unbounded());
         await _service.ActivateAsync(created.Code, "1.2.3.4", "Agent1");
 
         var result = await _service.ActivateAsync(created.Code, "5.6.7.8", "Agent2");
@@ -281,7 +372,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task ActivateAsync_RecordsIpAndUserAgent()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "IP Test", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "IP Test", "https://example.com", Unbounded());
         await _service.ActivateAsync(created.Code, "10.0.0.1", "Mozilla/5.0");
 
         var grant = await _dbContext.OAuthGrants
@@ -299,7 +390,7 @@ public class GuestLinkServiceTests : IDisposable
     public async Task CreateGuestLink_HistoryLimit_IsStoredAndCarriedIntoTheSession(bool limitTo24Hours)
     {
         var created = await _service.CreateGuestLinkAsync(
-            _dataOwnerId, _creatorId, "Clamp Test", "https://example.com", Unbounded(), null, limitTo24Hours: limitTo24Hours);
+            _dataOwnerId, Creator(null), "Clamp Test", "https://example.com", Unbounded(), limitTo24Hours: limitTo24Hours);
 
         var grant = await _dbContext.OAuthGrants.IgnoreQueryFilters().FirstAsync(g => g.Id == created.Info.Id);
         grant.LimitTo24Hours.Should().Be(limitTo24Hours);
@@ -312,7 +403,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task ValidateSessionAsync_ActiveGrant_ReturnsInfo()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Session Test", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Session Test", "https://example.com", Unbounded());
         await _service.ActivateAsync(created.Code, "1.2.3.4", "Agent");
 
         var session = await _service.ValidateSessionAsync(created.Info.Id);
@@ -326,7 +417,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task ValidateSessionAsync_ReadsTheInjectedClock_ExpiringTheLinkAtItsStatedTime()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Clock Test", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Clock Test", "https://example.com", Unbounded());
         await _service.ActivateAsync(created.Code, "1.2.3.4", "Agent");
         created.Info.ExpiresAt.Should().Be(_time.GetUtcNow().UtcDateTime.AddHours(48));
 
@@ -340,7 +431,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task ValidateSessionAsync_RevokedGrant_ReturnsNull()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Revoke Test", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Revoke Test", "https://example.com", Unbounded());
         await _service.ActivateAsync(created.Code, "1.2.3.4", "Agent");
         await _service.RevokeAsync(created.Info.Id, _dataOwnerId);
 
@@ -359,7 +450,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task ValidateSessionAsync_CappedGrant_ValidUntilItsNewExpiryThenNull()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Cap Test", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Cap Test", "https://example.com", Unbounded());
         await _service.ActivateAsync(created.Code, "1.2.3.4", "Agent");
         var newExpiry = _time.GetUtcNow().UtcDateTime.AddHours(1);
 
@@ -376,7 +467,7 @@ public class GuestLinkServiceTests : IDisposable
     public async Task ValidateSessionAsync_CapDoesNotLengthenALinkThatEndsSooner()
     {
         var soon = _time.GetUtcNow().UtcDateTime.AddMinutes(10);
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Short Test", "https://example.com", Unbounded(), soon);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(soon), "Short Test", "https://example.com", Unbounded());
         await _service.ActivateAsync(created.Code, "1.2.3.4", "Agent");
 
         await CapAsync(_time.GetUtcNow().UtcDateTime.AddDays(5));
@@ -387,7 +478,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task ValidateSessionAsync_CarriesGrantTenant()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Tenant Test", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Tenant Test", "https://example.com", Unbounded());
         await _service.ActivateAsync(created.Code, "1.2.3.4", "Agent");
 
         var session = await _service.ValidateSessionAsync(created.Info.Id);
@@ -399,7 +490,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task ActivateAsync_SessionCarriesGrantTenant()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Tenant Activate", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Tenant Activate", "https://example.com", Unbounded());
 
         var result = await _service.ActivateAsync(created.Code, "1.2.3.4", "Agent");
 
@@ -409,7 +500,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task DismissAsync_EvictsCachedSession()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Evict On Dismiss", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Evict On Dismiss", "https://example.com", Unbounded());
         var activation = await _service.ActivateAsync(created.Code, "1.2.3.4", "Agent");
         await _service.RevokeAsync(created.Info.Id, _dataOwnerId);
         _sessionCache.Set(_tenantId, created.Info.Id, activation.Session);
@@ -422,7 +513,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task RevokeAsync_DifferentSubject_Fails()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Not Yours", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Not Yours", "https://example.com", Unbounded());
         var strangerId = Guid.CreateVersion7();
 
         var result = await _service.RevokeAsync(created.Info.Id, strangerId);
@@ -438,7 +529,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task RevokeAsync_Creator_CanRevoke()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Creator Revoke", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Creator Revoke", "https://example.com", Unbounded());
 
         var result = await _service.RevokeAsync(created.Info.Id, _creatorId);
 
@@ -453,7 +544,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task DismissAsync_RevokedLink_SetsDismissedAt()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Revoked Dismiss", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Revoked Dismiss", "https://example.com", Unbounded());
         await _service.RevokeAsync(created.Info.Id, _dataOwnerId);
 
         var result = await _service.DismissAsync(created.Info.Id, _dataOwnerId);
@@ -469,7 +560,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task DismissAsync_AtTheExpiryBoundary_SetsDismissedAt()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Expired Dismiss", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Expired Dismiss", "https://example.com", Unbounded());
 
         _time.Advance(TimeSpan.FromHours(48));
 
@@ -486,7 +577,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task DismissAsync_ActiveLink_ReturnsFalse()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Active No Dismiss", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Active No Dismiss", "https://example.com", Unbounded());
         await _service.ActivateAsync(created.Code, "1.2.3.4", "Agent");
 
         var result = await _service.DismissAsync(created.Info.Id, _dataOwnerId);
@@ -502,7 +593,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task DismissAsync_PendingLink_ReturnsFalse()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Pending No Dismiss", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Pending No Dismiss", "https://example.com", Unbounded());
 
         var result = await _service.DismissAsync(created.Info.Id, _dataOwnerId);
 
@@ -517,7 +608,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task DismissAsync_WrongOwner_ReturnsFalse()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Wrong Owner Dismiss", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Wrong Owner Dismiss", "https://example.com", Unbounded());
         await _service.RevokeAsync(created.Info.Id, _dataOwnerId);
         var strangerId = Guid.CreateVersion7();
 
@@ -540,7 +631,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task HasRedeemableCodeAsync_UnusedLink_ReturnsTrue()
     {
-        await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Unused", "https://example.com", Unbounded(), null);
+        await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Unused", "https://example.com", Unbounded());
 
         (await _service.HasRedeemableCodeAsync()).Should().BeTrue();
     }
@@ -548,7 +639,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task HasRedeemableCodeAsync_ActivatedLink_ReturnsFalse()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Used", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Used", "https://example.com", Unbounded());
         await _service.ActivateAsync(created.Code, "1.2.3.4", "Agent");
 
         (await _service.HasRedeemableCodeAsync()).Should().BeFalse();
@@ -557,7 +648,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task HasRedeemableCodeAsync_RevokedLink_ReturnsFalse()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Revoked", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Revoked", "https://example.com", Unbounded());
         await _service.RevokeAsync(created.Info.Id, _dataOwnerId);
 
         (await _service.HasRedeemableCodeAsync()).Should().BeFalse();
@@ -566,7 +657,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task HasRedeemableCodeAsync_ExpiredLink_ReturnsFalse()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Expired", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Expired", "https://example.com", Unbounded());
         var grant = await _dbContext.OAuthGrants
             .IgnoreQueryFilters()
             .FirstAsync(g => g.Id == created.Info.Id);
@@ -595,7 +686,7 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task HasRedeemableCodeAsync_OtherTenantsLink_ReturnsFalse()
     {
-        await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Tenant A", "https://example.com", Unbounded(), null);
+        await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Tenant A", "https://example.com", Unbounded());
 
         _dbContext.TenantId = Guid.CreateVersion7();
 
@@ -605,11 +696,11 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task GetGuestLinksAsync_ExcludesDismissedByDefault()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Dismissed Link", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Dismissed Link", "https://example.com", Unbounded());
         await _service.RevokeAsync(created.Info.Id, _dataOwnerId);
         await _service.DismissAsync(created.Info.Id, _dataOwnerId);
 
-        var undismissed = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Visible Link", "https://example.com", Unbounded(), null);
+        var undismissed = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Visible Link", "https://example.com", Unbounded());
 
         var links = await _service.GetGuestLinksAsync(_dataOwnerId);
 
@@ -620,11 +711,11 @@ public class GuestLinkServiceTests : IDisposable
     [Fact]
     public async Task GetGuestLinksAsync_IncludesDismissedWhenRequested()
     {
-        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Dismissed Link 2", "https://example.com", Unbounded(), null);
+        var created = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Dismissed Link 2", "https://example.com", Unbounded());
         await _service.RevokeAsync(created.Info.Id, _dataOwnerId);
         await _service.DismissAsync(created.Info.Id, _dataOwnerId);
 
-        var undismissed = await _service.CreateGuestLinkAsync(_dataOwnerId, _creatorId, "Visible Link 2", "https://example.com", Unbounded(), null);
+        var undismissed = await _service.CreateGuestLinkAsync(_dataOwnerId, Creator(null), "Visible Link 2", "https://example.com", Unbounded());
 
         var links = await _service.GetGuestLinksAsync(_dataOwnerId, includeDismissed: true);
 

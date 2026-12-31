@@ -24,7 +24,7 @@ public class TreatmentEditUnkeyTests
     private readonly Mock<INoteRepository> _noteRepo = new();
     private readonly Mock<IBolusRepository> _bolusRepo = new();
     private readonly Mock<ICarbIntakeRepository> _carbRepo = new();
-    private readonly Mock<IV4ToLegacyProjectionService> _projection = new();
+    private readonly Mock<IV4ToLegacyProjectionService> _projection = new Mock<IV4ToLegacyProjectionService>().AnswersNoDuplicateGroups();
     private readonly ListLogger<TreatmentReadService> _logs = new();
     private readonly List<(string? LegacyId, CancellationToken Token)> _updates = [];
     private readonly TreatmentReadService _service;
@@ -56,16 +56,13 @@ public class TreatmentEditUnkeyTests
         _service = new TreatmentReadService(
             _projection.Object,
             Mock.Of<ITreatmentDecomposer>(),
-            _tempBasalRepo.Object,
-            _bolusRepo.Object,
-            _carbRepo.Object,
-            new Mock<IBGCheckRepository>().Object,
-            _noteRepo.Object,
-            new Mock<IDeviceEventRepository>().Object,
-            new Mock<IBolusCalculationRepository>().Object,
-            new Mock<IProfileActivationRepository>().Object,
+            TestLegacyRepositories.Of(
+                tempBasals: _tempBasalRepo.Object,
+                boluses: _bolusRepo.Object,
+                carbIntakes: _carbRepo.Object,
+                notes: _noteRepo.Object),
             Mock.Of<IStateSpanService>(),
-            new NeverSentUpstream(),
+            new NothingSentRecords(),
             _logs);
     }
 
@@ -82,7 +79,7 @@ public class TreatmentEditUnkeyTests
     private string WireId => MongoObjectId.FromGuid(_row.Id);
 
     private Task<Treatment?> EditAsync(Func<Treatment, CancellationToken, Task<TreatmentEdit>> write, CancellationToken ct = default) =>
-        _service.EditAsync(WireId, write, ct);
+        _service.EditAsync(WireId, write, ct: ct);
 
     [Fact]
     public async Task A_write_that_throws_takes_the_key_back()
@@ -199,6 +196,22 @@ public class TreatmentEditUnkeyTests
         await act.Should().ThrowAsync<InvalidOperationException>();
         _row.LegacyId.Should().Be(WireId);
         _updates.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task The_undo_keeps_the_key_when_what_else_holds_it_cannot_be_read()
+    {
+        var failure = new InvalidOperationException("the decompose failed");
+        var act = () => EditAsync((_, _) =>
+        {
+            _noteRepo.As<ILegacyKeyedRepository<Note>>()
+                .Setup(r => r.GetByLegacyIdAsync(WireId, It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new TimeoutException("the notes could not be read"));
+            throw failure;
+        });
+
+        (await act.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(failure);
+        _row.LegacyId.Should().Be(WireId);
     }
 
     [Fact]

@@ -1,7 +1,6 @@
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
-using Moq;
 using Nocturne.Core.Contracts.Audit;
 using Nocturne.Core.Contracts.V4;
 using Nocturne.Core.Models.V4;
@@ -44,8 +43,8 @@ public class SensorGlucoseStreamPredecessorTests : IDisposable
         _glucose = new SensorGlucoseRepository(
             new TestNocturneDbContextFactory(_context),
             DeduplicationModules.Linker(dedupContext.AsFactory()),
-            new Mock<IAuditContext>().Object,
-            NullLogger<SensorGlucoseRepository>.Instance);
+            new TestAuditActor(),
+            NullLogger<SensorGlucoseRepository>.Instance, TimeProvider.System);
     }
 
     public void Dispose()
@@ -247,6 +246,31 @@ public class SensorGlucoseStreamPredecessorTests : IDisposable
             (xdrip[2].Id, dexcom[2].Id));
     }
 
+    /// <summary>
+    /// A copy whose duplicate group has no primary names none: the hidden rows and the series give it
+    /// no <c>DuplicateOf</c>, not its group's other member.
+    /// </summary>
+    [Fact]
+    public async Task A_copy_in_a_group_with_no_primary_has_no_duplicate_of()
+    {
+        var (dexcom, xdrip) = await TakingTurnsAsync();
+        var primary = await _context.LinkedRecords.SingleAsync(l => l.RecordId == dexcom[0].Id);
+        primary.IsPrimary = false;
+        await _context.SaveChangesAsync();
+        _context.ChangeTracker.Clear();
+
+        (await _glucose.GetHiddenAsync(Start.AddMinutes(-15), Start.AddMinutes(15), 10, null, null))
+            .Select(h => (h.Reading.Id, h.DuplicateOf)).Should().Equal(
+                (xdrip[0].Id, (Guid?)null),
+                (dexcom[1].Id, xdrip[1].Id),
+                (xdrip[2].Id, dexcom[2].Id));
+        (await _glucose.GetStreamSeriesAsync(xdrip[2], Start.AddMinutes(-180)))
+            .Select(r => (r.Reading.Id, r.DuplicateOf)).Should().Equal(
+                (xdrip[0].Id, (Guid?)null),
+                (xdrip[1].Id, (Guid?)null),
+                (xdrip[2].Id, dexcom[2].Id));
+    }
+
     private async Task<bool> IsSecondaryStreamAsync(SensorGlucose reading) =>
         await _context.SensorGlucose.AsNoTracking().Where(e => e.Id == reading.Id).Select(e => e.IsSecondaryStream).SingleAsync();
 
@@ -336,5 +360,37 @@ public class SensorGlucoseStreamPredecessorTests : IDisposable
         await WriteAsync(Dexcom, Start.AddMinutes(-180).AddSeconds(-1), 131);
 
         (await SeriesOfAsync(newest, Start.AddMinutes(-180))).Should().Equal(edge.Id, newest.Id);
+    }
+
+    /// <summary>
+    /// The registered CGM's own copy can be the one deduplication hides, and it still shows that the CGM sends. A
+    /// reading with no value, another device's, an ephemeral source's and one outside the range do not.
+    /// </summary>
+    [Fact]
+    public async Task GetLatestUsableOfDevice_ReadsTheDevicesNewestValue_AHiddenCopyIncluded()
+    {
+        var device = SeedDevice();
+        var other = SeedDevice();
+        await WriteAsync(Dexcom, Start.AddMinutes(-5), 90, device);
+        await WriteAsync(Xdrip, Start.AddSeconds(3), 84);
+        var hidden = await WriteAsync(Dexcom, Start, 84, device);
+        (await IsDuplicateAsync(hidden)).Should().BeTrue();
+        await WriteAsync(Dexcom, Start.AddMinutes(5), 0, device);
+        await WriteAsync("libre-connector", Start.AddMinutes(6), 62, other);
+        await WriteAsync(Nocturne.Core.Constants.DataSources.DemoService, Start.AddMinutes(7), 140, device);
+
+        async Task<double?> Latest(DateTime from, DateTime to, string? source = null) =>
+            (await _glucose.GetLatestUsableOfDeviceAsync(device, from, to, source))?.Mgdl;
+
+        (await _glucose.GetLatestUsableOfDeviceAsync(device, Start, Start.AddMinutes(10), null))!.Id.Should().Be(hidden.Id);
+        (await Latest(Start.AddMinutes(-6), Start.AddMinutes(-1))).Should().Be(90);
+        (await Latest(Start.AddSeconds(1), Start.AddMinutes(10))).Should().BeNull();
+        (await Latest(Start, Start.AddMinutes(10), Nocturne.Core.Constants.DataSources.DemoService)).Should().Be(140);
+
+        await WriteAsync(Xdrip, Start.AddMinutes(-10), 95, device);
+        (await _glucose.GetUsableOfDeviceAsync(device, Start.AddMinutes(-10), Start.AddMinutes(10), null))
+            .Select(r => r.Mgdl).Should().Equal([84, 90, 95], "every uploader of the device counts");
+        (await _glucose.GetUsableOfDeviceAsync(device, Start.AddMinutes(-9), Start.AddMinutes(-1), null))
+            .Select(r => r.Mgdl).Should().Equal(90);
     }
 }

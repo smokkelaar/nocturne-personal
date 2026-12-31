@@ -106,9 +106,6 @@ public class CgmConfiguration
 {
     [JsonPropertyName("dataSourcePriority")]
     public string DataSourcePriority { get; set; } = "cgm"; // "cgm", "meter", "average"
-
-    [JsonPropertyName("sensorWarmupHours")]
-    public int SensorWarmupHours { get; set; } = 2;
 }
 
 /// <summary>
@@ -256,7 +253,7 @@ public class DisplaySettings
     public string TimeFormat { get; set; } = "12";
 
     [JsonPropertyName("units")]
-    public string Units { get; set; } = "mg/dl";
+    public string Units { get; set; } = GlucoseUnitDefaults.MgDl;
 
     [JsonPropertyName("showRawBG")]
     public bool ShowRawBG { get; set; }
@@ -289,7 +286,10 @@ public enum WidgetId
     Predictions,
     DailyStats,
     Agp,
-    BatteryStatus
+    BatteryStatus,
+
+    // Top widgets added after the main sections: appended, so a stored number keeps its widget
+    Goals,
 }
 
 /// <summary>
@@ -333,6 +333,9 @@ public static class WidgetCatalog
         Top(WidgetId.Tdd, "Total Daily Dose",
             "Last 24 hours of insulin with basal/bolus breakdown",
             "PieChart"),
+        Top(WidgetId.Goals, "Goals",
+            "Each goal in force, one at a time",
+            "Target"),
         Main(WidgetId.GlucoseChart, "Glucose Chart",
             "Main glucose trend chart with treatments",
             "LineChart", on: true),
@@ -414,7 +417,7 @@ public static class WidgetCatalog
     /// them invites a reader to act on them.
     /// </summary>
     public static List<WidgetConfig> MainSectionsOf(IEnumerable<WidgetConfig>? stored) =>
-        [.. (stored ?? []).Where(w => w.Placement == WidgetPlacement.Main)];
+        [.. (stored ?? []).Where(w => w is { Placement: WidgetPlacement.Main })];
 }
 
 /// <summary>
@@ -680,6 +683,42 @@ public class DataQualitySettings
 
     [JsonPropertyName("compressionLowDetection")]
     public CompressionLowDetectionSettings CompressionLowDetection { get; set; } = new();
+
+    /// <summary>The detection settings; null reads as the defaults.</summary>
+    [JsonPropertyName("sensorChangeDetection")]
+    public SensorChangeDetectionSettings SensorChangeDetection { get; set => field = value ?? new(); } = new();
+
+    /// <summary>The sources chosen for steps and heart rate; null reads as no choice.</summary>
+    [JsonPropertyName("healthSources")]
+    public HealthSourceSettings HealthSources { get; set => field = value ?? new(); } = new();
+}
+
+/// <summary>
+/// Which data source the reports and lists show for a day that several sources sent steps or heart rate for. Null lets
+/// Nocturne pick one. The choice hides the records of the other sources and deletes none.
+/// </summary>
+public class HealthSourceSettings
+{
+    /// <summary>The data source chosen for steps, for example <c>google-health-connector</c>.</summary>
+    [JsonPropertyName("steps")]
+    public string? Steps { get; set; }
+
+    /// <summary>The data source chosen for heart rate, for example <c>xdrip</c>.</summary>
+    [JsonPropertyName("heartRate")]
+    public string? HeartRate { get; set; }
+}
+
+/// <summary>
+/// Whether Nocturne reads sensor changes off gaps in a CGM's readings.
+/// </summary>
+public class SensorChangeDetectionSettings
+{
+    /// <summary>
+    /// Off stops the detection and hides the sensor changes it stored, without deleting them, so
+    /// turning it on again shows them.
+    /// </summary>
+    [JsonPropertyName("enabled")]
+    public bool Enabled { get; set; } = true;
 }
 
 /// <summary>
@@ -717,8 +756,8 @@ public class CompressionLowDetectionSettings
     public bool Enabled { get; set; } = true;
 
     /// <summary>
-    /// Kept only so stored settings that carry it still deserialize. It has no effect: nothing
-    /// excludes accepted compression lows from the statistics.
+    /// Kept only so stored settings that carry it still deserialize. It has no effect: statistics
+    /// leave out the readings of every accepted compression low, whatever it holds.
     /// </summary>
     [JsonPropertyName("excludeFromStatistics")]
     public bool ExcludeFromStatistics { get; set; } = true;

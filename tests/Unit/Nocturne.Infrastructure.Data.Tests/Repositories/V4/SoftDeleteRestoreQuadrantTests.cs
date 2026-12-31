@@ -48,16 +48,16 @@ public class SoftDeleteRestoreQuadrantTests : IDisposable
         _contextB = _db.CreateContext(TenantB);
 
         var dedup = new Mock<IDuplicateLinker>().Object;
-        var audit = new Mock<IAuditContext>().Object;
+        var audit = new TestAuditActor();
 
         _tempBasalsA = new TempBasalRepository(
             new TestNocturneDbContextFactory(_contextA), dedup, audit, NullLogger<TempBasalRepository>.Instance);
         _tempBasalsB = new TempBasalRepository(
             new TestNocturneDbContextFactory(_contextB), dedup, audit, NullLogger<TempBasalRepository>.Instance);
         _devicesA = new PatientDeviceRepository(
-            new TestNocturneDbContextFactory(_contextA), NullLogger<PatientDeviceRepository>.Instance);
+            new TestNocturneDbContextFactory(_contextA), NullLogger<PatientDeviceRepository>.Instance, time: TimeProvider.System);
         _devicesB = new PatientDeviceRepository(
-            new TestNocturneDbContextFactory(_contextB), NullLogger<PatientDeviceRepository>.Instance);
+            new TestNocturneDbContextFactory(_contextB), NullLogger<PatientDeviceRepository>.Instance, time: TimeProvider.System);
         _basalInjectionsA = new BasalInjectionRepository(
             new TestNocturneDbContextFactory(_contextA), audit, NullLogger<BasalInjectionRepository>.Instance);
         _basalInjectionsB = new BasalInjectionRepository(
@@ -258,6 +258,25 @@ public class SoftDeleteRestoreQuadrantTests : IDisposable
         result.Restored.Select(r => r.Id).Should().Equal(newer.Id);
         result.Conflicts.Should().Equal(older.Id);
         IsDeleted<TempBasalEntity>(older.Id).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task RestoreAsync_BringsTheRecordBack_AndLeavesACopyDeletedWithItWhoseKeyIsLiveAgain()
+    {
+        var record = await _tempBasalsA.CreateAsync(NewTempBasal(Base), WriteOrigin.Live);
+        var copy = await _tempBasalsA.CreateAsync(NewTempBasal(Base), WriteOrigin.Live);
+        var again = await _tempBasalsA.CreateAsync(NewTempBasal(Base), WriteOrigin.Live);
+        await DuplicateGroups.LinkAsync(_contextA, RecordType.TempBasal, record.Id, copy.Id);
+        _contextA.ChangeTracker.Clear();
+        Stamp<TempBasalEntity>(_contextA, record.Id, e => e.DeletedAt = Base.AddHours(1));
+        Stamp<TempBasalEntity>(_contextA, copy.Id, e => { e.LegacyId = "copy-1"; e.DeletedAt = Base.AddHours(1); });
+        Stamp<TempBasalEntity>(_contextA, again.Id, e => e.LegacyId = "copy-1");
+
+        (await _tempBasalsA.RestoreAsync(record.Id, WriteOrigin.Live)).Id.Should().Be(record.Id);
+
+        IsDeleted<TempBasalEntity>(record.Id).Should().BeFalse();
+        IsDeleted<TempBasalEntity>(copy.Id).Should().BeTrue();
+        IsDeleted<TempBasalEntity>(again.Id).Should().BeFalse();
     }
 
     [Fact]

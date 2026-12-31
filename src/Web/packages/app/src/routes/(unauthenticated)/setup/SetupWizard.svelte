@@ -3,7 +3,8 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
-  import { tick } from "svelte";
+  import { isHandedOffSession } from "#lib/components/auth/handed-off-session.js";
+  import { onMount, tick } from "svelte";
   import { prefersReducedMotion } from "svelte/motion";
   import ArrowRight from "@lucide/svelte/icons/arrow-right";
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
@@ -14,7 +15,11 @@
   import { markSetupComplete } from "./setup.remote";
   import { Badge } from "#lib/components/ui/badge/index.js";
   import { Progress } from "#lib/components/ui/progress/index.js";
-  import { getServicesOverview, getActiveDataSources, getUploaderSetup } from "#lib/api/generated/services.generated.remote.js";
+  import {
+    getServicesOverview,
+    getActiveDataSources,
+    getUploaderSetup,
+  } from "#lib/api/generated/services.generated.remote.js";
 
   import {
     getPatientRelationship,
@@ -25,14 +30,19 @@
   import { applyPreferences, type GlucoseUnits } from "#lib/stores/appearance-store.svelte.js";
   import { isGlucoseUnits } from "#lib/utils/formatting.js";
   import { patientVoice } from "#lib/onboarding/patient-voice.svelte.js";
-  import { startOrResumeMigration } from "./migration-session";
+  import { resumeMigration, startOrResumeMigration } from "./migration-session";
+  import { clearSetupProgress, readSetupProgress, writeSetupProgress } from "./setup-progress";
+  import { setupRefusalMessage } from "./setup-refusal.svelte";
+  import { holdsUnsavedSignIn } from "#lib/components/auth/unsaved-sign-in.js";
+  import { FormError } from "#lib/forms/index.js";
   import { watchImport } from "#lib/migration/background-import.svelte.js";
-  import { describeSubmitError, errorStatus } from "#lib/forms/submit-error.js";
-  import type {
-    UploaderApp,
-    DataSourceInfo,
-    PatientRelationship,
-  } from "@nocturne/api-client";
+  import {
+    CODED_WRITE_SURFACE,
+    describeRemoteError,
+    describeSubmitError,
+  } from "#lib/forms/submit-error.js";
+  import { migrationProblemMessages } from "#lib/migration/migration-failure-copy.svelte.js";
+  import type { UploaderApp, DataSourceInfo, PatientRelationship } from "@nocturne/api-client";
 
   import StepSidebar from "./StepSidebar.svelte";
   import SetupChrome from "./SetupChrome.svelte";
@@ -46,16 +56,14 @@
   import ConnectorSetup from "#lib/components/connectors/ConnectorSetup.svelte";
   import UploaderSetupView from "#lib/components/connectors/UploaderSetupView.svelte";
   import ImportProgress from "./steps/ImportProgress.svelte";
-  import Finish, {
-    type ImportResult,
-    type SourceResult,
-  } from "./steps/Finish.svelte";
+  import Finish, { type ImportResult, type SourceResult } from "./steps/Finish.svelte";
   import StepArtwork, { type StepArt } from "./StepArtwork.svelte";
   import { retainQuery } from "#lib/api/retain-query.svelte.js";
 
   // Auth check is handled server-side in +page.server.ts:
   // - setupRequired=true → show two-step setup (tenant identity → account creation)
-  // - Subjects exist but not authenticated → redirect to /auth/login
+  // - Subjects exist but not authenticated → redirect to /auth/login, or SetupClosed on the way
+  //   back from a refused provider sign-in
   // - Authenticated → show onboarding wizard
 
   // ── HTTPS guard ─────────────────────────────────────────────────────
@@ -67,9 +75,7 @@
 
   // ── Setup phase (pre-auth) ──────────────────────────────────────────
   let accountCreated = $state(false);
-  const setupRequired = $derived(
-    !accountCreated && page.data?.setupRequired === true
-  );
+  const setupRequired = $derived(!accountCreated && page.data?.setupRequired === true);
 
   type StepDef = { id: string; label: string; short: string; art: StepArt };
 
@@ -81,9 +87,20 @@
   // If the tenant already exists (user abandoned after step 1), skip to account creation.
   // page.data is resolved before render, so this is correct at init time.
   let setupStepIndex = $state(page.data?.tenantExists === true ? 1 : 0);
+  let furthestSetupStep = $state(page.data?.tenantExists === true ? 1 : 0);
+
+  // Why a provider sign-in came back without a session, until the owner tries again.
+  let refusal = $state(setupRefusalMessage(page.url, { closed: false }));
 
   function handleTenantCreated(_slug: string) {
     setupStepIndex = 1;
+    furthestSetupStep = 1;
+  }
+
+  /** Another account's setup starts, so what an earlier one left behind does not apply. */
+  function handleAccountAttempt() {
+    refusal = null;
+    clearSetupProgress();
   }
 
   function handleAccountCreated() {
@@ -99,18 +116,15 @@
   // ── State ───────────────────────────────────────────────────────────
   let path = $state<"fresh" | "migration">("fresh");
   let stepIndex = $state(0);
+  let furthestStep = $state(0);
   let selectedConnectorId = $state<string | null>(null);
   let selectedUploader = $state<UploaderApp | null>(null);
   // ── Reactive service queries (auto-activate when setup completes) ──
   // query() returns reactive objects anchored to this component's lifecycle.
   // They cannot be awaited in event handlers — must live in $derived context.
   const servicesQuery = $derived(!setupRequired ? getServicesOverview() : null);
-  const dataSourcesQuery = $derived(
-    !setupRequired ? getActiveDataSources() : null
-  );
-  const relationshipQuery = $derived(
-    !setupRequired ? getPatientRelationship() : null
-  );
+  const dataSourcesQuery = $derived(!setupRequired ? getActiveDataSources() : null);
+  const relationshipQuery = $derived(!setupRequired ? getPatientRelationship() : null);
   const uploaderSetupQuery = $derived(
     selectedUploader?.id ? getUploaderSetup(selectedUploader.id) : null
   );
@@ -120,9 +134,7 @@
   retainQuery(() => relationshipQuery);
 
   const servicesData = $derived(servicesQuery?.current ?? null);
-  const activeDataSources = $derived<DataSourceInfo[]>(
-    dataSourcesQuery?.current ?? []
-  );
+  const activeDataSources = $derived<DataSourceInfo[]>(dataSourcesQuery?.current ?? []);
   const uploaderSetupResponse = $derived(uploaderSetupQuery?.current ?? null);
   const servicesLoading = $derived(
     servicesQuery == null ||
@@ -145,12 +157,8 @@
   let chosenRelationship = $state<PatientRelationship | undefined>(undefined);
   let chosenName = $state<string | undefined>(undefined);
   let relationshipError = $state<string | undefined>(undefined);
-  const relationship = $derived(
-    chosenRelationship ?? relationshipQuery?.current?.relationship
-  );
-  const patientName = $derived(
-    chosenName ?? relationshipQuery?.current?.patientName ?? ""
-  );
+  const relationship = $derived(chosenRelationship ?? relationshipQuery?.current?.relationship);
+  const patientName = $derived(chosenName ?? relationshipQuery?.current?.patientName ?? "");
   const voice = $derived(patientVoice({ relationship, patientName }));
 
   // ── Onboarding step definitions (post-auth) ────────────────────────
@@ -195,9 +203,7 @@
   );
   retainQuery(() => unitsQuery);
   const unitsAnswer = $derived(unitsQuery?.current);
-  const browserTimezone = browser
-    ? Intl.DateTimeFormat().resolvedOptions().timeZone
-    : "";
+  const browserTimezone = browser ? Intl.DateTimeFormat().resolvedOptions().timeZone : "";
   let chosenUnits = $state<GlucoseUnits | undefined>(undefined);
   let chosenTimezone = $state<string | undefined>(undefined);
   let unitsError = $state<string | undefined>(undefined);
@@ -205,17 +211,16 @@
     chosenUnits ??
       (isGlucoseUnits(unitsAnswer?.glucoseUnits) ? unitsAnswer.glucoseUnits : undefined)
   );
-  const timezone = $derived(
-    chosenTimezone ?? unitsAnswer?.timezone ?? browserTimezone
-  );
+  const timezone = $derived(chosenTimezone ?? unitsAnswer?.timezone ?? browserTimezone);
 
   // Both phases share one layout; these pick the phase's steps.
-  const activeSteps: readonly StepDef[] = $derived(
-    setupRequired ? SETUP_STEPS : steps
-  );
+  const activeSteps: readonly StepDef[] = $derived(setupRequired ? SETUP_STEPS : steps);
   const activeIndex = $derived(setupRequired ? setupStepIndex : stepIndex);
+  const activeFurthest = $derived(setupRequired ? furthestSetupStep : furthestStep);
   const activeStep = $derived(activeSteps[activeIndex]);
-  const progressPct = $derived(activeSteps.length <= 1 ? 100 : activeIndex / (activeSteps.length - 1) * 100);
+  const progressPct = $derived(
+    activeSteps.length <= 1 ? 100 : (activeIndex / (activeSteps.length - 1)) * 100
+  );
   let stepCard = $state<HTMLElement>();
   let shownStepId: string | undefined;
 
@@ -230,7 +235,10 @@
     void tick().then(() => {
       if (!stepCard) return;
       if (stepCard.getBoundingClientRect().top < 0) {
-        stepCard.scrollIntoView({ block: "start", behavior: prefersReducedMotion.current ? "auto" : "smooth" });
+        stepCard.scrollIntoView({
+          block: "start",
+          behavior: prefersReducedMotion.current ? "auto" : "smooth",
+        });
       }
       const heading = stepCard.querySelector<HTMLElement>("h1");
       if (heading) {
@@ -240,19 +248,16 @@
     });
   });
 
-  const importBlocking = $derived(
-    activeStep?.id === "import" && !importSettled
-  );
+  const importBlocking = $derived(activeStep?.id === "import" && !importSettled);
 
   function handleJumpToStep(index: number) {
-    if (importBlocking) return;
-    if (!setupRequired) void navigateTo(index);
-    else if (index <= setupStepIndex) setupStepIndex = index;
+    // Recovery codes on the account step are shown once, and another step would take them away.
+    if (importBlocking || index > activeFurthest || holdsUnsavedSignIn()) return;
+    if (setupRequired) setupStepIndex = index;
+    else void navigateTo(index);
   }
 
-  const artProgress = $derived(
-    currentStep?.id === "import" ? importProgress / 100 : undefined
-  );
+  const artProgress = $derived(currentStep?.id === "import" ? importProgress / 100 : undefined);
 
   // ── Data source loading ──────────────────────────────────────────────
   const connectors = $derived(servicesData?.availableConnectors ?? []);
@@ -262,7 +267,82 @@
   // A fresh ImportProgress settles again on its own, so leaving the step forgets it.
   function goToStep(index: number) {
     stepIndex = index;
+    furthestStep = Math.max(furthestStep, index);
     importSettled = false;
+  }
+
+  /** The steps after this one belong to the path, so another path has not reached any of them. */
+  function choosePath(chosen: "fresh" | "migration") {
+    if (chosen === path) return;
+    path = chosen;
+    furthestStep = stepIndex;
+  }
+
+  // ── Progress over a reload ──────────────────────────────────────────
+  let progressRestored = $state(false);
+
+  // After hydration, since the server cannot read what the browser stored.
+  onMount(() => {
+    // A signed-out load can be an API that did not answer, so it leaves the stored progress alone.
+    if (!setupRequired) void restoreProgress();
+    progressRestored = true;
+  });
+
+  async function restoreProgress() {
+    const stored = readSetupProgress(STEPS);
+    if (!stored) return;
+    path = stored.path;
+    furthestStep = stored.furthest;
+    sourceResult = stored.source;
+    importResult = stored.importResult;
+    if (path === "migration") nightscoutConnected = stored.connector === MIGRATION_CONNECTOR;
+    else selectedConnectorId = stored.connector;
+
+    const id = steps[stored.step]?.id;
+    // A phone app's setup is not stored, so its step has nothing to show: choose again.
+    if (id === "sync" && !selectedConnectorId) stepIndex = stored.step - 1;
+    else if (id === "import" && nightscoutConnected) await restoreImport(stored.step);
+    else stepIndex = stored.step;
+  }
+
+  /**
+   * Goes on watching the import this session started. A reload is no request to start one, so with
+   * none to watch the person is on the step before, whose Continue starts it.
+   */
+  async function restoreImport(importIndex: number) {
+    stepIndex = importIndex - 1;
+    navigating = true;
+    try {
+      migrationJobId = await resumeMigration().catch(() => undefined);
+      if (!migrationJobId) return;
+      watchImport(migrationJobId);
+      goToStep(importIndex);
+    } finally {
+      navigating = false;
+    }
+  }
+
+  $effect(() => {
+    if (!progressRestored || setupRequired) return;
+    const step = steps[stepIndex];
+    const furthest = steps[furthestStep];
+    if (!step || !furthest) return;
+    writeSetupProgress({
+      path,
+      step: step.id,
+      furthest: furthest.id,
+      connector:
+        path === "fresh" ? selectedConnectorId : nightscoutConnected ? MIGRATION_CONNECTOR : null,
+      source: sourceResult,
+      importResult,
+    });
+  });
+
+  /** Records setup as finished. A finished setup has no progress to go back to. */
+  async function finishSetup() {
+    const result = await markSetupComplete();
+    if (result?.completed) clearSetupProgress();
+    return result;
   }
 
   function handleBack() {
@@ -274,9 +354,9 @@
   }
 
   /**
-   * Moves forward or back, starting the Nightscout import on the way into its step by any route.
-   * A forward move from before the import lands on it rather than past it, so the import is
-   * always started and watched before the finish.
+   * Moves forward or back, starting the Nightscout import on the way into its step by any route. A
+   * forward move from before the import lands on it rather than past it, so the import is always
+   * started and watched before the finish.
    */
   async function navigateTo(index: number) {
     if (navigating) return;
@@ -307,8 +387,7 @@
   async function handleWhoForContinue() {
     const stored = relationshipQuery?.current;
     const changed =
-      relationship !== stored?.relationship ||
-      patientName.trim() !== (stored?.patientName ?? "");
+      relationship !== stored?.relationship || patientName.trim() !== (stored?.patientName ?? "");
     if (relationship && changed) {
       try {
         relationshipError = undefined;
@@ -348,7 +427,7 @@
   }
 
   async function handleExitSetup() {
-    await markSetupComplete();
+    await finishSetup();
     await goto(resolve(""), { refreshAll: true });
   }
 
@@ -357,16 +436,16 @@
   let continueFailed = $state(false);
   async function handleContinueToHub() {
     continueFailed = false;
-    const result = await markSetupComplete().catch(() => undefined);
+    const result = await finishSetup().catch(() => undefined);
     if (!result?.completed) {
       continueFailed = true;
       return;
     }
-    await goto(resolve('setup'), { refreshAll: true });
+    await goto(resolve("setup"), { refreshAll: true });
   }
 
   async function handleTakeTour() {
-    await markSetupComplete();
+    await finishSetup();
     // eslint-disable-next-line svelte/no-navigation-without-resolve -- the resolved dashboard route plus a ?coach= param
     await goto(`${resolve("")}?coach=quick-tour`, { refreshAll: true });
   }
@@ -416,11 +495,12 @@
       // The app follows the run from here, whichever way setup is left.
       if (migrationJobId) watchImport(migrationJobId);
     } catch (err) {
-      // Every 400 from start-from-connector means the saved connector is missing or has no URL.
-      migrationStartError =
-        errorStatus(err) === 400
-          ? "Your Nightscout connection is not saved yet."
-          : describeSubmitError(err, "Could not start the import. Try again.");
+      migrationStartError = describeRemoteError(
+        err,
+        "Could not start the import. Try again.",
+        CODED_WRITE_SURFACE,
+        migrationProblemMessages()
+      );
     }
   }
 
@@ -428,7 +508,7 @@
   // the app's own notice follows the rest of the run. Where the server cannot record setup as
   // finished, the finish step says the same and offers the retry.
   async function handleRecentDataReady() {
-    const result = await markSetupComplete().catch(() => undefined);
+    const result = await finishSetup().catch(() => undefined);
     if (!result?.completed) {
       goToFinish();
       return;
@@ -461,25 +541,18 @@
   {#snippet actions()}
     {#if !setupRequired}
       <!-- Marks onboarding complete on the server so it is not offered again. -->
-      <Button variant="ghost-muted" size="xs" onclick={handleExitSetup}>
-        Exit setup
-      </Button>
+      <Button variant="ghost-muted" size="xs" onclick={handleExitSetup}>Exit setup</Button>
     {/if}
   {/snippet}
 
   {#if httpsRequired}
     <div class="w-full max-w-lg mx-auto text-center py-20">
-      <div
-        class="rounded-2xl border border-destructive/20 bg-destructive/5 p-8"
-      >
+      <div class="rounded-2xl border border-destructive/20 bg-destructive/5 p-8">
         <ShieldAlert class="mx-auto mb-4 h-12 w-12 text-destructive" />
         <h2 class="text-xl font-semibold mb-3">HTTPS required</h2>
         <p class="text-muted-foreground text-sm leading-relaxed">
-          Nocturne requires a secure connection. Open this site using <strong
-            class="text-foreground"
-          >
-            https://
-          </strong>
+          Nocturne requires a secure connection. Open this site using
+          <strong class="text-foreground">https://</strong>
           instead of http://.
         </p>
         <p class="text-muted-foreground text-xs mt-4">
@@ -496,8 +569,9 @@
           <StepSidebar
             path={setupRequired ? "fresh" : path}
             currentStep={activeIndex}
+            furthestStep={activeFurthest}
             steps={activeSteps}
-            voice={voice}
+            {voice}
             onJumpToStep={handleJumpToStep}
           />
         </aside>
@@ -509,9 +583,7 @@
           <div
             class="flex items-center justify-between flex-wrap gap-2.5 px-4 py-3.5 @xl/card:px-7 @xl/card:py-5 border-b"
           >
-            <div
-              class="flex items-center gap-3 text-xs text-muted-foreground"
-            >
+            <div class="flex items-center gap-3 text-xs text-muted-foreground">
               <span>Step {activeIndex + 1} of {activeSteps.length}</span>
               <span aria-hidden="true">·</span>
               <span>{activeStep?.short}</span>
@@ -528,40 +600,41 @@
                   {/if}
                 </Badge>
               {/if}
-              <Progress
-                value={progressPct}
-                class="h-1 w-30"
-                aria-label="Setup progress"
-              />
+              <Progress value={progressPct} class="h-1 w-30" aria-label="Setup progress" />
             </div>
           </div>
 
-          <div class="flex-1 px-1 py-3 @lg/card:px-5 @max-4xl/wizard:[&_:is(input,select,textarea,[role=combobox],[role=radio])]:scroll-mb-24">
+          <div
+            class="flex-1 px-1 py-3 @lg/card:px-5 @max-4xl/wizard:[&_:is(input,select,textarea,[role=combobox],[role=radio])]:scroll-mb-24"
+          >
             <StepArtwork
               art={activeStep?.art ?? "welcome"}
               progress={artProgress}
               class="mx-auto mt-4 size-28 @xl/card:size-40 @4xl/wizard:size-48"
             />
+            {#if setupRequired}
+              <FormError issues={refusal} focusOnShow class="mx-4 mt-4" />
+            {/if}
             {#if activeStep?.id === "tenant"}
               <TenantIdentity onComplete={handleTenantCreated} />
             {:else if activeStep?.id === "account"}
-              <AccountCreation onComplete={handleAccountCreated} />
+              <AccountCreation onComplete={handleAccountCreated} onAttempt={handleAccountAttempt} />
             {:else if activeStep?.id === "who"}
               <WhoFor
-                bind:relationship={() => relationship, (value) => chosenRelationship = value}
-                bind:patientName={() => patientName, (value) => chosenName = value}
+                bind:relationship={() => relationship, (value) => (chosenRelationship = value)}
+                bind:patientName={() => patientName, (value) => (chosenName = value)}
                 error={relationshipError}
               />
             {:else if activeStep?.id === "path"}
-              <PathChoice bind:path voice={voice} />
+              <PathChoice bind:path={() => path, choosePath} {voice} />
             {:else if activeStep?.id === "units"}
               <UnitsAndTimezone
-                bind:units={() => units, (value) => chosenUnits = value}
-                bind:timezone={() => timezone, (value) => chosenTimezone = value}
+                bind:units={() => units, (value) => (chosenUnits = value)}
+                bind:timezone={() => timezone, (value) => (chosenTimezone = value)}
                 timezoneDetected={chosenTimezone === undefined && !unitsAnswer?.timezone}
                 nightscout={unitsAnswer?.nightscout}
                 nightscoutUnavailable={unitsAnswer?.nightscoutUnavailable}
-                voice={voice}
+                {voice}
                 error={unitsError}
               />
             {:else if activeStep?.id === "connect"}
@@ -582,27 +655,27 @@
                   </h1>
                   <p class="max-w-140 text-base leading-relaxed text-muted-foreground">
                     {#if voice.kind === "self"}
-                      Choose a cloud service or phone app to start sending your
-                      glucose and treatment data to Nocturne. You can connect more later.
+                      Choose a cloud service or phone app to start sending your glucose and
+                      treatment data to Nocturne. You can connect more later.
                     {:else if voice.kind === "named"}
-                      Choose a cloud service or phone app to start sending {voice.name}'s
-                      glucose and treatment data to Nocturne. You can connect more later.
-                    {:else}
-                      Choose a cloud service or phone app to start sending the glucose
+                      Choose a cloud service or phone app to start sending {voice.name}'s glucose
                       and treatment data to Nocturne. You can connect more later.
+                    {:else}
+                      Choose a cloud service or phone app to start sending the glucose and treatment
+                      data to Nocturne. You can connect more later.
                     {/if}
                   </p>
                 </div>
                 <DataSourceSelectionView
-                  connectors={connectors}
-                  uploaderApps={uploaderApps}
+                  {connectors}
+                  {uploaderApps}
                   dataSources={activeDataSources}
                   isLoading={servicesLoading}
                   loadError={null}
                   onSelectConnector={handleSelectConnector}
                   onSelectUploader={handleSelectUploader}
                   onSkip={goToFinish}
-                  signInRequiredForApps={page.data?.isHandedOffSession === true}
+                  signInRequiredForApps={isHandedOffSession()}
                 />
               </div>
             {:else if activeStep?.id === "sync"}
@@ -621,8 +694,7 @@
                         Enter the service's sign-in details and we will start syncing
                         {voice.name}'s data.
                       {:else}
-                        Enter the service's sign-in details and we will start syncing the
-                        data.
+                        Enter the service's sign-in details and we will start syncing the data.
                       {/if}
                     </p>
                   </div>
@@ -643,8 +715,7 @@
                       Set up the <em class="not-italic font-light text-primary">app</em>.
                     </h1>
                     <p class="max-w-140 text-base leading-relaxed text-muted-foreground">
-                      Follow the steps below to connect the phone app to
-                      Nocturne.
+                      Follow the steps below to connect the phone app to Nocturne.
                     </p>
                   </div>
                   <UploaderSetupView
@@ -664,22 +735,22 @@
                 <ImportProgress
                   jobId={migrationJobId}
                   startError={migrationStartError}
-                  voice={voice}
-                  onProgressChange={(pct) => importProgress = pct}
-                  onResult={(result) => importResult = result}
-                  onSettled={() => importSettled = true}
+                  {voice}
+                  onProgressChange={(pct) => (importProgress = pct)}
+                  onResult={(result) => (importResult = result)}
+                  onSettled={() => (importSettled = true)}
                   onRecentReady={handleRecentDataReady}
                   onComplete={goToFinish}
                 />
               {/key}
             {:else if activeStep?.id === "finish"}
               <Finish
-                path={path}
+                {path}
                 source={sourceResult}
-                importResult={importResult}
-                voice={voice}
+                {importResult}
+                {voice}
                 onContinue={handleContinueToHub}
-                continueFailed={continueFailed}
+                {continueFailed}
                 onTakeTour={handleTakeTour}
               />
             {/if}
@@ -716,24 +787,17 @@
                     </Button>
                   {/if}
                 {:else if currentStep?.id === "who"}
-                  <Button variant="ghost" onclick={handleWhoForSkip}>
-                    Skip for now
-                  </Button>
+                  <Button variant="ghost" onclick={handleWhoForSkip}>Skip for now</Button>
                   <Button onclick={handleWhoForContinue}>
                     Continue
                     <ArrowRight class="h-4 w-4" />
                   </Button>
                 {:else if currentStep?.id === "units"}
-                  <Button
-                    variant="ghost"
-                    onclick={handleUnitsLeave}
-                    disabled={unitsSaving}
-                  >Skip for now</Button>
+                  <Button variant="ghost" onclick={handleUnitsLeave} disabled={unitsSaving}>
+                    Skip for now
+                  </Button>
 
-                  <Button
-                    onclick={handleUnitsLeave}
-                    disabled={unitsSaving || !units || !timezone}
-                  >
+                  <Button onclick={handleUnitsLeave} disabled={unitsSaving || !units || !timezone}>
                     Continue
                     <ArrowRight class="h-4 w-4" />
                   </Button>
@@ -743,9 +807,7 @@
                     <ArrowRight class="h-4 w-4" />
                   </Button>
                 {:else if currentStep?.id !== "cgm"}
-                  <Button variant="ghost" onclick={handleNext}>
-                    Skip for now
-                  </Button>
+                  <Button variant="ghost" onclick={handleNext}>Skip for now</Button>
                   {#if currentStep?.id !== "sync" && currentStep?.id !== "connect"}
                     <Button onclick={handleNext}>
                       Continue

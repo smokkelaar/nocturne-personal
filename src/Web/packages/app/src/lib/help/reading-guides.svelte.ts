@@ -17,6 +17,75 @@ const entry = (
 // Each page has its own short reading aid, rather than the same glossary repeated everywhere.
 export function readingGuides(): Record<string, ReadingGuide> {
   return {
+    "/notes": entry(
+      "grid",
+      ["/settings/connectors"],
+      [
+        ["Find a note", "Search the text and move through the results for the selected tenant."],
+        [
+          "Check its time",
+          "Open a result to see when it was recorded and where it appears on the glucose chart.",
+        ],
+        [
+          "Check access",
+          "If a note is missing, verify your tenant, permissions, and the uploader that sent it.",
+        ],
+      ]
+    ),
+    "/reports/trends": entry(
+      "bars",
+      ["/settings/connectors", "/settings/appearance"],
+      [
+        [
+          "Choose a period",
+          "Set the date range and grouping before comparing time in range across buckets.",
+        ],
+        [
+          "Compare buckets",
+          "Use the chart and table to see how each period's glucose time is distributed.",
+        ],
+        [
+          "Check coverage",
+          "A bucket with few readings may not represent the full day, week, or month.",
+        ],
+      ]
+    ),
+    "/settings/notifications": entry(
+      "flow",
+      ["/alerts"],
+      [
+        [
+          "Review categories",
+          "See which types of notices the in-app bell can show for your account.",
+        ],
+        [
+          "Choose optional notices",
+          "Turn a supported category on or off according to your preference.",
+        ],
+        [
+          "Check alerts separately",
+          "Alert rules and delivery channels have their own settings on the Alerts page.",
+        ],
+      ]
+    ),
+    "/settings/integrations/chat": entry(
+      "flow",
+      ["/settings/connectors", "/settings/account"],
+      [
+        [
+          "Review links",
+          "See which chat identities the server has linked to your signed-in account.",
+        ],
+        [
+          "Manage a link",
+          "Choose a default identity, edit its label, or revoke a link when it is no longer needed.",
+        ],
+        [
+          "Check availability",
+          "The instance operator controls which chat connectors can be linked here.",
+        ],
+      ]
+    ),
     "/": entry(
       "trend",
       ["/settings/appearance", "/settings/connectors", "/alerts"],
@@ -137,10 +206,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
           "Use the right horizon",
           "Only the horizon marked Settings signal says something about your settings.",
         ],
-        [
-          "Find the hours",
-          "The heatmap shows the hours of the day when the predictions were off.",
-        ],
+        ["Find the hours", "The heatmap shows the hours of the day when the predictions were off."],
       ]
     ),
     "/reports/loop-analysis/loop-health": entry(
@@ -155,10 +221,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
           "Find the hours",
           "The hourly charts show when the loop stopped insulin or reached maximum basal.",
         ],
-        [
-          "Inspect the gaps",
-          "Open the longest gaps in Day in review to find their cause.",
-        ],
+        ["Inspect the gaps", "Open the longest gaps in Day in review to find their cause."],
       ]
     ),
     "/reports/loop-analysis/settings-evidence": entry(
@@ -187,10 +250,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
           "Read the reason",
           "Each row shows when a record was last sent, how many times, from which uploader and why it was not stored.",
         ],
-        [
-          "Open the record",
-          "Expand Record to see the data as the uploader sent it.",
-        ],
+        ["Open the record", "Expand Record to see the data as the uploader sent it."],
         [
           "Export, then clear",
           "Export this page to keep a copy. Clear removes only the records on this page.",
@@ -219,10 +279,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "bars",
       ["/settings/appearance", "/settings/connectors"],
       [
-        [
-          "Check coverage",
-          "Read the reliability indicator before trusting the headline measures.",
-        ],
+        ["Check coverage", "Read the reliability indicator before trusting the headline measures."],
         [
           "Read the summary",
           "Average, range percentages, and variation answer different questions.",
@@ -255,10 +312,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "bars",
       ["/settings/appearance", "/settings/connectors"],
       [
-        [
-          "Read the histogram",
-          "Taller bars mean more recorded readings in that glucose interval.",
-        ],
+        ["Read the histogram", "Taller bars mean more recorded readings in that glucose interval."],
         [
           "Compare the spread",
           "A narrow cluster and a wide spread describe different degrees of variation.",
@@ -309,10 +363,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "trend",
       ["/settings/appearance", "/settings/connectors"],
       [
-        [
-          "Choose dates",
-          "Select the interval you want to inspect on the chart.",
-        ],
+        ["Choose dates", "Select the interval you want to inspect on the chart."],
         [
           "Follow samples",
           "The line connects recorded points. A gap does not contain additional measurements.",
@@ -327,10 +378,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "trend",
       ["/settings/appearance", "/settings/profile"],
       [
-        [
-          "Pick the day",
-          "Review one actual date instead of a typical-day average.",
-        ],
+        ["Pick the day", "Review one actual date instead of a typical-day average."],
         [
           "Align the events",
           "Compare treatment timestamps with the glucose trace and available device context.",
@@ -353,20 +401,14 @@ export function readingGuides(): Record<string, ReadingGuide> {
           "Look for timing",
           "Notice consistent differences between weekdays before checking individual days.",
         ],
-        [
-          "Check coverage",
-          "Sparse weekdays can differ because fewer readings were available.",
-        ],
+        ["Check coverage", "Sparse weekdays can differ because fewer readings were available."],
       ]
     ),
     "/reports/comparison": entry(
       "bars",
       ["/settings/appearance", "/settings/connectors"],
       [
-        [
-          "Choose A and B",
-          "Select a preset or edit both periods and their labels.",
-        ],
+        ["Choose A and B", "Select a preset or edit both periods and their labels."],
         [
           "Apply with Load",
           "Draft dates do not change the displayed results until Load. Swap exchanges the loaded periods.",
@@ -381,10 +423,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "bars",
       ["/settings/appearance", "/settings/connectors"],
       [
-        [
-          "Read one hour",
-          "Each bar groups that hour's readings across the selected days.",
-        ],
+        ["Read one hour", "Each bar groups that hour's readings across the selected days."],
         [
           "Read the composition",
           "The colored parts show how those readings are distributed between ranges.",
@@ -417,10 +456,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "grid",
       ["/settings/connectors"],
       [
-        [
-          "Find flagged windows",
-          "The daily overview shows the days and times of flagged windows.",
-        ],
+        ["Find flagged windows", "The daily overview shows the days and times of flagged windows."],
         [
           "Inspect nearby glucose",
           "Read each flagged window together with the lows that followed it.",
@@ -439,10 +475,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
           "Choose two devices",
           "Device is compared with your selected Reference. Both need readings in the chosen period.",
         ],
-        [
-          "Set Match within",
-          "A larger tolerance admits readings farther apart in time.",
-        ],
+        ["Set Match within", "A larger tolerance admits readings farther apart in time."],
         [
           "Read the diagonal",
           "Points near equal values indicate closer agreement. Only paired samples enter this view.",
@@ -453,10 +486,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "trend",
       ["/settings/data-quality"],
       [
-        [
-          "Find a suggestion",
-          "Filter by dates and review status, then select a suggested night.",
-        ],
+        ["Find a suggestion", "Filter by dates and review status, then select a suggested night."],
         [
           "Inspect the glucose",
           "Read the shape of the drop and the recovery time before you decide.",
@@ -471,10 +501,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "bars",
       ["/settings/connectors/google-health"],
       [
-        [
-          "Read daily totals",
-          "A day total summarizes imported step-count records for that date.",
-        ],
+        ["Read daily totals", "A day total summarizes imported step-count records for that date."],
         [
           "Read the timing",
           "The activity view shows when steps were recorded, rather than just the daily sum.",
@@ -489,10 +516,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "trend",
       ["/settings/connectors/google-health"],
       [
-        [
-          "Read the unit",
-          "Heart rate is shown in beats per minute, not glucose units.",
-        ],
+        ["Read the unit", "Heart rate is shown in beats per minute, not glucose units."],
         [
           "Follow the pattern",
           "Look at the timing of higher or lower recorded values across the selected days.",
@@ -525,28 +549,16 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "stages",
       ["/settings/connectors/google-health"],
       [
-        [
-          "Follow the hypnogram",
-          "Each segment represents a reported sleep stage over time.",
-        ],
-        [
-          "Check the window",
-          "The glucose summary uses the selected sleep session's timestamps.",
-        ],
-        [
-          "Return to the overview",
-          "Use Sleep to compare this night with other dates.",
-        ],
+        ["Follow the hypnogram", "Each segment represents a reported sleep stage over time."],
+        ["Check the window", "The glucose summary uses the selected sleep session's timestamps."],
+        ["Return to the overview", "Use Sleep to compare this night with other dates."],
       ]
     ),
     "/reports/treatments": entry(
       "flow",
       ["/settings/profile", "/settings/connectors"],
       [
-        [
-          "Find an event",
-          "Choose a category and use Search to narrow the treatment table.",
-        ],
+        ["Find an event", "Choose a category and use Search to narrow the treatment table."],
         [
           "Check its fields",
           "Inspect event type, time, insulin/carb units, and source before editing.",
@@ -597,14 +609,8 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "trend",
       ["/settings/trackers", "/settings/connectors"],
       [
-        [
-          "Locate the change",
-          "The comparison is centered on a recorded infusion-site change.",
-        ],
-        [
-          "Read before and after",
-          "Compare the available glucose in the surrounding windows.",
-        ],
+        ["Locate the change", "The comparison is centered on a recorded infusion-site change."],
+        ["Read before and after", "Compare the available glucose in the surrounding windows."],
         [
           "Check event timing",
           "A missing or incorrectly dated site-change record makes the comparison less useful.",
@@ -687,10 +693,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "flow",
       ["/settings/appearance", "/settings/members"],
       [
-        [
-          "Create a face",
-          "Select New clock, add elements in the builder, and save.",
-        ],
+        ["Create a face", "Select New clock, add elements in the builder, and save."],
         [
           "Open it on a screen",
           "Copy the link and open it on the tablet or screen. The link works without signing in.",
@@ -723,10 +726,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "flow",
       ["/settings/connectors"],
       [
-        [
-          "Find a food",
-          "Search or filter the list before adding a food twice.",
-        ],
+        ["Find a food", "Search or filter the list before adding a food twice."],
         [
           "Check portion and carbs",
           "Carbs belong to the portion and unit you entered. Check both before saving.",
@@ -741,18 +741,12 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "flow",
       ["/settings/connectors"],
       [
-        [
-          "Choose dates",
-          "Pick a range, or show only meals without foods.",
-        ],
+        ["Choose dates", "Pick a range, or show only meals without foods."],
         [
           "Review suggestions",
           "Accept or dismiss food entries that a connector matched to a carb entry.",
         ],
-        [
-          "Add detail",
-          "Expand a meal to attach foods, correct a portion, or add the bolus.",
-        ],
+        ["Add detail", "Expand a meal to attach foods, correct a portion, or add the bolus."],
       ]
     ),
     "/tools": entry(
@@ -768,18 +762,12 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "bars",
       ["/settings/trackers"],
       [
-        [
-          "Enter the trip",
-          "Set the number of days and turn on the supplies you use.",
-        ],
+        ["Enter the trip", "Set the number of days and turn on the supplies you use."],
         [
           "Check the intervals",
           "Your own average change interval is filled in when Nocturne finds it. Adjust spares and buffers.",
         ],
-        [
-          "Generate the list",
-          "Open the packing list and keep its link.",
-        ],
+        ["Generate the list", "Open the packing list and keep its link."],
       ]
     ),
     "/tools/packing/list": entry(
@@ -796,7 +784,10 @@ export function readingGuides(): Record<string, ReadingGuide> {
       ["/settings/trackers"],
       [
         ["See what is due", "Active tracker notifications are listed with their level and age."],
-        ["Act on it", "Change the supply, then complete the tracker from the dashboard or calendar."],
+        [
+          "Act on it",
+          "Change the supply, then complete the tracker from the dashboard or calendar.",
+        ],
         ["Look back", "History shows each finished run, its duration, and why it ended."],
       ]
     ),
@@ -822,10 +813,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "flow",
       ["/settings/integrations/discord"],
       [
-        [
-          "Name and severity",
-          "Give the rule a clear name and choose info, warning, or critical.",
-        ],
+        ["Name and severity", "Give the rule a clear name and choose info, warning, or critical."],
         [
           "Condition",
           "Combine facts with all or any, and add a minimum duration to avoid alerts on a single reading.",
@@ -858,18 +846,12 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "flow",
       [],
       [
-        [
-          "Find the alert",
-          "Look for the rule name and start time. The newest alerts come first.",
-        ],
+        ["Find the alert", "Look for the rule name and start time. The newest alerts come first."],
         [
           "Read the outcome",
           "Duration and end time show how long it lasted. Acknowledged shows someone responded.",
         ],
-        [
-          "Investigate",
-          "Open the rule's historic firings to replay that moment.",
-        ],
+        ["Investigate", "Open the rule's historic firings to replay that moment."],
       ]
     ),
     "/alerts/dnd": entry(
@@ -884,10 +866,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
           "Know what still comes through",
           "Critical rules and rules allowed through always notify.",
         ],
-        [
-          "Check the timezone",
-          "Quiet hours follow the patient's timezone.",
-        ],
+        ["Check the timezone", "Quiet hours follow the patient's timezone."],
       ]
     ),
     "/compatibility": entry(
@@ -898,14 +877,8 @@ export function readingGuides(): Record<string, ReadingGuide> {
           "Check the setup",
           "The configuration card shows which Nightscout is used for comparison.",
         ],
-        [
-          "Find weak endpoints",
-          "Per-endpoint results show where answers differ most.",
-        ],
-        [
-          "Open an analysis",
-          "Select a row to see each difference in detail.",
-        ],
+        ["Find weak endpoints", "Per-endpoint results show where answers differ most."],
+        ["Open an analysis", "Select a row to see each difference in detail."],
       ]
     ),
     "/compatibility/[id]": entry(
@@ -921,14 +894,8 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "flow",
       [],
       [
-        [
-          "Enter both sides",
-          "Fill in the Nightscout URL, secret, and query path.",
-        ],
-        [
-          "Run and compare",
-          "Read the status codes and times, then the diff.",
-        ],
+        ["Enter both sides", "Fill in the Nightscout URL, secret, and query path."],
+        ["Run and compare", "Read the status codes and times, then the diff."],
         [
           "Judge the difference",
           "Extra Nocturne fields are expected. Missing or changed values need attention.",
@@ -939,36 +906,24 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "grid",
       ["/settings/members"],
       [
-        [
-          "Scan from the top",
-          "The most urgent tenants come first.",
-        ],
+        ["Scan from the top", "The most urgent tenants come first."],
         [
           "Check the age",
           "A tile shows the last reading it found. A stale tile needs a check of that tenant's source.",
         ],
-        [
-          "Open a tenant",
-          "Select a tile to open that tenant.",
-        ],
+        ["Open a tenant", "Select a tile to open that tenant."],
       ]
     ),
     "/setup": entry(
       "flow",
       ["/settings/connectors", "/settings/patient"],
       [
-        [
-          "Work down the list",
-          "Open each item that helps you. Mark the rest Not for me.",
-        ],
+        ["Work down the list", "Open each item that helps you. Mark the rest Not for me."],
         [
           "Let it check itself",
           "An item is done when it works, for example when the first reading arrives.",
         ],
-        [
-          "Change it later",
-          "Every item leads to settings you can also find in the menu.",
-        ],
+        ["Change it later", "Every item leads to settings you can also find in the menu."],
       ]
     ),
     "/settings": entry(
@@ -979,10 +934,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
           "Choose the scope",
           "Account belongs to you. Patient record, therapy, sharing, and connectors belong to the selected tenant.",
         ],
-        [
-          "Open a category",
-          "Each category page explains its own controls in its help.",
-        ],
+        ["Open a category", "Each category page explains its own controls in its help."],
         [
           "Check the result",
           "A display choice, a saved setting, and an imported record are different outcomes.",
@@ -1001,20 +953,14 @@ export function readingGuides(): Record<string, ReadingGuide> {
           "Save recovery codes",
           "Generate the codes and store them privately. Each code works once.",
         ],
-        [
-          "Review sessions",
-          "Active access lists the browsers that are signed in to your account.",
-        ],
+        ["Review sessions", "Active access lists the browsers that are signed in to your account."],
       ]
     ),
     "/settings/patient": entry(
       "flow",
       ["/settings/profile", "/settings/weight", "/settings/timezone"],
       [
-        [
-          "Check the tenant",
-          "Make sure that you edit the record of the correct person.",
-        ],
+        ["Check the tenant", "Make sure that you edit the record of the correct person."],
         [
           "Complete the details",
           "Timezone, sex, and date of birth change alerts, schedules, and sleep ranges.",
@@ -1065,14 +1011,8 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "flow",
       ["/settings/patient"],
       [
-        [
-          "Set your sleep times",
-          "Bedtime and wake time set the overnight window for analysis.",
-        ],
-        [
-          "Enable detection",
-          "Nocturne then notifies you about possible compression lows.",
-        ],
+        ["Set your sleep times", "Bedtime and wake time set the overnight window for analysis."],
+        ["Enable detection", "Nocturne then notifies you about possible compression lows."],
         [
           "Review the suggestions",
           "Open the quality reports to confirm or dismiss what was found.",
@@ -1119,14 +1059,8 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "flow",
       ["/settings/account", "/settings/connectors", "/settings/members"],
       [
-        [
-          "Inspect the sessions",
-          "Find each browser that is signed in to your account.",
-        ],
-        [
-          "Sign out unknown sessions",
-          "That browser must sign in again. Stored data stays.",
-        ],
+        ["Inspect the sessions", "Find each browser that is signed in to your account."],
+        ["Sign out unknown sessions", "That browser must sign in again. Stored data stays."],
         [
           "Use the right page",
           "Apps and tokens are in Connectors & apps. People and links are in Sharing & privacy.",
@@ -1173,14 +1107,8 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "flow",
       [],
       [
-        [
-          "Identify the version",
-          "Include the deployment version and relevant error code.",
-        ],
-        [
-          "Describe reproduction",
-          "State the page, steps, expected result, and observed result.",
-        ],
+        ["Identify the version", "Include the deployment version and relevant error code."],
+        ["Describe reproduction", "State the page, steps, expected result, and observed result."],
         [
           "Review before sharing",
           "Check the optional device details and remove secrets or identifiable records from public reports.",
@@ -1227,10 +1155,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "flow",
       ["/settings/appearance"],
       [
-        [
-          "Choose a language",
-          "Open the language and show the untranslated messages first.",
-        ],
+        ["Choose a language", "Open the language and show the untranslated messages first."],
         [
           "Keep placeholders",
           "Copy placeholders and markup tags exactly as they are in the English text.",
@@ -1245,28 +1170,19 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "trend",
       ["/settings/patient", "/settings/connectors/google-health"],
       [
-        [
-          "Inspect the entries",
-          "Weight history holds manual entries and supported imports.",
-        ],
+        ["Inspect the entries", "Weight history holds manual entries and supported imports."],
         [
           "Enter the real time",
           "Use the time of the measurement, not the current time, for an older weight.",
         ],
-        [
-          "Manage imports separately",
-          "The Google Health connector controls weight imports.",
-        ],
+        ["Manage imports separately", "The Google Health connector controls weight imports."],
       ]
     ),
     "/settings/timezone": entry(
       "flow",
       ["/settings/patient"],
       [
-        [
-          "Add a location change",
-          "Choose the timezone and the local date and time of arrival.",
-        ],
+        ["Add a location change", "Choose the timezone and the local date and time of arrival."],
         [
           "Know which data it changes",
           "It corrects sources that record local clock time, such as Glooko.",
@@ -1285,10 +1201,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
           "Test the source",
           "Enter the Nightscout URL and API secret, or the MongoDB details, and test the connection.",
         ],
-        [
-          "Start and follow",
-          "Follow the progress for each collection, not only the final status.",
-        ],
+        ["Start and follow", "Follow the progress for each collection, not only the final status."],
         [
           "Check the result",
           "Read skipped and failed collections in History, then check dates in the reports.",
@@ -1303,10 +1216,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
           "Read transition status",
           "This page reflects the deployment's configured transition state.",
         ],
-        [
-          "Inspect migration",
-          "Data Migration shows historical copy progress and errors.",
-        ],
+        ["Inspect migration", "Data Migration shows historical copy progress and errors."],
         [
           "Check ongoing uploads",
           "Connectors & Apps manages continuing data flow after migration.",
@@ -1332,10 +1242,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "flow",
       ["/settings/connectors"],
       [
-        [
-          "Choose tenant and connector",
-          "A reset acts on the selected source, not on all tenants.",
-        ],
+        ["Choose tenant and connector", "A reset acts on the selected source, not on all tenants."],
         ["Choose a lower bound", "Use the earliest date to read again."],
         [
           "Monitor the job",
@@ -1347,14 +1254,8 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "flow",
       ["/settings/account"],
       [
-        [
-          "Link the identity",
-          "Connect the intended Discord account to your Nocturne identity.",
-        ],
-        [
-          "Choose the default",
-          "Labels and default selection help distinguish linked accounts.",
-        ],
+        ["Link the identity", "Connect the intended Discord account to your Nocturne identity."],
+        ["Choose the default", "Labels and default selection help distinguish linked accounts."],
         [
           "Revoke when needed",
           "Removing a link stops that authorization. It does not remove messages already sent.",
@@ -1369,14 +1270,8 @@ export function readingGuides(): Record<string, ReadingGuide> {
           "Inspect the requester",
           "Read the name and message, and decide whether you know this person.",
         ],
-        [
-          "Choose the access",
-          "Select roles, optional permissions, and the 24-hour limit.",
-        ],
-        [
-          "Approve or deny",
-          "Approval activates the account. Denial deactivates it.",
-        ],
+        ["Choose the access", "Select roles, optional permissions, and the 24-hour limit."],
+        ["Approve or deny", "Approval activates the account. Denial deactivates it."],
       ]
     ),
     "/settings/audit": entry(
@@ -1402,10 +1297,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
           "Add a provider",
           "Register Nocturne at the provider, then enter the issuer, client ID, and secret.",
         ],
-        [
-          "Test before you save",
-          "Test connection shows whether Nocturne can reach the provider.",
-        ],
+        ["Test before you save", "Test connection shows whether Nocturne can reach the provider."],
         [
           "Watch for lockouts",
           "Members who sign in only through a provider need a recovery code if you disable it.",
@@ -1416,10 +1308,7 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "flow",
       ["/settings/connectors"],
       [
-        [
-          "Identify the app",
-          "Check the app name, its address, and the directory warning.",
-        ],
+        ["Identify the app", "Check the app name, its address, and the directory warning."],
         [
           "Read the permissions",
           "Approve only the access that the app needs. Full access includes deleting data.",
@@ -1440,17 +1329,32 @@ export function readingGuides(): Record<string, ReadingGuide> {
       "bars",
       [],
       [
-        ["Open or make a report", "Select a report name to open it, or select New report to make one."],
-        ["Read each block", "Each block shows one chart or figure for its own period. Check the period before you compare blocks."],
-        ["Keep the list short", "Delete a report that you do not use. All members of this site see the same list."],
+        [
+          "Open or make a report",
+          "Select a report name to open it, or select New report to make one.",
+        ],
+        [
+          "Read each block",
+          "Each block shows one chart or figure for its own period. Check the period before you compare blocks.",
+        ],
+        [
+          "Keep the list short",
+          "Delete a report that you do not use. All members of this site see the same list.",
+        ],
       ]
     ),
     "/trackers": entry(
       "stairs",
       ["/notifications"],
       [
-        ["Add a definition", "Make one definition for each item that you change, for example a sensor or an infusion set."],
-        ["Start an instance", "Start a new instance each time that you change the item. The age starts again from zero."],
+        [
+          "Add a definition",
+          "Make one definition for each item that you change, for example a sensor or an infusion set.",
+        ],
+        [
+          "Start an instance",
+          "Start a new instance each time that you change the item. The age starts again from zero.",
+        ],
         ["Read the age", "The age and the due time show when the item needs a change."],
       ]
     ),
@@ -1460,7 +1364,10 @@ export function readingGuides(): Record<string, ReadingGuide> {
       [
         ["Choose a channel", "Select the community channel or project page that you need."],
         ["Help translate", "Translations make the interface easier to use in your language."],
-        ["Protect your data", "Do not post personal health data, links with access, or credentials in public channels."],
+        [
+          "Protect your data",
+          "Do not post personal health data, links with access, or credentials in public channels.",
+        ],
       ]
     ),
     "/settings/site": entry(
@@ -1477,7 +1384,10 @@ export function readingGuides(): Record<string, ReadingGuide> {
       ["/settings/admin"],
       [
         ["Make a link", "Make an invite link and copy it."],
-        ["Send it privately", "Anyone who has the link can use it. Send it only to the correct person."],
+        [
+          "Send it privately",
+          "Anyone who has the link can use it. Send it only to the correct person.",
+        ],
         ["Cancel unused links", "Cancel a link that you do not need any more."],
       ]
     ),

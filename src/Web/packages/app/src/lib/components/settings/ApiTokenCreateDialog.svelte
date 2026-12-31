@@ -46,10 +46,7 @@
   const scopeOptions = $derived(open ? getScopeOptions() : undefined);
   const aboveOwnAccess = $derived.by(() => {
     const delegable = new Set(scopeOptions?.current?.delegableScopes ?? []);
-    return (
-      scopeOptions?.current !== undefined &&
-      scopes.some((s) => !delegable.has(s))
-    );
+    return scopeOptions?.current !== undefined && scopes.some((s) => !delegable.has(s));
   });
 
   $effect(() => {
@@ -89,22 +86,20 @@
 </script>
 
 <Dialog.Root bind:open onOpenChange={(next) => !next && close()}>
-  <Dialog.Content class="max-w-lg max-h-[90vh] overflow-y-auto" {onCloseAutoFocus}>
+  <Dialog.Content
+    class="max-w-lg max-h-[90vh] overflow-y-auto"
+    {onCloseAutoFocus}
+    data-testid="api-token-dialog"
+  >
     {#if createdToken}
       <Dialog.Header>
         <Dialog.Title>Token created</Dialog.Title>
-        <Dialog.Description>
-          Copy this token now. It will not be shown again.
-        </Dialog.Description>
+        <Dialog.Description>Copy this token now. It will not be shown again.</Dialog.Description>
       </Dialog.Header>
       <div class="space-y-4 py-4">
-        <div
-          class="flex items-start gap-3 rounded-md border border-warning/30 bg-warning/10 p-3"
-        >
+        <div class="flex items-start gap-3 rounded-md border border-warning/30 bg-warning/10 p-3">
           <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-          <p class="text-sm text-warning">
-            This token will only be shown once. Copy it now.
-          </p>
+          <p class="text-sm text-warning">This token will only be shown once. Copy it now.</p>
         </div>
         <div class="flex gap-2">
           <Input
@@ -131,13 +126,7 @@
           <div class="space-y-2">
             <Label for="token-base-url">Base URL</Label>
             <div class="flex gap-2">
-              <Input
-                id="token-base-url"
-                type="text"
-                value={baseUrl}
-                readonly
-                class="font-mono"
-              />
+              <Input id="token-base-url" type="text" value={baseUrl} readonly class="font-mono" />
               <Button
                 variant="outline"
                 size="icon"
@@ -180,22 +169,18 @@
           <Input
             id="token-label"
             type="text"
-            placeholder="e.g. xDrip uploader, Home Assistant"
+            placeholder="For example, xDrip uploader, Home Assistant"
             bind:value={label}
           />
         </div>
 
-        <div class="space-y-3">
+        <div class="space-y-3" data-testid="api-token-permissions">
           <Label>Permissions</Label>
           {#if scopeOptions?.current}
-            <TokenScopeSelector
-              bind:selected={scopes}
-              options={scopeOptions.current}
-            />
+            <TokenScopeSelector bind:selected={scopes} options={scopeOptions.current} />
             {#if aboveOwnAccess}
               <p id="token-above-own-access" class="text-sm text-destructive">
-                Some permissions are above your own access. Set them lower to
-                create the token.
+                Some permissions are above your own access. Set them lower to create the token.
               </p>
             {/if}
           {:else if scopeOptions?.error}
@@ -216,10 +201,7 @@
             }}
           />
           <div class="flex-1">
-            <label
-              for="token-limit-24h"
-              class="text-sm font-medium cursor-pointer select-none"
-            >
+            <label for="token-limit-24h" class="text-sm font-medium cursor-pointer select-none">
               Only last 24 hours
             </label>
             <p class="text-xs text-muted-foreground mt-0.5">
@@ -231,14 +213,14 @@
       <Dialog.Footer>
         <Button variant="outline" onclick={close}>Cancel</Button>
         <Button
-          disabled={!label.trim() ||
+          disabled={
+            !label.trim() ||
             scopes.length === 0 ||
             isCreating ||
             !scopeOptions?.current ||
-            aboveOwnAccess}
-          aria-describedby={aboveOwnAccess
-            ? "token-above-own-access"
-            : undefined}
+            aboveOwnAccess
+          }
+          aria-describedby={aboveOwnAccess ? "token-above-own-access" : undefined}
           onclick={handleCreate}
         >
           {#if isCreating}

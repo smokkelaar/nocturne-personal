@@ -15,11 +15,7 @@
     RailItemId,
     type DashboardRailPreference,
   } from "@nocturne/api-client";
-  import {
-    RAIL_ITEM_IDS,
-    isRailItemHidden,
-    railOrder,
-  } from "#lib/components/status-pills/rail.js";
+  import { RAIL_ITEM_IDS, isRailItemHidden, railOrder } from "#lib/components/status-pills/rail.js";
   import ArrowDown from "@lucide/svelte/icons/arrow-down";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
   import Eye from "@lucide/svelte/icons/eye";
@@ -68,10 +64,7 @@
     hidden.length === 0 && order.every((id, i) => id === RAIL_ITEM_IDS[i])
   );
   const nothingShown = $derived(
-    order.every(
-      (id) =>
-        hidden.includes(id) || (id === RailItemId.Trackers && !trackerPillsEnabled)
-    )
+    order.every((id) => hidden.includes(id) || (id === RailItemId.Trackers && !trackerPillsEnabled))
   );
 
   let listEl = $state<HTMLElement>();
@@ -113,9 +106,9 @@
       Status Pills
     </CardTitle>
     <CardDescription>
-      Select the pills that show next to the glucose value. Drag a pill to change its position.
-      On a phone, the first four pills show. Trackers that give a warning also show. To see the
-      other pills, select Show all.
+      Select the pills that show next to the glucose value. Drag a pill to change its position. On a
+      phone, the first four pills show. Trackers that give a warning also show. To see the other
+      pills, select Show all.
     </CardDescription>
   </CardHeader>
   <CardContent class="space-y-4">
@@ -124,7 +117,7 @@
         {@const unavailable = id === RailItemId.Trackers && !trackerPillsEnabled}
         {@const shown = !hidden.includes(id)}
         <div
-          class="flex items-center gap-2 rounded-lg border p-3 transition-all
+          class="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border p-3 transition-all
           {drag.dragOverIndex === index ? 'border-primary bg-accent' : 'border-border bg-card'}
           {drag.draggedIndex === index ? 'opacity-50' : ''}"
           draggable="true"
@@ -141,46 +134,44 @@
           <Badge variant="outline" class="h-6 min-w-6 tabular-nums">
             {index + 1}
           </Badge>
-          <div class="flex-1 min-w-0">
-            <div
-              class="text-sm font-medium {shown && !unavailable ? '' : 'text-muted-foreground'}"
-            >
+          <div class="min-w-0 grow basis-32">
+            <div class="text-sm font-medium {shown && !unavailable ? '' : 'text-muted-foreground'}">
               {LABELS[id]}
             </div>
             {#if unavailable}
-              <p class="text-xs text-muted-foreground">
-                The owner turned off tracker pills.
-              </p>
+              <p class="text-xs text-muted-foreground">The owner turned off tracker pills.</p>
             {/if}
           </div>
-          <Button
-            variant="ghost-muted"
-            size="icon-sm"
-            aria-label={`Move ${LABELS[id]} up`}
-            data-control="up"
-            disabled={index === 0}
-            onclick={() => move(id, index, index - 1)}
-          >
-            <ArrowUp class="h-4 w-4" />
-          </Button>
-          <Button
-            variant="ghost-muted"
-            size="icon-sm"
-            aria-label={`Move ${LABELS[id]} down`}
-            data-control="down"
-            disabled={index === order.length - 1}
-            onclick={() => move(id, index, index + 1)}
-          >
-            <ArrowDown class="h-4 w-4" />
-          </Button>
-          {#if !unavailable}
-            <Switch
-              checked={shown}
-              aria-label={`Show ${LABELS[id]}`}
-              data-control="show"
-              onCheckedChange={(checked: boolean) => setShown(id, checked)}
-            />
-          {/if}
+          <div class="ml-auto flex items-center gap-2">
+            <Button
+              variant="ghost-muted"
+              size="icon-sm"
+              aria-label={`Move ${LABELS[id]} up`}
+              data-control="up"
+              disabled={index === 0}
+              onclick={() => move(id, index, index - 1)}
+            >
+              <ArrowUp class="h-4 w-4" />
+            </Button>
+            <Button
+              variant="ghost-muted"
+              size="icon-sm"
+              aria-label={`Move ${LABELS[id]} down`}
+              data-control="down"
+              disabled={index === order.length - 1}
+              onclick={() => move(id, index, index + 1)}
+            >
+              <ArrowDown class="h-4 w-4" />
+            </Button>
+            {#if !unavailable}
+              <Switch
+                checked={shown}
+                aria-label={`Show ${LABELS[id]}`}
+                data-control="show"
+                onCheckedChange={(checked: boolean) => setShown(id, checked)}
+              />
+            {/if}
+          </div>
         </div>
       {/each}
     </div>
@@ -202,7 +193,9 @@
         <ul class="space-y-2">
           {#each hiddenLegacyFallbacks as kind (kind)}
             <li class="flex items-center justify-between gap-2 rounded-lg border border-border p-3">
-              <span class="text-sm text-muted-foreground">{legacyKindLabelWithNightscoutName(kind)}</span>
+              <span class="text-sm text-muted-foreground">
+                {legacyKindLabelWithNightscoutName(kind)}
+              </span>
               <Button
                 variant="outline"
                 size="sm"
@@ -220,14 +213,10 @@
 
     <div class="flex flex-wrap items-center justify-between gap-3">
       <p class="text-xs text-muted-foreground">
-        Trackers show when a tracker is active. If an item has no tracker and you did not hide it, its age also shows.
+        Trackers show when a tracker is active. If an item has no tracker and you did not hide it,
+        its age also shows.
       </p>
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={isDefault}
-        onclick={() => onchange?.({})}
-      >
+      <Button variant="outline" size="sm" disabled={isDefault} onclick={() => onchange?.({})}>
         <RotateCcw class="h-4 w-4" />
         Reset to default
       </Button>

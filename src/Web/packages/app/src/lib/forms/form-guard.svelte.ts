@@ -1,4 +1,3 @@
-import { beforeNavigate } from "$app/navigation";
 import { flushSync } from "svelte";
 import { SvelteSet } from "svelte/reactivity";
 import type { z, ZodIssue } from "zod";
@@ -8,9 +7,7 @@ import { useSubmission, type Submission } from "./submission.svelte";
 
 /** The part of SvelteKit's `RemoteForm` the guard drives. */
 export interface GuardedForm {
-  enhance(
-    callback: (helpers: { submit: () => Promise<boolean> }) => Promise<void>,
-  ): {
+  enhance(callback: (helpers: { submit: () => Promise<boolean> }) => Promise<void>): {
     method: "POST";
     action: string;
     [attachment: symbol]: (node: HTMLFormElement) => void;
@@ -23,7 +20,6 @@ export interface FormGuardOptions<T extends Record<string, unknown>> {
   el: () => HTMLFormElement | null;
   initial: () => T | null | undefined;
   values: () => T;
-  navBlockMessage?: string;
   onreset?: (snapshot: T) => void;
   /** Message shown when the submission fails for a reason with no user-facing text. */
   submitErrorMessage?: string;
@@ -70,17 +66,6 @@ export class FormGuard<T extends Record<string, unknown>> {
     $effect(() => {
       this.validate();
     });
-
-    // Navigation blocking
-    if (options.navBlockMessage) {
-      beforeNavigate((navigation) => {
-        if (this.dirty && this.#touched) {
-          if (!confirm(options.navBlockMessage!)) {
-            navigation.cancel();
-          }
-        }
-      });
-    }
   }
 
   get dirty(): boolean {
@@ -110,18 +95,20 @@ export class FormGuard<T extends Record<string, unknown>> {
     return this.#submitted;
   }
 
-  /** The issues to show: a field's once it was edited and left, all of them once a submit was attempted. */
+  /**
+   * The issues to show: a field's once it was edited and left, all of them once a submit was
+   * attempted.
+   */
   get visibleIssues(): ZodIssue[] {
     if (this.#submitted) return this.#issues;
     return this.#issues.filter(
-      (issue) =>
-        typeof issue.path[0] === "string" && this.#blurred.has(issue.path[0]),
+      (issue) => typeof issue.path[0] === "string" && this.#blurred.has(issue.path[0])
     );
   }
 
   /**
-   * Set when the last submission was rejected by the server. Render it next to
-   * the submit control — the form stays dirty and the entered values stay put.
+   * Set when the last submission was rejected by the server. Render it next to the submit control —
+   * the form stays dirty and the entered values stay put.
    */
   get submitError(): string | null {
     return this.#submission.error;
@@ -193,16 +180,11 @@ export class FormGuard<T extends Record<string, unknown>> {
   }
 
   /**
-   * Wraps the form's `enhance` with client-side validation and dirty-state
-   * bookkeeping. The consumer callback runs only after a successful submission;
-   * it returns false when a follow-up save failed, as `Submission.run`'s
-   * `onSuccess` does.
+   * Wraps the form's `enhance` with client-side validation and dirty-state bookkeeping. The
+   * consumer callback runs only after a successful submission; it returns false when a follow-up
+   * save failed, as `Submission.run`'s `onSuccess` does.
    */
-  enhance(
-    callback?: (helpers: {
-      submit: () => Promise<boolean>;
-    }) => Promise<void | boolean>,
-  ) {
+  enhance(callback?: (helpers: { submit: () => Promise<boolean> }) => Promise<void | boolean>) {
     const enhanced = this.#options.form.enhance(
       async (helpers: { submit: () => Promise<boolean> }) => {
         this.#submission.clear();
@@ -229,7 +211,7 @@ export class FormGuard<T extends Record<string, unknown>> {
         // The form stays dirty so the values aren't lost, and the guard keeps
         // blocking navigation.
         if (!succeeded && this.#submission.error == null) this.focusInvalid();
-      },
+      }
     );
     return {
       ...enhanced,

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using Nocturne.Core.Contracts.Platform;
 using Nocturne.API.Controllers.V3;
 using Nocturne.Core.Contracts;
 using Nocturne.Core.Contracts.DeviceStatuses;
@@ -64,7 +65,7 @@ public class V3SearchTotalTests
             profiles.Object,
             Mock.Of<IProfileWriteService>(),
             Mock.Of<IDocumentProcessingService>(),
-            NullLogger<ProfileController>.Instance)
+            NullLogger<ProfileController>.Instance, Mock.Of<ICollectionLastModifiedReader>())
         {
             ControllerContext = Context("?limit=1"),
         };
@@ -80,8 +81,7 @@ public class V3SearchTotalTests
     {
         var settings = new Mock<ISettingsRepository>();
         settings
-            .Setup(s => s.GetSettingsWithAdvancedFilterAsync(It.IsAny<int>(), It.IsAny<int>(), It.IsAny<string?>(),
-                It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .Setup(s => s.GetSettingsAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(Array.Empty<Settings>());
         var controller = new SettingsController(
             settings.Object,

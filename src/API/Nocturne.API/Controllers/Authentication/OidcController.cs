@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.Serialization;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -7,8 +9,11 @@ using OpenApi.Remote.Attributes;
 using Nocturne.API.Authorization;
 using Nocturne.API.Controllers.V4.Identity;
 using Nocturne.API.Extensions;
+using Nocturne.API.Helpers;
+using Nocturne.API.Models.OAuth;
 using Nocturne.API.Multitenancy;
 using Nocturne.API.Services.Auth;
+using Nocturne.API.Services.Relay;
 using Nocturne.Core.Constants;
 using Nocturne.Core.Contracts.Auth;
 using Nocturne.Core.Models.Authorization;
@@ -79,31 +84,72 @@ public class OidcController : ControllerBase
     }
 
     /// <summary>
-    /// Get available OIDC providers for login.
+    /// Get the sign-in choices: each enabled OIDC provider whose client secret can be read, with Nocturne Relay as one choice for each upstream provider it offers.
     /// </summary>
-    /// <returns>List of enabled <see cref="OidcProviderInfo"/> for display on the login page.</returns>
-    /// <response code="200">List of enabled OIDC providers.</response>
+    /// <returns>List of <see cref="OidcProviderInfo"/> for display on the login page.</returns>
+    /// <remarks>
+    /// Nocturne Relay is listed only while this instance's plan includes sign-in through it
+    /// (<see cref="IOidcProviderService.GetEnabledProvidersAsync"/>), and then once per upstream in
+    /// <see cref="RelayUpstreams.Offered"/>: an upstream that a directly configured provider takes every
+    /// account of is left out, so the direct one is the only choice for it, unless someone signs in with
+    /// it through the relay. Only then are the working relay identities read. While the relay's cached
+    /// discovery document lists no upstreams, the relay is one choice that leads to its own chooser.
+    /// </remarks>
+    /// <response code="200">The sign-in choices.</response>
     [HttpGet("providers")]
     [AllowAnonymous]
     [AllowDuringSetup]
     [ProducesResponseType(typeof(List<OidcProviderInfo>), StatusCodes.Status200OK)]
     public async Task<ActionResult<List<OidcProviderInfo>>> GetProviders()
     {
-        var providers = await _providerService.GetEnabledProvidersAsync();
+        var providers = (await _providerService.GetEnabledProvidersAsync()).Where(p => !p.ClientSecretUnreadable).ToList();
+        var direct = providers.Where(p => !p.IsNocturneRelay).ToList();
 
-        var result = providers
-            .Select(p => new OidcProviderInfo
+        var result = new List<OidcProviderInfo>();
+        foreach (var p in providers)
+        {
+            if (p.IsNocturneRelay)
+            {
+                var inUse = RelayUpstreams.Covered(p, direct).Count > 0
+                    ? await _subjectService.ListWorkingRelayUpstreamsAsync()
+                    : [];
+                if (RelayUpstreams.Offered(p, direct, inUse) is { } choices)
+                {
+                    result.AddRange(choices.Select(choice => new OidcProviderInfo
+                    {
+                        Id = p.Id,
+                        Name = RelayUpstreams.NameOf(choice.Code)!,
+                        IsNocturneRelay = true,
+                        Upstream = choice.Code,
+                        BesideDirect = choice.BesideDirect,
+                        AdmitsOnlyKnownAccounts = p.AdmitsOnlyKnownAccounts,
+                    }));
+                    continue;
+                }
+            }
+
+            result.Add(new OidcProviderInfo
             {
                 Id = p.Id,
                 Name = p.Name,
                 Icon = p.Icon,
                 ButtonColor = p.ButtonColor,
                 ButtonForegroundColor = ButtonColorContrast.ForegroundFor(p.ButtonColor),
-            })
-            .ToList();
+                IsNocturneRelay = p.IsNocturneRelay,
+                AdmitsOnlyKnownAccounts = p.AdmitsOnlyKnownAccounts,
+            });
+        }
 
         return Ok(result);
     }
+
+    private ObjectResult InvalidReturnUrl() =>
+        this.ProblemWithCode(
+            "invalid_return_url", "Invalid return URL.", StatusCodes.Status400BadRequest, "Bad Request");
+
+    private ObjectResult ProviderUnavailable() =>
+        this.ProblemWithCode(
+            "provider_error", "This provider is not available.", StatusCodes.Status400BadRequest, "Bad Request");
 
     /// <summary>
     /// Initiate OIDC login flow
@@ -111,6 +157,10 @@ public class OidcController : ControllerBase
     /// </summary>
     /// <param name="provider">Provider ID (optional, uses default if not specified)</param>
     /// <param name="returnUrl">URL to return to after login</param>
+    /// <param name="upstream">
+    /// For Nocturne Relay, the upstream provider of the choice (<see cref="OidcProviderInfo.Upstream"/>).
+    /// A provider that is not offered now, the relay after its plan ended included, is refused with 400.
+    /// </param>
     /// <returns>Redirect to OIDC provider</returns>
     [HttpGet("login")]
     [AllowAnonymous]
@@ -119,18 +169,20 @@ public class OidcController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> Login(
         [FromQuery] Guid? provider = null,
-        [FromQuery] string? returnUrl = null
+        [FromQuery] string? returnUrl = null,
+        [FromQuery] string? upstream = null
     )
     {
         if (!string.IsNullOrEmpty(returnUrl) && !_baseDomain.IsValidReturnUrl(returnUrl))
         {
-            return BadRequest(new { error = "invalid_return_url", message = "Invalid return URL" });
+            return InvalidReturnUrl();
         }
 
         try
         {
             var tenantSlug = (HttpContext.GetTenantContext())?.Slug;
-            var authRequest = await _authService.GenerateAuthorizationUrlAsync(provider, returnUrl, tenantSlug: tenantSlug);
+            var authRequest = await _authService.GenerateAuthorizationUrlAsync(
+                provider, returnUrl, tenantSlug: tenantSlug, upstream: upstream);
 
             // Store state in a secure cookie for verification on callback
             SetStateCookie(authRequest.State, authRequest.ExpiresAt);
@@ -145,18 +197,26 @@ public class OidcController : ControllerBase
         catch (InvalidOperationException ex)
         {
             _logger.LogWarning(ex, "Failed to generate authorization URL");
-            return BadRequest(new { error = "provider_error", message = ex.Message });
+            return ProviderUnavailable();
         }
     }
 
     /// <summary>
     /// Handle OIDC callback from provider.
-    /// Exchanges authorization code for tokens and creates session. On success, sets session cookies, or a step-up cookie when a second factor is pending, and redirects. A provider or state failure redirects to the error page, a user who is not a member goes to the login page with the reason (or back to the tenant-creation or join link the sign-in started from), and a missing <c>code</c> or <c>state</c> returns 400.
+    /// Exchanges authorization code for tokens and creates session. On success, sets session cookies, or a step-up cookie when a second factor is pending, and redirects. A provider or state failure redirects to the error page, a user who is not a member goes to the login page with the reason (or back to the tenant-creation or join link the sign-in started from), an identity no account holds whose verified email names one existing account goes to the login page to sign in to that account, which is then asked to add it, and a missing <c>code</c> or <c>state</c> returns 400.
     /// </summary>
     /// <param name="code">Authorization code from provider.</param>
     /// <param name="state">State parameter for CSRF verification.</param>
     /// <param name="error">Error code from provider (if any).</param>
     /// <param name="error_description">Error description from provider.</param>
+    /// <param name="providerUser">
+    /// The name Sign in with Apple posted for the user, protected by Nocturne; only the redirect from the Apple form post
+    /// carries it.
+    /// </param>
+    /// <param name="iss">
+    /// The issuer that sent the callback (RFC 9207). A Nocturne Relay sign-in is refused when it is absent or names another
+    /// issuer.
+    /// </param>
     /// <returns>Redirect to return URL with session cookie set.</returns>
     /// <remarks>
     /// Flow: verifies state cookie against the state parameter, exchanges code for tokens
@@ -175,36 +235,30 @@ public class OidcController : ControllerBase
         [FromQuery] string? code,
         [FromQuery] string? state,
         [FromQuery] string? error,
-        [FromQuery] string? error_description
+        [FromQuery] string? error_description,
+        [FromQuery(Name = "provider_user")] string? providerUser = null,
+        [FromQuery] string? iss = null
     )
     {
         // Handle provider errors
         if (!string.IsNullOrEmpty(error))
         {
-            _logger.LogWarning(
-                "OIDC provider returned error: {Error} - {Description}",
-                error,
-                error_description
-            );
+            _logger.LogWarning("OIDC provider returned error: {Error}", LogText.Quote(error));
             ClearStateCookie();
-            return RedirectToError(error, error_description ?? "Authentication failed");
+            return ProviderError(error, error_description, iss);
         }
 
         if (string.IsNullOrEmpty(code) || string.IsNullOrEmpty(state))
         {
-            return BadRequest(
-                new { error = "missing_parameters", message = "Code and state are required" }
-            );
+            return this.ProblemWithCode(
+                "missing_parameters", "Code and state are required.", StatusCodes.Status400BadRequest, "Bad Request");
         }
 
         // Get expected state from cookie
         var expectedState = Request.Cookies[_options.Cookie.StateCookieName];
         if (string.IsNullOrEmpty(expectedState))
         {
-            return RedirectToError(
-                "invalid_state",
-                "State cookie not found - please try logging in again"
-            );
+            return RedirectToError("invalid_state");
         }
 
         // Clear state cookie (single use)
@@ -223,7 +277,9 @@ public class OidcController : ControllerBase
             HttpContext.GetClientAddress(),
             Request.Headers.UserAgent,
             currentTenantId,
-            Request.Cookies[SessionCookieExtensions.TrustedDeviceCookieName]
+            Request.Cookies[SessionCookieExtensions.TrustedDeviceCookieName],
+            providerUser,
+            iss
         );
 
         // The sign-in outcome reaches here flattened into the result; the outcomes rebuilt from it
@@ -240,6 +296,17 @@ public class OidcController : ControllerBase
                 $"/auth/login?returnUrl={Uri.EscapeDataString(result.ReturnUrl ?? "/")}");
         }
 
+        if (result is { PendingIdentityLinkToken: { } offerToken, PendingIdentityLinkExpiresAt: { } offerExpiresAt })
+        {
+            Response.SetPendingIdentityLinkCookie(offerToken, offerExpiresAt, _options);
+            await _auditService.LogAsync(AuthAuditEventType.FailedAuth, result.SubjectId, success: false,
+                ipAddress: HttpContext.GetClientAddress(), userAgent: Request.Headers.UserAgent,
+                errorMessage: OidcCallbackResult.AccountMatchError,
+                detailsJson: AccountMatchDetails(result));
+
+            return RedirectToAccountMatch(result);
+        }
+
         if (!result.Success)
         {
             // Authenticated identity that is not a member of this tenant: issue no session and
@@ -251,7 +318,7 @@ public class OidcController : ControllerBase
                 {
                     await _auditService.LogAsync(AuthAuditEventType.FailedAuth, result.SubjectId, success: false,
                         ipAddress: HttpContext.GetClientAddress(), userAgent: Request.Headers.UserAgent,
-                        errorMessage: "not_a_member",
+                        errorMessage: SignInRefusal.NotAMember.ToWireString(),
                         detailsJson: NotAMemberDetails(result));
                 }
 
@@ -264,15 +331,15 @@ public class OidcController : ControllerBase
                 result.ErrorDescription
             );
 
-            await _auditService.LogAsync(AuthAuditEventType.FailedAuth, targetSubjectId: null, success: false,
-                ipAddress: HttpContext.GetClientAddress(), userAgent: Request.Headers.UserAgent,
-                errorMessage: result.ErrorDescription,
-                detailsJson: JsonSerializer.Serialize(new { method = "oidc" }));
+            if (!result.RefusalAudited)
+            {
+                await _auditService.LogAsync(AuthAuditEventType.FailedAuth, targetSubjectId: null, success: false,
+                    ipAddress: HttpContext.GetClientAddress(), userAgent: Request.Headers.UserAgent,
+                    errorMessage: result.ErrorDescription,
+                    detailsJson: JsonSerializer.Serialize(new { method = "oidc" }));
+            }
 
-            return RedirectToError(
-                result.Error ?? "callback_failed",
-                result.ErrorDescription ?? "Authentication failed"
-            );
+            return RedirectToError(result.Error ?? "callback_failed");
         }
 
         var tokens = result.Tokens!;
@@ -301,13 +368,15 @@ public class OidcController : ControllerBase
     /// </summary>
     [HttpGet("link")]
     [RequireInteractiveSession]
+    [RequireSameOrigin]
     [DenyDemoSubject]
     [ProducesResponseType(StatusCodes.Status302Found)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> Link(
         [FromQuery] Guid provider,
-        [FromQuery] string? returnUrl = null)
+        [FromQuery] string? returnUrl = null,
+        [FromQuery] string? upstream = null)
     {
         var auth = HttpContext.GetAuthContext();
         if (auth == null || !auth.IsAuthenticated || !auth.SubjectId.HasValue)
@@ -317,13 +386,13 @@ public class OidcController : ControllerBase
             return Challenge();
 
         if (!string.IsNullOrEmpty(returnUrl) && !_baseDomain.IsValidReturnUrl(returnUrl))
-            return BadRequest(new { error = "invalid_return_url", message = "Invalid return URL" });
+            return InvalidReturnUrl();
 
         try
         {
             var tenantSlug = (HttpContext.GetTenantContext())?.Slug;
             var req = await _authService.GenerateLinkAuthorizationUrlAsync(
-                provider, auth.SubjectId.Value, returnUrl, tenantSlug);
+                provider, auth.SubjectId.Value, returnUrl, tenantSlug, upstream);
             SetLinkStateCookie(req.State, req.ExpiresAt);
 
             _logger.LogInformation(
@@ -335,7 +404,7 @@ public class OidcController : ControllerBase
         catch (InvalidOperationException ex)
         {
             _logger.LogWarning(ex, "Failed to generate link authorization URL");
-            return BadRequest(new { error = "provider_error", message = ex.Message });
+            return ProviderUnavailable();
         }
     }
 
@@ -376,7 +445,7 @@ public class OidcController : ControllerBase
         catch (InvalidOperationException ex)
         {
             _logger.LogWarning(ex, "Failed to generate a recovery link authorization URL");
-            return Problem(detail: "This provider is not available", statusCode: StatusCodes.Status400BadRequest, title: "Bad Request");
+            return ProviderUnavailable();
         }
 
         SetLinkStateCookie(authRequest.State, authRequest.ExpiresAt);
@@ -413,10 +482,12 @@ public class OidcController : ControllerBase
         [FromQuery] string? code,
         [FromQuery] string? state,
         [FromQuery] string? error,
-        [FromQuery] string? error_description)
+        [FromQuery] string? error_description,
+        [FromQuery(Name = "provider_user")] string? providerUser = null,
+        [FromQuery] string? iss = null)
     {
         if (!string.IsNullOrEmpty(state) && _authService.IsRecoveryState(state))
-            return await RecoveryLinkCallbackAsync(code, state, error, error_description);
+            return await RecoveryLinkCallbackAsync(code, state, error, error_description, providerUser, iss);
 
         var auth = HttpContext.GetAuthContext();
         if (auth == null || !auth.IsAuthenticated || !auth.SubjectId.HasValue)
@@ -430,26 +501,26 @@ public class OidcController : ControllerBase
         if (await HttpContext.IsCallerSubjectInactiveAsync(HttpContext.RequestAborted))
         {
             ClearLinkStateCookie();
-            return RedirectToError("callback_failed", "Your session has ended. Sign in again.");
+            return RedirectToError("callback_failed");
         }
 
         if (!string.IsNullOrEmpty(error))
         {
-            _logger.LogWarning("OIDC provider returned error on link callback: {Error} - {Description}",
-                error, error_description);
+            _logger.LogWarning("OIDC provider returned error on link callback: {Error}", LogText.Quote(error));
             ClearLinkStateCookie();
-            return RedirectToError(error, error_description ?? "Link failed");
+            return ProviderError(error, error_description, iss);
         }
 
         if (string.IsNullOrEmpty(code) || string.IsNullOrEmpty(state))
         {
             ClearLinkStateCookie();
-            return BadRequest(new { error = "missing_parameters", message = "Code and state are required" });
+            return this.ProblemWithCode(
+                "missing_parameters", "Code and state are required.", StatusCodes.Status400BadRequest, "Bad Request");
         }
 
         var expectedState = Request.Cookies[_options.Cookie.LinkStateCookieName];
         if (string.IsNullOrEmpty(expectedState))
-            return RedirectToError("invalid_state", "Link state cookie not found — please try linking again");
+            return RedirectToError("invalid_state");
 
         ClearLinkStateCookie();
 
@@ -457,7 +528,9 @@ public class OidcController : ControllerBase
             code, state, expectedState,
             auth.SubjectId.Value,
             HttpContext.GetClientAddress(),
-            Request.Headers.UserAgent);
+            Request.Headers.UserAgent,
+            providerUser,
+            iss);
 
         if (!result.Success)
         {
@@ -466,12 +539,8 @@ public class OidcController : ControllerBase
                 errorMessage: result.ErrorDescription,
                 detailsJson: JsonSerializer.Serialize(new { method = "oidc_link" }));
 
-            return RedirectToError(result.Error ?? "link_failed", result.ErrorDescription ?? "Link failed");
+            return RedirectToError(result.Error ?? "link_failed");
         }
-
-        await _auditService.LogAsync(AuthAuditEventType.OidcIdentityLinked, auth.SubjectId, success: true,
-            ipAddress: HttpContext.GetClientAddress(), userAgent: Request.Headers.UserAgent,
-            detailsJson: JsonSerializer.Serialize(new { identityId = result.IdentityId }));
 
         _logger.LogInformation(
             "OIDC identity {IdentityId} linked to subject {SubjectId}",
@@ -483,26 +552,27 @@ public class OidcController : ControllerBase
     }
 
     private async Task<IActionResult> RecoveryLinkCallbackAsync(
-        string? code, string state, string? error, string? errorDescription)
+        string? code, string state, string? error, string? errorDescription, string? providerUser, string? iss)
     {
         ClearLinkStateCookie();
         if (!string.IsNullOrEmpty(error))
         {
-            _logger.LogWarning("OIDC provider returned error on recovery link callback: {Error}", error);
-            return RedirectToError(error, errorDescription ?? "Link failed", fromRecovery: true);
+            _logger.LogWarning("OIDC provider returned error on recovery link callback: {Error}", LogText.Quote(error));
+            return ProviderError(error, errorDescription, iss, fromRecovery: true);
         }
 
         var expectedState = Request.Cookies[_options.Cookie.LinkStateCookieName];
         if (string.IsNullOrEmpty(code) || string.IsNullOrEmpty(expectedState))
-            return RedirectToError("invalid_state", "Link state not found. Start the link again.", fromRecovery: true);
+            return RedirectToError("invalid_state", fromRecovery: true);
 
         var enrolment = await _recoverySession.EnrolAsync(
             HttpContext,
-            (subjectId, _) => _authService.HandleRecoveryLinkCallbackAsync(code, state, expectedState, subjectId),
+            (subjectId, _) => _authService.HandleRecoveryLinkCallbackAsync(
+                code, state, expectedState, subjectId, providerUser, iss),
             result => result.Success,
             HttpContext.RequestAborted);
 
-        if (enrolment is not { State: RecoveryEnrolmentState.Enrolled, Result: { } linked, SubjectId: { } subjectId })
+        if (enrolment is not { State: RecoveryEnrolmentState.Enrolled, Result: { } linked })
         {
             await _auditService.LogAsync(AuthAuditEventType.FailedAuth, targetSubjectId: null, success: false,
                 ipAddress: HttpContext.GetClientAddress(), userAgent: Request.Headers.UserAgent,
@@ -510,13 +580,9 @@ public class OidcController : ControllerBase
                 detailsJson: JsonSerializer.Serialize(new { method = "oidc_recovery_link" }));
 
             return enrolment.Result is { } refused
-                ? RedirectToError(refused.Error ?? "link_failed", refused.ErrorDescription ?? "Link failed", fromRecovery: true)
-                : RedirectToError("recovery_session_required", "The recovery session has ended. Start again.", fromRecovery: true);
+                ? RedirectToError(refused.Error ?? "link_failed", fromRecovery: true)
+                : RedirectToError("recovery_session_required", fromRecovery: true);
         }
-
-        await _auditService.LogAsync(AuthAuditEventType.OidcIdentityLinked, subjectId, success: true,
-            ipAddress: HttpContext.GetClientAddress(), userAgent: Request.Headers.UserAgent,
-            detailsJson: JsonSerializer.Serialize(new { identityId = linked.IdentityId, method = "recovery" }));
 
         var returnUrl = linked.ReturnUrl ?? "/";
         var separator = returnUrl.Contains('?') ? '&' : '?';
@@ -533,33 +599,47 @@ public class OidcController : ControllerBase
     public const string RecoveryLinkedIdentityParameter = "linkedIdentity";
 
     /// <summary>
-    /// List OIDC identities linked to the currently-authenticated subject.
+    /// List OIDC identities linked to the currently-authenticated subject. An app or a token needs identity.read (403 without it).
     /// </summary>
     [HttpGet("link/identities")]
     [DenyDemoSubject]
     [RemoteQuery]
     [ProducesResponseType(typeof(LinkedOidcIdentitiesResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<ActionResult<LinkedOidcIdentitiesResponse>> GetLinkedIdentities()
     {
         var auth = HttpContext.GetAuthContext();
         if (auth == null || !auth.IsAuthenticated || !auth.SubjectId.HasValue)
             return Unauthorized(new { error = "not_authenticated" });
 
+        if (!OwnIdentityReads.Allowed(HttpContext))
+            return new ScopeForbiddenResult([Scope.IdentityRead], requiresAll: false);
+
         var list = await _subjectService.GetLinkedOidcIdentitiesAsync(auth.SubjectId.Value);
+        var standing = await _subjectService.GetRelayPasskeyStandingAsync(auth.SubjectId.Value);
 
         return Ok(new LinkedOidcIdentitiesResponse
         {
+            RelayNeedsPasskey = standing.LinkNeedsPasskey,
             Identities = list.Select(i => new LinkedOidcIdentityDto
             {
                 Id = i.Id,
                 ProviderId = i.ProviderId,
-                ProviderName = i.ProviderName,
+                ProviderName = i.IsNocturneRelay && RelayUpstreams.NameOf(i.UpstreamProvider) is { } upstreamName
+                    ? upstreamName
+                    : i.ProviderName,
                 ProviderIcon = i.ProviderIcon,
                 ProviderButtonColor = i.ProviderButtonColor,
                 Email = i.Email,
+                LoginName = i.AccountName?.LoginName,
+                DisplayName = i.AccountName?.DisplayName,
                 LinkedAt = i.LinkedAt,
                 LastUsedAt = i.LastUsedAt,
+                IsNocturneRelay = i.IsNocturneRelay,
+                UpstreamProvider = i.UpstreamProvider,
+                NeedsRelink = i.NeedsRelink,
+                KeptForOwnerSignIn = i.IsWorking && standing.KeepsWorkingIdentity(i.IsNocturneRelay),
             }).ToList(),
         });
     }
@@ -599,15 +679,14 @@ public class OidcController : ControllerBase
         if (auth == null || !auth.IsAuthenticated || !auth.SubjectId.HasValue)
             return Unauthorized();
 
+        if (await HttpContext.IsCallerSubjectInactiveAsync(HttpContext.RequestAborted))
+            return Challenge();
+
         // Symmetric factor-count rule is enforced atomically inside the service inside a
         // serializable transaction to prevent TOCTOU races between concurrent removals.
         var result = await _subjectService.TryRemoveOidcIdentityAsync(auth.SubjectId.Value, identityId);
         if (result != FactorRemovalResult.Removed)
             return this.FactorRemovalRefusal(result, "OIDC identity");
-
-        await _auditService.LogAsync(AuthAuditEventType.OidcIdentityUnlinked, auth.SubjectId, success: true,
-            ipAddress: HttpContext.GetClientAddress(), userAgent: Request.Headers.UserAgent,
-            detailsJson: JsonSerializer.Serialize(new { identityId }));
 
         _logger.LogInformation(
             "OIDC identity {IdentityId} unlinked from subject {SubjectId}",
@@ -683,9 +762,17 @@ public class OidcController : ControllerBase
     /// Ends the session through <see cref="IOidcAuthService.LogoutAsync"/>.
     /// When <paramref name="providerId"/> is supplied and the provider supports RP-initiated logout,
     /// the response includes a <c>ProviderLogoutUrl</c> for the frontend to redirect to.
+    /// <para>
+    /// Anonymous: it ends only the session the presented credentials belong to, so it needs no
+    /// permission, and a member who holds no global role is signed out on a host that resolves no
+    /// tenant too. The credentials still authenticate the request first. When only the refresh
+    /// cookie is presented, authentication rotates it before this runs; the session it rotated
+    /// within is the one ended, and the deletes here replace the rotated cookies in the response.
+    /// </para>
     /// </remarks>
     /// <response code="200">Logout successful.</response>
     [HttpPost("logout")]
+    [AllowAnonymous]
     [RemoteCommand]
     [ProducesResponseType(typeof(LogoutResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<LogoutResponse>> Logout([FromQuery] Guid? providerId = null)
@@ -704,10 +791,13 @@ public class OidcController : ControllerBase
         // Clear session cookies
         ClearSessionCookies();
 
-        await _auditService.LogAsync(AuthAuditEventType.Logout, authContext?.SubjectId, success: true,
-            ipAddress: HttpContext.GetClientAddress(), userAgent: Request.Headers.UserAgent);
+        if (result.EndedSession)
+        {
+            await _auditService.LogAsync(AuthAuditEventType.Logout, authContext?.SubjectId, success: true,
+                ipAddress: HttpContext.GetClientAddress(), userAgent: Request.Headers.UserAgent);
 
-        _logger.LogInformation("User logged out");
+            _logger.LogInformation("User logged out");
+        }
 
         return Ok(
             new LogoutResponse
@@ -720,7 +810,7 @@ public class OidcController : ControllerBase
     }
 
     /// <summary>
-    /// Get current user information.
+    /// Get current user information. The email address and the sign-in provider are null for an app or a token without identity.read.
     /// </summary>
     /// <returns>An <see cref="OidcUserInfo"/> with the user's profile from the current session.</returns>
     /// <response code="200">User information retrieved.</response>
@@ -742,12 +832,20 @@ public class OidcController : ControllerBase
             return Unauthorized(new { error = "user_not_found", message = "User not found" });
         }
 
+        if (!OwnIdentityReads.Allowed(HttpContext))
+        {
+            userInfo.Email = null;
+            userInfo.EmailVerified = null;
+            userInfo.ProviderName = null;
+        }
+
         return Ok(userInfo);
     }
 
     /// <summary>
     /// Get current session information including authentication status, roles, and permissions.
     /// An unauthenticated request returns 200 with <c>IsAuthenticated</c> false rather than 401.
+    /// The email address is null for an app or a token without identity.read.
     /// </summary>
     /// <returns>A <see cref="SessionInfo"/> describing the current session state.</returns>
     /// <remarks>
@@ -793,7 +891,7 @@ public class OidcController : ControllerBase
                 IsAuthenticated = true,
                 SubjectId = authContext.SubjectId,
                 Name = authContext.SubjectName ?? userInfo?.Name,
-                Email = authContext.Email ?? userInfo?.Email,
+                Email = OwnIdentityReads.Allowed(HttpContext) ? authContext.Email ?? userInfo?.Email : null,
                 Roles = roles,
                 Permissions = authContext.Permissions,
                 ExpiresAt = authContext.ExpiresAt,
@@ -847,20 +945,44 @@ public class OidcController : ControllerBase
         return Request.GetAuthorizationCredential("Refresh");
     }
 
+    private static readonly HashSet<string> KnownProviderErrors = typeof(AuthErrorCode)
+        .GetFields(BindingFlags.Public | BindingFlags.Static)
+        .Select(field => field.GetCustomAttribute<EnumMemberAttribute>()!.Value!)
+        .ToHashSet();
+
+    /// <summary>
+    /// The provider's <c>error</c> when it is a code the error page words, else <c>provider_error</c>:
+    /// the value is the provider's text, and the redirect must carry only a code Nocturne knows.
+    /// </summary>
+    private static string KnownProviderError(string error) =>
+        KnownProviderErrors.Contains(error) ? error : "provider_error";
+
+    /// <summary>
+    /// Sends a provider's error to the error page. An error from Nocturne Relay (its <c>iss</c>,
+    /// RFC 9207) is named by a code of its own, since the relay's codes mean nothing as provider errors.
+    /// </summary>
+    private IActionResult ProviderError(string error, string? description, string? iss, bool fromRecovery = false)
+    {
+        if (!_authService.IsRelayIssuer(iss))
+            return RedirectToError(KnownProviderError(error), fromRecovery);
+
+        var code = RelaySignInErrors.ToAuthError(error, description);
+        return RedirectToError(RelaySignInErrors.Wire(code), fromRecovery);
+    }
+
     /// <summary>
     /// Redirect to an error page
     /// </summary>
-    /// <param name="error">The error code the page maps to its message.</param>
-    /// <param name="description">The fallback description.</param>
+    /// <param name="error">The error code the page maps to its message. The page words every message itself, so the redirect never carries a provider's description or an exception's text.</param>
     /// <param name="fromRecovery">
     /// The failure came from linking a provider under a recovery session. A refused link leaves
     /// that session usable, so the page offers the way back to it; a refusal carries the same
     /// codes as an ordinary sign-in, so the code alone cannot tell the page.
     /// </param>
-    private IActionResult RedirectToError(string error, string description, bool fromRecovery = false)
+    private IActionResult RedirectToError(string error, bool fromRecovery = false)
     {
         var returnUrl =
-            $"/auth/error?error={Uri.EscapeDataString(error)}&description={Uri.EscapeDataString(description)}"
+            $"/auth/error?error={Uri.EscapeDataString(error)}"
             + (fromRecovery ? "&flow=recovery" : "");
         return Redirect(returnUrl);
     }
@@ -893,6 +1015,28 @@ public class OidcController : ControllerBase
     }
 
     /// <summary>
+    /// Sends a person whose provider identity was offered to an existing account to the login page.
+    /// The address says nothing of the offer: the page reads it from the cookie
+    /// (<see cref="PendingIdentityLinkController.Get"/>), so a link to the page cannot claim one. The
+    /// return URL is kept, so the sign-in lands where this one would have.
+    /// </summary>
+    private IActionResult RedirectToAccountMatch(OidcCallbackResult offered) =>
+        Redirect($"/auth/login?returnUrl={Uri.EscapeDataString(offered.ReturnUrl ?? "/")}");
+
+    /// <summary>
+    /// The row of an identity offered to the account it is recorded against: the provider and a
+    /// digest of the identity, never the identity or the address.
+    /// </summary>
+    internal static string AccountMatchDetails(OidcCallbackResult result) =>
+        JsonSerializer.Serialize(new
+        {
+            method = "oidc",
+            reason = OidcCallbackResult.AccountMatchError,
+            providerId = result.ProviderId,
+            externalIdentityDigest = result.ExternalIdentityDigest,
+        });
+
+    /// <summary>
     /// Names the provider always. The person is the row's subject when there is one, else a digest
     /// of the external identity, so the row never holds the identity itself.
     /// </summary>
@@ -901,14 +1045,14 @@ public class OidcController : ControllerBase
             ? JsonSerializer.Serialize(new
             {
                 method = "oidc",
-                reason = "not_a_member",
+                reason = SignInRefusal.NotAMember.ToWireString(),
                 providerId = result.ProviderId,
                 externalIdentityDigest = digest,
             })
             : JsonSerializer.Serialize(new
             {
                 method = "oidc",
-                reason = "not_a_member",
+                reason = SignInRefusal.NotAMember.ToWireString(),
                 providerId = result.ProviderId,
             });
 
@@ -947,6 +1091,31 @@ public class OidcProviderInfo
     /// in which case the button keeps its themed style.
     /// </summary>
     public string? ButtonForegroundColor { get; set; }
+
+    /// <summary>
+    /// Whether this is sign-in through Nocturne Relay, which cannot set up a site's first owner and
+    /// which an owner links only beside a passkey.
+    /// </summary>
+    public bool IsNocturneRelay { get; set; }
+
+    /// <summary>
+    /// For Nocturne Relay, the upstream provider this choice signs in with (<c>github</c>,
+    /// <c>discord</c>, ...), which the sign-in start takes as <c>upstream</c>; <see cref="Name"/> is
+    /// that provider's. Null for the relay's own chooser, and for every other provider.
+    /// </summary>
+    public string? Upstream { get; set; }
+
+    /// <summary>
+    /// For a Nocturne Relay choice, whether a directly configured provider signs in with the same
+    /// upstream, so both carry its <see cref="Name"/> and this one says it goes through the relay.
+    /// </summary>
+    public bool BesideDirect { get; set; }
+
+    /// <summary>
+    /// For Nocturne Relay while its plan is in grace: it signs in only the accounts it already knows,
+    /// so no new sign-in can be linked through it.
+    /// </summary>
+    public bool AdmitsOnlyKnownAccounts { get; set; }
 }
 
 /// <summary>The provider a recovery session links, and where to return after signing in with it.</summary>
@@ -1080,6 +1249,9 @@ public class SessionInfo
 public class LinkedOidcIdentitiesResponse
 {
     public List<LinkedOidcIdentityDto> Identities { get; set; } = new();
+
+    /// <summary>Whether the caller owns a site and has no passkey, so cannot link Nocturne Relay sign-in yet.</summary>
+    public bool RelayNeedsPasskey { get; set; }
 }
 
 /// <summary>
@@ -1089,12 +1261,43 @@ public class LinkedOidcIdentityDto
 {
     public Guid Id { get; set; }
     public Guid ProviderId { get; set; }
+
+    /// <summary>
+    /// The provider's name; for Nocturne Relay, the upstream provider's (<see cref="UpstreamProvider"/>)
+    /// when this instance knows it.
+    /// </summary>
     public string ProviderName { get; set; } = string.Empty;
     public string? ProviderIcon { get; set; }
     public string? ProviderButtonColor { get; set; }
     public string? Email { get; set; }
+
+    /// <summary>The user name the account signs in to the provider by; null when none is stored.</summary>
+    public string? LoginName { get; set; }
+
+    /// <summary>
+    /// The name the account's holder chose to be shown by, when there is no <see cref="LoginName"/>.
+    /// </summary>
+    public string? DisplayName { get; set; }
     public DateTime LinkedAt { get; set; }
     public DateTime? LastUsedAt { get; set; }
+
+    /// <summary>Whether the identity is Nocturne Relay's.</summary>
+    public bool IsNocturneRelay { get; set; }
+
+    /// <summary>For Nocturne Relay, the account provider it signed the person in with (such as <c>google</c>).</summary>
+    public string? UpstreamProvider { get; set; }
+
+    /// <summary>
+    /// For Nocturne Relay, whether the identity stopped working because this server connected to the
+    /// relay as a new instance, so the person links the relay again.
+    /// </summary>
+    public bool NeedsRelink { get; set; }
+
+    /// <summary>
+    /// Whether the caller owns a site and, without this identity, would sign in only through Nocturne
+    /// Relay, so it cannot be removed (<see cref="RelayPasskeyStanding.KeepsWorkingIdentity"/>).
+    /// </summary>
+    public bool KeptForOwnerSignIn { get; set; }
 }
 
 #endregion

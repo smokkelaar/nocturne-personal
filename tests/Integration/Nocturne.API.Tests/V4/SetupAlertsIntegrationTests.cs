@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Nocturne.API.Tests.Integration.Infrastructure;
 using Nocturne.Core.Models.Alerts;
 using Nocturne.Infrastructure.Data.Entities;
@@ -81,9 +82,9 @@ public class SetupAlertsIntegrationTests : ApiIntegrationTestBase
     private async Task<JsonElement> SendTestAsync() =>
         await ReadAsync(await AuthenticatedClient.PostAsync($"{Setup}/test", null));
 
-    private async Task<HttpResponseMessage> ConfirmAsync(string instanceId, bool acknowledged = false) =>
+    private async Task<HttpResponseMessage> ConfirmAsync(string instanceId, bool acknowledged = false, string[]? arrived = null) =>
         await AuthenticatedClient.PostAsJsonAsync(
-            $"{Setup}/test/{instanceId}/received", new { acknowledgedOpenPageOnly = acknowledged });
+            $"{Setup}/test/{instanceId}/received", new { acknowledgedOpenPageOnly = acknowledged, arrived });
 
     /// <summary>What the bot's callback records once an off-page channel has sent the alert.</summary>
     private Task MarkDeliveredAsync(string instanceId) =>
@@ -116,6 +117,27 @@ public class SetupAlertsIntegrationTests : ApiIntegrationTestBase
     }
 
     [Fact]
+    public async Task AWebhookSecretWithNoInstanceKey_IsTheCoded400ThatCarriesNoExceptionText()
+    {
+        using var noInstanceKey = Fixture.Services.GetRequiredService<SecretEncryptionSwitch>().Unconfigured();
+
+        var response = await AuthenticatedClient.PutAsJsonAsync(Setup, new
+        {
+            rules = Rules(55, 70, 250),
+            channels = new[] { new { channelType = "webhook", destination = "https://example.invalid/alerts", secret = "signing-secret" } },
+        });
+
+        var body = await response.Content.ReadAsStringAsync();
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest, body);
+        var problem = JsonSerializer.Deserialize<JsonElement>(body);
+        problem.GetProperty("status").GetInt32().Should().Be(400);
+        problem.GetProperty("title").GetString().Should().Be("Bad Request");
+        problem.GetProperty("code").GetString().Should().Be("secret_encryption_not_configured");
+        problem.GetProperty("detail").GetString().Should().Be("Secret encryption is not set up on this server.");
+        body.Should().NotContain("Ensure instance key is set");
+    }
+
+    [Fact]
     public async Task StarterRules_AreCreatedAsAlertRulesInMgdl_SentToTheOwnerOnThisDevice()
     {
         var before = await GetSetupAsync();
@@ -124,7 +146,7 @@ public class SetupAlertsIntegrationTests : ApiIntegrationTestBase
         before.GetProperty("glucoseUnits").GetString().Should().Be("mg/dl");
         before.GetProperty("rules").EnumerateArray()
             .Select(r => r.GetProperty("threshold").ValueKind == JsonValueKind.Null ? (decimal?)null : r.GetProperty("threshold").GetDecimal())
-            .Should().Equal(55m, 70m, 250m, null);
+            .Should().Equal(54m, 70m, 250m, null);
 
         var saved = await SaveAsync(Rules(55, 70, 250));
         saved.GetProperty("saved").GetBoolean().Should().BeTrue();
@@ -341,12 +363,12 @@ public class SetupAlertsIntegrationTests : ApiIntegrationTestBase
         before.GetProperty("glucoseUnits").GetString().Should().Be("mmol");
         before.GetProperty("rules").EnumerateArray().Take(3)
             .Select(r => r.GetProperty("threshold").GetDecimal())
-            .Should().Equal(3.1m, 3.9m, 13.9m);
+            .Should().Equal(3.0m, 3.9m, 13.9m);
 
-        await SaveAsync(Rules(3.1m, 3.9m, 14.0m));
+        await SaveAsync(Rules(3.0m, 3.9m, 14.0m));
 
         var rules = await AlertRulesByNameAsync();
-        StoredValue(rules["Urgent low"]).Should().Be(55, "a value read back unchanged keeps the stored mg/dL");
+        StoredValue(rules["Urgent low"]).Should().Be(54, "a value read back unchanged keeps the stored mg/dL");
         StoredValue(rules["Low"]).Should().Be(70);
         StoredValue(rules["High"]).Should().Be(252);
         (await GetSetupAsync()).GetProperty("rules")[2].GetProperty("threshold").GetDecimal().Should().Be(14.0m);
@@ -427,6 +449,47 @@ public class SetupAlertsIntegrationTests : ApiIntegrationTestBase
 
         (await ReadAsync(await ConfirmAsync(webhookTest))).GetProperty("verified").GetBoolean().Should().BeTrue();
         (await HubStateAsync()).Should().Be("Done");
+    }
+
+    [Fact]
+    public async Task ATestSentToTwoChannels_CountsForTheOneItArrivedOn()
+    {
+        const string other = "https://example.invalid/other";
+        await SaveAsync(Rules(55, 70, 250), new object[] { Webhook[0], new { channelType = "webhook", destination = other } });
+        var instanceId = (await SendTestAsync()).GetProperty("instanceId").GetString()!;
+        await MarkDeliveredAsync(instanceId);
+        var test = await ReadAsync(await AuthenticatedClient.GetAsync($"{Setup}/test/{instanceId}"));
+        var delivery = test.GetProperty("deliveries").EnumerateArray().Single(d => d.GetProperty("destination").GetString() == other);
+        delivery.GetProperty("deliversWhileClosed").GetBoolean().Should().BeTrue();
+
+        (await ReadAsync(await ConfirmAsync(instanceId, arrived: [delivery.GetProperty("id").GetString()!])))
+            .GetProperty("verified").GetBoolean().Should().BeTrue();
+        (await HubStateAsync()).Should().Be("Done");
+
+        (await SaveAsync(Rules(55, 70, 250), Webhook)).GetProperty("verified").GetBoolean()
+            .Should().BeFalse("the test did not arrive on the channel that is left");
+        (await HubStateAsync()).Should().Be("Open");
+    }
+
+    [Fact]
+    public async Task OneTest_VouchesForStarterRulesThatSendToDifferentPlaces()
+    {
+        const string other = "https://example.invalid/high";
+        await SaveAsync(Rules(55, 70, 250), Webhook);
+        await RerouteAsync(ChannelType.Webhook, other, enable: false, "High");
+
+        var instanceId = (await SendTestAsync()).GetProperty("instanceId").GetString()!;
+        await MarkDeliveredAsync(instanceId);
+        var test = await ReadAsync(await AuthenticatedClient.GetAsync($"{Setup}/test/{instanceId}"));
+        var deliveries = test.GetProperty("deliveries").EnumerateArray()
+            .ToDictionary(d => d.GetProperty("destination").GetString()!, d => d.GetProperty("id").GetString()!);
+        deliveries.Keys.Should().BeEquivalentTo("https://example.invalid/alerts", other);
+
+        (await ReadAsync(await ConfirmAsync(instanceId, arrived: [deliveries["https://example.invalid/alerts"]])))
+            .GetProperty("verified").GetBoolean().Should().BeFalse("no test arrived where high alerts go");
+        (await ReadAsync(await ConfirmAsync(instanceId, arrived: [.. deliveries.Values])))
+            .GetProperty("verified").GetBoolean().Should().BeTrue();
+        (await AlertRulesByNameAsync())["High"].GetProperty("channels")[0].GetProperty("destination").GetString().Should().Be(other);
     }
 
     [Fact]

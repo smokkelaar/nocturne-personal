@@ -5,7 +5,12 @@ import { error } from "@sveltejs/kit";
 import { remoteCommand, remoteQuery } from "#lib/test-stubs/remote-resource.js";
 
 const mocks = vi.hoisted(() => ({
-  subdomain: { slug: "sam", address: "https://sam.example.org", baseDomain: "example.org", canChange: true },
+  subdomain: {
+    slug: "sam",
+    address: "https://sam.example.org",
+    baseDomain: "example.org",
+    canChange: true,
+  },
   changeSubdomain: vi.fn(),
   available: true,
 }));
@@ -17,7 +22,11 @@ vi.mock("#lib/api/generated/tenantSettings.generated.remote.js", () => ({
 
 vi.mock("#lib/api/generated/myTenants.generated.remote.js", () => ({
   validateSlug: () =>
-    remoteQuery(() => (mocks.available ? { isValid: true } : { isValid: false, message: "This name is already taken" })),
+    remoteQuery(() =>
+      mocks.available
+        ? { isValid: true }
+        : { isValid: false, message: "This name is already taken" }
+    ),
 }));
 
 import SiteAddressCard from "./SiteAddressCard.svelte";
@@ -29,13 +38,18 @@ async function openAndType(slug: string) {
 
 describe("SiteAddressCard", () => {
   beforeEach(() => {
-    mocks.subdomain = { slug: "sam", address: "https://sam.example.org", baseDomain: "example.org", canChange: true };
+    mocks.subdomain = {
+      slug: "sam",
+      address: "https://sam.example.org",
+      baseDomain: "example.org",
+      canChange: true,
+    };
     mocks.available = true;
     mocks.changeSubdomain.mockReset();
   });
 
   it("shows the address and the subdomain", async () => {
-    render(SiteAddressCard, { props: { createdAt: "2026-01-01T00:00:00Z" } });
+    await render(SiteAddressCard, { props: { createdAt: "2026-01-01T00:00:00Z" } });
 
     await expect.element(page.getByRole("textbox")).toHaveValue("https://sam.example.org");
     await expect.element(page.getByText("sam", { exact: true })).toBeVisible();
@@ -43,25 +57,33 @@ describe("SiteAddressCard", () => {
 
   it("does not offer the change when the caller cannot make it", async () => {
     mocks.subdomain = { ...mocks.subdomain, canChange: false };
-    render(SiteAddressCard);
+    await render(SiteAddressCard);
 
-    await expect.element(page.getByText("You cannot change the address of this site.")).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Change address" })).not.toBeInTheDocument();
+    await expect
+      .element(page.getByText("You cannot change the address of this site."))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Change address" }))
+      .not.toBeInTheDocument();
   });
 
   it("does not offer the change on the demo site", async () => {
-    render(SiteAddressCard, { props: { isDemo: true } });
+    await render(SiteAddressCard, { props: { isDemo: true } });
 
-    await expect.element(page.getByRole("button", { name: "Change address" })).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: "Change address" }))
+      .not.toBeInTheDocument();
   });
 
   it("warns what stops working, and changes only once the reader confirms", async () => {
     mocks.changeSubdomain.mockResolvedValue({ slug: "sam-taylor", canChange: true });
-    render(SiteAddressCard);
+    await render(SiteAddressCard);
 
     await openAndType("sam-taylor");
     await expect
-      .element(page.getByText("WARNING: Apps that use the old address stop sending and showing data"))
+      .element(
+        page.getByText("WARNING: Apps that use the old address stop sending and showing data")
+      )
       .toBeVisible();
     await expect.element(page.getByText("https://sam-taylor.example.org")).toBeVisible();
     await expect.element(page.getByText("This address is available.")).toBeVisible();
@@ -72,23 +94,27 @@ describe("SiteAddressCard", () => {
     await page.getByRole("checkbox").click();
     await submit.click();
 
-    await vi.waitFor(() => expect(mocks.changeSubdomain).toHaveBeenCalledWith({ slug: "sam-taylor" }));
+    await vi.waitFor(() =>
+      expect(mocks.changeSubdomain).toHaveBeenCalledWith({ slug: "sam-taylor" })
+    );
   });
 
   it("does not let a taken address through", async () => {
     mocks.available = false;
-    render(SiteAddressCard);
+    await render(SiteAddressCard);
 
     await openAndType("dev");
     await page.getByRole("checkbox").click();
 
     await expect.element(page.getByText("This name is already taken")).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Change address" }).last()).toBeDisabled();
+    await expect
+      .element(page.getByRole("button", { name: "Change address" }).last())
+      .toBeDisabled();
   });
 
   it("reports a refused change", async () => {
     mocks.changeSubdomain.mockImplementation(async () => error(400, "This name is reserved"));
-    render(SiteAddressCard);
+    await render(SiteAddressCard);
 
     await openAndType("admin-site");
     await expect.element(page.getByText("This address is available.")).toBeVisible();
@@ -99,8 +125,11 @@ describe("SiteAddressCard", () => {
   });
 
   it("waits an hour after a change, and says when the next change is possible", async () => {
-    mocks.subdomain = { ...mocks.subdomain, nextChangeAt: new Date(Date.now() + 30 * 60_000).toISOString() } as typeof mocks.subdomain;
-    render(SiteAddressCard);
+    mocks.subdomain = {
+      ...mocks.subdomain,
+      nextChangeAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+    } as typeof mocks.subdomain;
+    await render(SiteAddressCard);
 
     await expect.element(page.getByRole("button", { name: "Change address" })).toBeDisabled();
     await expect
@@ -109,8 +138,11 @@ describe("SiteAddressCard", () => {
   });
 
   it("offers the change again once the hour has passed", async () => {
-    mocks.subdomain = { ...mocks.subdomain, nextChangeAt: new Date(Date.now() - 60_000).toISOString() } as typeof mocks.subdomain;
-    render(SiteAddressCard);
+    mocks.subdomain = {
+      ...mocks.subdomain,
+      nextChangeAt: new Date(Date.now() - 60_000).toISOString(),
+    } as typeof mocks.subdomain;
+    await render(SiteAddressCard);
 
     await expect.element(page.getByRole("button", { name: "Change address" })).toBeEnabled();
   });

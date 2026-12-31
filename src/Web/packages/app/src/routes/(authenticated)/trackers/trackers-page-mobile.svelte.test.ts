@@ -2,6 +2,7 @@ import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page as pageState } from "$app/state";
+import { emulateTouch } from "#lib/test-stubs/touch-device.js";
 import {
   CompletionReason,
   TrackerCategory,
@@ -20,16 +21,22 @@ const data = vi.hoisted(() => ({
 }));
 
 vi.mock("#lib/api/generated/trackers.generated.remote.js", async () => {
-  const { remoteFormFields } = await import("#lib/test-stubs/remote-resource.js");
-  const query = (read: () => unknown) => () => ({ current: read(), refresh: async () => {} });
+  const { remoteFormFields, remoteQuery } = await import("#lib/test-stubs/remote-resource.js");
+  const query = (read: () => unknown) => () => remoteQuery(read, { refresh: async () => {} });
   const form = () => {
-    const instance = { result: undefined, pending: 0, enhance: () => ({}), fields: remoteFormFields() };
+    const instance = {
+      result: undefined,
+      pending: 0,
+      enhance: () => ({}),
+      fields: remoteFormFields(),
+    };
     return { for: () => instance, ...instance };
   };
   return {
     getDefinitions: query(() => data.definitions),
     getActiveInstances: query(() => data.active),
     getInstanceHistory: query(() => data.history),
+    getReplacement: query(() => ({})),
     getPresets: query(() => data.presets),
     getEndEventTypes: query(() => []),
     getTriggerEventTypes: query(() => data.triggerEventTypes),
@@ -40,7 +47,9 @@ vi.mock("#lib/api/generated/trackers.generated.remote.js", async () => {
 });
 vi.mock("#lib/api/generated/deviceEvents.generated.remote.js", async () => {
   const { remoteFormFields } = await import("#lib/test-stubs/remote-resource.js");
-  return { create: { for: () => ({ result: undefined, enhance: () => ({}), fields: remoteFormFields() }) } };
+  return {
+    create: { for: () => ({ result: undefined, enhance: () => ({}), fields: remoteFormFields() }) },
+  };
 });
 vi.mock("#lib/api/generated/reservoirReports.generated.remote.js", () => ({ create: vi.fn() }));
 vi.mock("@nocturne/coach", () => ({ coachmark: () => () => {} }));
@@ -116,7 +125,12 @@ const presets: TrackerPresetDto[] = [
 type Box = { left: number; right: number; top: number; bottom: number };
 
 function overlaps(a: Box, b: Box): boolean {
-  return a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+  return (
+    a.left < b.right - 0.5 &&
+    b.left < a.right - 0.5 &&
+    a.top < b.bottom - 0.5 &&
+    b.top < a.bottom - 0.5
+  );
 }
 
 const LONGEST_LABELS: Record<string, string> = {
@@ -148,7 +162,9 @@ function openDialog(): HTMLElement {
 
 async function expectDialogFits(open: () => Promise<void>) {
   await open();
-  await expect.poll(() => document.querySelectorAll("[role='dialog'], [role='alertdialog']").length).toBe(1);
+  await expect
+    .poll(() => document.querySelectorAll("[role='dialog'], [role='alertdialog']").length)
+    .toBe(1);
   const dialog = openDialog();
   const box = dialog.getBoundingClientRect();
   expect(box.left).toBeGreaterThanOrEqual(0);
@@ -156,7 +172,9 @@ async function expectDialogFits(open: () => Promise<void>) {
   expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth);
   expect(pageScrollWidth()).toBeLessThanOrEqual(PHONE);
   await userEvent.keyboard("{Escape}");
-  await expect.poll(() => document.querySelectorAll("[role='dialog'], [role='alertdialog']").length).toBe(0);
+  await expect
+    .poll(() => document.querySelectorAll("[role='dialog'], [role='alertdialog']").length)
+    .toBe(0);
 }
 
 describe("trackers on a phone", () => {
@@ -168,13 +186,20 @@ describe("trackers on a phone", () => {
     data.active = active;
     data.history = history;
     data.presets = presets;
-    data.triggerEventTypes = ["Sensor Change", "Site Change", "Pump Battery Change", "Insulin Change"];
+    data.triggerEventTypes = [
+      "Sensor Change",
+      "Site Change",
+      "Pump Battery Change",
+      "Insulin Change",
+    ];
     await page.viewport(PHONE, 780);
-    render(WithTooltipProvider, { props: { component: TrackersPage } });
+    await emulateTouch(true);
+    await render(WithTooltipProvider, { props: { component: TrackersPage } });
     await expect.element(page.getByRole("tab", { name: /Definitions/ })).toBeVisible();
   });
 
   afterEach(async () => {
+    await emulateTouch(false);
     await page.viewport(original[0], original[1]);
   });
 
@@ -202,13 +227,18 @@ describe("trackers on a phone", () => {
         expect(box.right, button.textContent ?? "").toBeLessThanOrEqual(PHONE);
         expect(box.height, button.textContent ?? "").toBeGreaterThanOrEqual(44);
         expect(box.width, button.textContent ?? "").toBeGreaterThanOrEqual(44);
+        expect(button.scrollWidth, button.textContent ?? "").toBeLessThanOrEqual(
+          button.clientWidth
+        );
       }
     }
   );
 
   it("fits every dialog inside the screen", async () => {
     await page.getByRole("tab", { name: /Definitions/ }).click();
-    await expectDialogFits(() => page.getByRole("button", { name: "Edit Omnipod reservoir" }).click());
+    await expectDialogFits(() =>
+      page.getByRole("button", { name: "Edit Omnipod reservoir" }).click()
+    );
     await expectDialogFits(() => page.getByRole("button", { name: "Start" }).first().click());
 
     await page.getByRole("tab", { name: /Active/ }).click();
@@ -230,7 +260,7 @@ describe.each([430, 500, 536, 600, 640, 768])("trackers at %ipx", (width) => {
     data.history = history;
     data.presets = presets;
     await page.viewport(width, 780);
-    render(WithTooltipProvider, { props: { component: TrackersPage } });
+    await render(WithTooltipProvider, { props: { component: TrackersPage } });
     await expect.element(page.getByRole("tab", { name: /Definitions/ })).toBeVisible();
   });
 
@@ -247,18 +277,23 @@ describe.each([430, 500, 536, 600, 640, 768])("trackers at %ipx", (width) => {
     expect(pageScrollWidth()).toBeLessThanOrEqual(width);
   });
 
-  it.each(["Active", "Definitions", "Presets"])("keeps the %s header button clear of the title", async (tab) => {
-    await page.getByRole("tab", { name: new RegExp(tab) }).click();
-    const panel = document.querySelector<HTMLElement>("[role='tabpanel'][data-state='active']")!;
-    const header = panel.querySelector<HTMLElement>("[data-slot='card-header']")!;
-    const button = header.querySelector<HTMLElement>("button, a")!;
-    const buttonBox = button.getBoundingClientRect();
-    const headerBox = header.getBoundingClientRect();
-    expect(buttonBox.right).toBeLessThanOrEqual(headerBox.right - parseFloat(getComputedStyle(header).paddingRight) + 0.5);
-    for (const slot of ["card-title", "card-description"]) {
-      const text = header.querySelector<HTMLElement>(`[data-slot='${slot}']`)!;
-      expect(overlaps(text.getBoundingClientRect(), buttonBox), slot).toBe(false);
+  it.each(["Active", "Definitions", "Presets"])(
+    "keeps the %s header button clear of the title",
+    async (tab) => {
+      await page.getByRole("tab", { name: new RegExp(tab) }).click();
+      const panel = document.querySelector<HTMLElement>("[role='tabpanel'][data-state='active']")!;
+      const header = panel.querySelector<HTMLElement>("[data-slot='card-header']")!;
+      const button = header.querySelector<HTMLElement>("button, a")!;
+      const buttonBox = button.getBoundingClientRect();
+      const headerBox = header.getBoundingClientRect();
+      expect(buttonBox.right).toBeLessThanOrEqual(
+        headerBox.right - parseFloat(getComputedStyle(header).paddingRight) + 0.5
+      );
+      for (const slot of ["card-title", "card-description"]) {
+        const text = header.querySelector<HTMLElement>(`[data-slot='${slot}']`)!;
+        expect(overlaps(text.getBoundingClientRect(), buttonBox), slot).toBe(false);
+      }
+      expect(pageScrollWidth()).toBeLessThanOrEqual(width);
     }
-    expect(pageScrollWidth()).toBeLessThanOrEqual(width);
-  });
+  );
 });

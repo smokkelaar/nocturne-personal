@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Nocturne.API.Controllers.V4.Connectors;
 using Nocturne.Core.Contracts.Connectors;
+using Nocturne.API.Tests.Services.Connectors;
 using Xunit;
 
 namespace Nocturne.API.Tests.Controllers.V4.Connectors;
@@ -24,7 +25,7 @@ public class ConfigurationControllerNotFoundTests
     private readonly Mock<IConnectorConfigurationService> _configService = new();
 
     private ConfigurationController BuildController() =>
-        new(_configService.Object, NullLogger<ConfigurationController>.Instance)
+        new(_configService.Object, Mock.Of<IConnectorConfigurationGuard>(), NullLogger<ConfigurationController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() },
         };
@@ -33,8 +34,8 @@ public class ConfigurationControllerNotFoundTests
     public async Task GetConfiguration_NothingStored_AnswersANotFoundTheWebAppCanRead()
     {
         _configService
-            .Setup(s => s.GetConfigurationAsync(Connector, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((ConnectorConfigurationResponse?)null);
+            .Setup(s => s.GetStoredAsync(Connector, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((StoredConnectorConfiguration?)null);
 
         var result = await BuildController().GetConfiguration(Connector, CancellationToken.None);
 
@@ -48,7 +49,7 @@ public class ConfigurationControllerNotFoundTests
             .Setup(s => s.DeleteConfigurationAsync(Connector, It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
 
-        var result = await BuildController().DeleteConfiguration(Connector, CancellationToken.None);
+        var result = await BuildController().DeleteConfiguration(Connector, NoUnreadRecords.Instance, CancellationToken.None);
 
         StatusInBody(result).Should().Be(StatusCodes.Status404NotFound);
     }
@@ -56,12 +57,8 @@ public class ConfigurationControllerNotFoundTests
     [Fact]
     public async Task SaveConfiguration_UnknownConnector_AnswersANotFoundTheWebAppCanRead()
     {
-        _configService
-            .Setup(s => s.GetBoundKeysAsync("nope", It.IsAny<CancellationToken>()))
-            .ReturnsAsync((IReadOnlyDictionary<string, Type>?)null);
-
         var result = await BuildController().SaveConfiguration(
-            "nope", JsonDocument.Parse("{}"), CancellationToken.None);
+            "nope", JsonDocument.Parse("{}"), approvedOrigins: null, CancellationToken.None);
 
         StatusInBody(result.Result).Should().Be(StatusCodes.Status404NotFound);
     }

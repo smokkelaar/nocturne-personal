@@ -6,10 +6,7 @@
   import Link from "@lucide/svelte/icons/link";
   import Loader2 from "@lucide/svelte/icons/loader-circle";
   import Check from "@lucide/svelte/icons/check";
-  import {
-    formatMediumDate,
-    formatMediumDateTime,
-  } from "#lib/utils/formatting.js";
+  import { formatMediumDate, formatMediumDateTime } from "#lib/utils/formatting.js";
   import { plural } from "#lib/utils/plural.js";
   import { accessEndDate } from "#lib/components/members/access-end.js";
   import type { MemberInviteInfo } from "@nocturne/api-client";
@@ -20,8 +17,7 @@
     isRevoking: boolean;
   }
 
-  let { invites = [], onRevoke, isRevoking = false }: Props =
-    $props();
+  let { invites = [], onRevoke, isRevoking = false }: Props = $props();
 </script>
 
 <Card.Root>
@@ -72,6 +68,11 @@
               &middot; Access ends {accessEnd}
             {/if}
           </p>
+          {#if invite.makerMayNotGive}
+            <p class="text-xs text-muted-foreground">
+              This invite does not work. The person who made it can no longer give this access.
+            </p>
+          {/if}
           {#if invite.outlastsCaller}
             <p id={outlastsReasonId} class="text-xs text-muted-foreground">
               This invite gives access that lasts longer than yours.
@@ -79,9 +80,7 @@
           {/if}
           {#if invite.usedBy && invite.usedBy.length > 0}
             <div class="mt-2 pt-2 border-t space-y-1">
-              <p
-                class="text-xs font-medium text-muted-foreground uppercase tracking-wider"
-              >
+              <p class="text-xs font-medium text-muted-foreground uppercase tracking-wider">
                 Used by
               </p>
               {#each invite.usedBy as usage, i (i)}
@@ -97,21 +96,21 @@
           {/if}
         </div>
         {#if !invite.outlastsCaller}
-        <Button
-          type="button"
-          variant="ghost-destructive"
-          size="sm"
-          class="shrink-0"
-          aria-label="Revoke {inviteName}"
-          disabled={isRevoking && !!invite.id}
-          onclick={() => onRevoke(invite.id!)}
-        >
-          {#if isRevoking && invite.id}
-            <Loader2 class="h-3.5 w-3.5 animate-spin" />
-          {:else}
-            <Trash2 class="h-3.5 w-3.5" />
-          {/if}
-        </Button>
+          <Button
+            type="button"
+            variant="ghost-destructive"
+            size="icon-sm"
+            class="shrink-0"
+            aria-label="Revoke {inviteName}"
+            disabled={isRevoking && !!invite.id}
+            onclick={() => onRevoke(invite.id!)}
+          >
+            {#if isRevoking && invite.id}
+              <Loader2 class="h-3.5 w-3.5 animate-spin" />
+            {:else}
+              <Trash2 class="h-3.5 w-3.5" />
+            {/if}
+          </Button>
         {/if}
       </div>
     {/each}

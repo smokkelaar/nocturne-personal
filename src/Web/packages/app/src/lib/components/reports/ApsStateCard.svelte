@@ -3,7 +3,8 @@
   import * as Card from "#lib/components/ui/card/index.js";
   import { Badge } from "#lib/components/ui/badge/index.js";
   import { glucoseUnits } from "#lib/stores/appearance-store.svelte.js";
-  import { formatClock, formatGlucoseValue, getUnitLabel } from "#lib/utils/formatting.js";
+  import { formatClock, getUnitLabel, bgText, wholePercent } from "#lib/utils/formatting.js";
+  import { estimated, loopGlucoseText } from "#lib/utils/shown-glucose.svelte.js";
   import Brain from "@lucide/svelte/icons/brain";
   import Syringe from "@lucide/svelte/icons/syringe";
   import Apple from "@lucide/svelte/icons/apple";
@@ -13,18 +14,16 @@
 
   interface Props {
     snapshot: ApsSnapshot | null;
+    /** The zone its times are read in; the viewer's when not given. */
+    timeZone?: string;
   }
 
-  let { snapshot }: Props = $props();
+  let { snapshot, timeZone }: Props = $props();
 
   const units = $derived(glucoseUnits.current);
   const unitLabel = $derived(getUnitLabel(units));
 
-  const snapshotTime = $derived(
-    snapshot?.mills
-      ? formatClock(snapshot.mills)
-      : null
-  );
+  const snapshotTime = $derived(snapshot?.mills ? formatClock(snapshot.mills, { timeZone }) : null);
 
   const isEnacted = $derived(snapshot?.enacted ?? false);
 
@@ -41,10 +40,7 @@
           <Brain class="h-4 w-4" />
           APS decision at {snapshotTime}
         </Card.Title>
-        <Badge
-          variant={isEnacted ? "success" : "outline"}
-          class="shrink-0"
-        >
+        <Badge variant={isEnacted ? "success" : "outline"} class="shrink-0">
           {#if isEnacted}
             <Check class="h-3 w-3 mr-1" />
             Enacted
@@ -62,9 +58,7 @@
             <Syringe class="h-3 w-3" />
             IOB
           </div>
-          <div class="font-medium tabular-nums">
-            {totalIob.toFixed(2)}U
-          </div>
+          <div class="font-medium tabular-nums">{totalIob.toFixed(2)}U</div>
           {#if basalIob != null && bolusIob != null}
             <div class="text-xs text-muted-foreground tabular-nums">
               {basalIob.toFixed(2)} basal / {bolusIob.toFixed(2)} bolus
@@ -78,9 +72,7 @@
             <Apple class="h-3 w-3" />
             COB
           </div>
-          <div class="font-medium tabular-nums">
-            {(snapshot.cob ?? 0).toFixed(0)}g
-          </div>
+          <div class="font-medium tabular-nums">{(snapshot.cob ?? 0).toFixed(0)}g</div>
         </div>
 
         <!-- Current BG -->
@@ -88,7 +80,7 @@
           <div class="text-muted-foreground">Current BG</div>
           <div class="font-medium tabular-nums">
             {#if snapshot.currentBg}
-              {formatGlucoseValue(snapshot.currentBg, units)} {unitLabel}
+              {loopGlucoseText(snapshot.currentBg, snapshot.currentBgOutsideSensorRange, units)}
             {:else}
               <Minus class="h-4 w-4 text-muted-foreground" />
             {/if}
@@ -103,7 +95,8 @@
           </div>
           <div class="font-medium tabular-nums">
             {#if snapshot.eventualBg}
-              {formatGlucoseValue(snapshot.eventualBg, units)} {unitLabel}
+              {estimated(bgText(snapshot.eventualBg, units), snapshot.forecastIsEstimate)}
+              {unitLabel}
             {:else}
               <Minus class="h-4 w-4 text-muted-foreground" />
             {/if}
@@ -115,7 +108,7 @@
           <div class="text-muted-foreground">Target</div>
           <div class="font-medium tabular-nums">
             {#if snapshot.targetBg}
-              {formatGlucoseValue(snapshot.targetBg, units)} {unitLabel}
+              {bgText(snapshot.targetBg, units)} {unitLabel}
             {:else}
               <Minus class="h-4 w-4 text-muted-foreground" />
             {/if}
@@ -127,7 +120,7 @@
           <div class="text-muted-foreground">Sensitivity</div>
           <div class="font-medium tabular-nums">
             {#if snapshot.sensitivityRatio}
-              {(snapshot.sensitivityRatio * 100).toFixed(0)}%
+              {wholePercent(snapshot.sensitivityRatio * 100)}
             {:else}
               <Minus class="h-4 w-4 text-muted-foreground" />
             {/if}
@@ -142,9 +135,7 @@
               {#if snapshot.enactedRate != null}
                 {snapshot.enactedRate.toFixed(2)}U/hr
                 {#if snapshot.enactedDuration}
-                  <span class="text-xs text-muted-foreground">
-                    ({snapshot.enactedDuration}m)
-                  </span>
+                  <span class="text-xs text-muted-foreground">({snapshot.enactedDuration}m)</span>
                 {/if}
               {:else}
                 <Minus class="h-4 w-4 text-muted-foreground" />
@@ -154,17 +145,13 @@
           {#if snapshot.enactedBolusVolume && snapshot.enactedBolusVolume > 0}
             <div>
               <div class="text-muted-foreground">Auto-bolus</div>
-              <div class="font-medium tabular-nums">
-                {snapshot.enactedBolusVolume.toFixed(2)}U
-              </div>
+              <div class="font-medium tabular-nums">{snapshot.enactedBolusVolume.toFixed(2)}U</div>
             </div>
           {/if}
         {:else if snapshot.recommendedBolus != null && snapshot.recommendedBolus > 0}
           <div>
             <div class="text-muted-foreground">Recommended</div>
-            <div class="font-medium tabular-nums">
-              {snapshot.recommendedBolus.toFixed(2)}U
-            </div>
+            <div class="font-medium tabular-nums">{snapshot.recommendedBolus.toFixed(2)}U</div>
           </div>
         {/if}
       </div>

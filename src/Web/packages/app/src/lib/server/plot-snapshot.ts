@@ -17,23 +17,25 @@ import {
   glucoseUnits,
   predictionMinutes,
 } from "#lib/stores/appearance-store.svelte.js";
+import { withoutComments } from "./still-markup.js";
 import type { TransformedChartData } from "@nocturne/charts/core";
 
 type Cookies = { get(name: string): string | undefined };
 
-/**
- * Whether this device has reported the plot's size, without which no snapshot
- * is rendered.
- */
+/** Whether this device has reported the plot's size, without which no snapshot is rendered. */
 export function hasPlotSize(cookies: Cookies): boolean {
   return parsePlotSize(cookies.get(PLOT_SIZE_COOKIE)) !== null;
 }
 
 /**
- * The dashboard's main plot as markup, for the document to paint before any
- * script runs (`PlotSnapshot`), drawn in the viewer's chart style and units.
- * Null when this device has not yet reported the plot's size, there is no
- * glucose to draw, or the render fails: the live chart then draws alone.
+ * The dashboard's main plot as markup, for the document to paint before any script runs
+ * (`PlotSnapshot`), drawn in the viewer's chart style and units. Null when this device has not yet
+ * reported the plot's size, there is no glucose to draw, or the render fails: the live chart then
+ * draws alone.
+ *
+ * Holds no comments: `GlucoseChartCard` places it with `{@html}`, which Svelte hydrates by claiming
+ * the nodes up to the first empty comment. One at the snapshot's top level ends that block early,
+ * the whole app fails hydration and is mounted again.
  */
 export function renderPlotSnapshot(options: {
   chartData: TransformedChartData | null;
@@ -56,7 +58,7 @@ export function renderPlotSnapshot(options: {
   if (!chartData?.glucoseData.length || !size) return null;
 
   try {
-    return render(PlotSnapshot, {
+    const { body } = render(PlotSnapshot, {
       props: {
         chartData,
         nowMs,
@@ -78,7 +80,8 @@ export function renderPlotSnapshot(options: {
       },
       // Its gradient and clip ids must not collide with the page's own.
       idPrefix: "plot-snapshot-",
-    }).body;
+    });
+    return withoutComments(body);
   } catch (err: unknown) {
     console.error("Error rendering the plot snapshot:", err);
     return null;

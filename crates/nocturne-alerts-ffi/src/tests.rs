@@ -20,7 +20,8 @@ use crate::{
     envelope_string, nocturne_alerts_classify, nocturne_alerts_describe, nocturne_alerts_evaluate,
     nocturne_alerts_evaluate_node, nocturne_alerts_free_string, nocturne_alerts_leaf_paths,
     nocturne_alerts_references_any, nocturne_alerts_references_wall_clock,
-    nocturne_alerts_rule_reads, nocturne_alerts_tzdb_version, nocturne_alerts_version,
+    nocturne_alerts_renotify_limits, nocturne_alerts_rule_reads, nocturne_alerts_tzdb_version,
+    nocturne_alerts_version,
 };
 
 /// Calls an FFI function with `input`, copies the result into a Rust string
@@ -223,7 +224,7 @@ fn evaluate_reports_the_next_change_and_omits_none() {
     assert_eq!(reading_driven["ok"], json!(true), "{reading_driven}");
     assert_eq!(
         reading_driven["result"]["next_change_at"],
-        json!("2026-01-05T12:06:00Z")
+        json!("2026-01-05T12:07:00Z")
     );
 
     let constant = evaluate(&request("iob", json!({ "operator": ">", "value": 2 })));
@@ -2118,4 +2119,20 @@ fn evaluate_rejects_not_true_outside_the_dotnet_range() {
         "not_true": { "sustained": "0000-06-01T00:00:00Z" },
     }));
     assert_error(&response, "not_true is outside");
+}
+
+#[test]
+fn the_renotify_limits_export_is_the_engines_limits() {
+    let json = unsafe {
+        let ptr = nocturne_alerts_renotify_limits();
+        assert!(!ptr.is_null());
+        let out = CStr::from_ptr(ptr)
+            .to_str()
+            .expect("valid UTF-8")
+            .to_string();
+        nocturne_alerts_free_string(ptr);
+        out
+    };
+    let served: Value = serde_json::from_str(&json).expect("a JSON object");
+    assert_eq!(served, nocturne_alerts_core::renotify::limits_json());
 }

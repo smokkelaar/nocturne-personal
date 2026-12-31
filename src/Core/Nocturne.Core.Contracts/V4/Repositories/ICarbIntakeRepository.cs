@@ -1,5 +1,7 @@
+using Nocturne.Core.Constants;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.V4;
+using Nocturne.Core.Models.Queries;
 using Nocturne.Core.Contracts.V4;
 
 namespace Nocturne.Core.Contracts.V4.Repositories;
@@ -15,18 +17,13 @@ namespace Nocturne.Core.Contracts.V4.Repositories;
 /// <seealso cref="IBolusRepository"/>
 /// <seealso cref="IV4Repository{T}"/>
 public interface ICarbIntakeRepository
-    : ILegacyKeyedRepository<CarbIntake>, ISyncKeyedRepository<CarbIntake>
+    : ILegacyKeyedRepository<CarbIntake>, ISyncKeyedRepository<CarbIntake>, IRepeatableCreateRepository<CarbIntake>, IPersonEditedRepository
 {
     /// <summary>
-    /// Retrieve a page of <see cref="CarbIntake"/> records filtered by time range, device, source, and origin.
+    /// The page <see cref="IV4Repository{T}.GetAsync"/> describes. <paramref name="afterTimestamp"/> and
+    /// <paramref name="afterId"/>, given together, are those of the last row of the page before, and the page
+    /// starts after that row instead of at <paramref name="offset"/>.
     /// </summary>
-    /// <param name="from">Inclusive start of the time window, or <c>null</c> for no lower bound.</param>
-    /// <param name="to">Inclusive end of the time window, or <c>null</c> for no upper bound.</param>
-    /// <param name="device">Optional device identifier filter.</param>
-    /// <param name="source">Optional data source filter.</param>
-    /// <param name="limit">Maximum number of records to return (default 100).</param>
-    /// <param name="offset">Number of records to skip for pagination (default 0).</param>
-    /// <param name="descending">When <c>true</c>, results are ordered newest-first (default).</param>
     Task<IEnumerable<CarbIntake>> GetAsync(
         DateTime? from,
         DateTime? to,
@@ -46,23 +43,40 @@ public interface ICarbIntakeRepository
         int limit, int offset, bool descending, CancellationToken ct)
         => GetAsync(from, to, device, source, limit, offset, descending, null, null, ct);
 
-    /// <summary>Delete <see cref="CarbIntake"/> records matching the given data source and sync identifier.</summary>
-    /// <param name="dataSource">The external data source name.</param>
-    /// <param name="syncIdentifier">The external sync identifier (e.g., UUID from the uploading system).</param>
+    /// <summary>
+    /// Delete <see cref="CarbIntake"/> records matching the given data source and sync identifier (the uploading
+    /// system's own, such as a UUID).
+    /// </summary>
     /// <returns>Number of records deleted.</returns>
     Task<int> DeleteBySyncIdentifierAsync(string dataSource, string syncIdentifier, WriteOrigin origin, CancellationToken ct = default);
 
+    /// <inheritdoc cref="IBolusRepository.WithdrawBySyncIdentifierAsync"/>
+    Task<int> WithdrawBySyncIdentifierAsync(string dataSource, string syncIdentifier, WriteOrigin origin, CancellationToken ct = default);
+
     /// <summary>
-    /// Retrieve the timestamp of the most recently stored <see cref="CarbIntake"/>, optionally scoped to a data source.
+    /// Soft-deletes <paramref name="row"/> of <paramref name="dataSource"/> when it is live, still holds the carbs it was
+    /// read with, has not got its first edit of a person since and has no food line. A copy another source reported becomes its group's primary.
     /// </summary>
-    /// <remarks>Used by connectors to resume per-source sync without re-fetching already-stored data.</remarks>
+    /// <returns>Whether it was deleted.</returns>
+    Task<bool> DeleteUnchangedAsync(string dataSource, CarbIntake row, WriteOrigin origin, CancellationToken ct = default);
+
+    /// <summary>
+    /// Retrieve the timestamp of the most recently stored <see cref="CarbIntake"/> whose time no person changed, optionally
+    /// scoped to a data source.
+    /// </summary>
+    /// <remarks>
+    /// Used by connectors to resume per-source sync without re-fetching already-stored data. When a person moved
+    /// every record of the source, <see cref="IPersonEditedRepository.GetMovedResumePointAsync"/> stands in.
+    /// </remarks>
     /// <param name="source">Optional data source filter. Pass <c>null</c> to search across all sources.</param>
     /// <param name="notAfter">Records dated later are not read (<see cref="DeviceClockSkew.LatestCredible"/>).</param>
     /// <param name="ct">Cancels the read.</param>
     Task<DateTime?> GetLatestTimestampAsync(string? source, DateTime notAfter, CancellationToken ct = default);
 
-    /// <summary>Retrieve all <see cref="CarbIntake"/> records sharing the same correlation identifier.</summary>
-    /// <param name="correlationId">Correlation ID linking a carb entry to its associated bolus or meal.</param>
+    /// <summary>
+    /// Retrieve all <see cref="CarbIntake"/> records sharing the same correlation identifier, which links a carb
+    /// entry to its bolus or meal.
+    /// </summary>
     Task<IEnumerable<CarbIntake>> GetByCorrelationIdAsync(
         Guid correlationId,
         CancellationToken ct = default
@@ -74,10 +88,39 @@ public interface ICarbIntakeRepository
         CancellationToken ct = default
     );
 
+    /// <summary><see cref="GetByCorrelationIdsAsync"/>, with whether each record is a hidden copy.</summary>
+    Task<IEnumerable<CorrelatedRecord<CarbIntake>>> GetCorrelatedAsync(
+        IEnumerable<Guid> correlationIds,
+        CancellationToken ct = default
+    );
+
+    /// <summary>
+    /// Every <see cref="CarbIntake"/> sharing one of <paramref name="correlationIds"/>, in one query, whether or
+    /// not the caller's history clamp shows it. They decide only which stored carbs a re-sent meal updates or
+    /// drops, and are never answered.
+    /// </summary>
+    Task<IEnumerable<StoredCarbIntake>> GetGroupCarbsAsync(
+        IEnumerable<Guid> correlationIds,
+        CancellationToken ct = default
+    );
+
+    /// <summary>
+    /// Writes each sent intake onto the stored row its id names, a meal half of
+    /// <see cref="GetGroupCarbsAsync"/>. The row keeps its legacy id, sync key, source and group, and takes the
+    /// sent legacy id only when it has none. One the caller's history clamp hides is answered as sent, under the
+    /// row's id.
+    /// </summary>
+    Task<BulkWrite<CarbIntake>> UpdateMealHalvesAsync(
+        IReadOnlyList<(Guid Id, CarbIntake Sent)> halves,
+        WriteOrigin origin,
+        CancellationToken ct = default
+    );
+
     /// <summary>
     /// The intakes of more than zero carbs timestamped in [<paramref name="from"/>, <paramref name="to"/>],
     /// newest first, from the demo source only when <paramref name="demo"/> is set and from every other
-    /// source otherwise. Rows flagged as duplicates are included.
+    /// source otherwise. Rows flagged as duplicates are included; an intake a connector wrote for one of its
+    /// own food logs (<see cref="Nocturne.Core.Constants.FoodLogCarbs"/>) is not.
     /// </summary>
     Task<IReadOnlyList<CarbIntake>> GetMealCandidatesAsync(
         DateTime from,
@@ -85,4 +128,102 @@ public interface ICarbIntakeRepository
         bool demo,
         CancellationToken ct = default
     );
+
+    /// <summary>
+    /// The window read of <see cref="ILegacyKeyedRepository{T}.GetIncludingDeletedAsync"/>, without the rows
+    /// stored deleted unless <paramref name="includeDeleted"/>, over the intakes a loop may read: every intake
+    /// but a food log's that <see cref="Nocturne.Core.Constants.FoodLogCarbs"/> holds back.
+    /// </summary>
+    Task<IReadOnlyList<HistoryRecord<CarbIntake>>> GetServedToLoopsAsync(
+        DateTime? from, DateTime? to, int limit, bool descending, bool includeDeleted, CancellationToken ct = default);
+
+    /// <summary>
+    /// The live intakes of <paramref name="dataSource"/> whose sync identifier starts with
+    /// <paramref name="syncIdentifierPrefix"/>, oldest first, at most <paramref name="limit"/>. Rows flagged
+    /// as duplicates are included, so a writer removing what it wrote finds the copies a duplicate group hides.
+    /// </summary>
+    Task<IReadOnlyList<CarbIntake>> GetWrittenByAsync(
+        string dataSource,
+        string syncIdentifierPrefix,
+        int limit,
+        CancellationToken ct = default
+    );
+
+    /// <summary>
+    /// As <see cref="GetWrittenByAsync(string, string, int, CancellationToken)"/>, for the intakes whose sync
+    /// identifier also ends with <paramref name="syncIdentifierSuffix"/>.
+    /// </summary>
+    Task<IReadOnlyList<CarbIntake>> GetWrittenByAsync(
+        string dataSource,
+        string syncIdentifierPrefix,
+        string syncIdentifierSuffix,
+        int limit,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Deletes the live intakes of <paramref name="dataSource"/> among <paramref name="ids"/>, for the writer
+    /// that stored them, and broadcasts their delete. Another source's intake is never deleted: a copy
+    /// deduplication linked to a deleted intake is promoted in its place.
+    /// </summary>
+    /// <returns>Number of intakes deleted.</returns>
+    Task<int> DeleteWrittenAsync(
+        string dataSource,
+        IReadOnlyCollection<Guid> ids,
+        WriteOrigin origin,
+        CancellationToken ct = default
+    );
+
+    /// <summary>
+    /// Records, for the caller's actor, that a removal they asked for deleted <paramref name="count"/>
+    /// intakes under <paramref name="scope"/>, when <see cref="DeleteWrittenAsync"/> ran system-attributed.
+    /// </summary>
+    Task RecordRemovalAsync(int count, string scope, CancellationToken ct = default);
+
+    /// <summary>
+    /// Stores <paramref name="held"/>, a food log's intake under its held key
+    /// (<see cref="Nocturne.Core.Constants.FoodLogCarbs.Held"/>), in place of the served one
+    /// <paramref name="servedId"/>, in one transaction: the served row is deleted as the system, and its food lines
+    /// and the food entries matched to it go to the held one. A held intake a person deleted before does not refuse
+    /// it, since the log is live.
+    /// </summary>
+    /// <returns>The held intake, or null with nothing written when the served one is not live any more: deleted, or held by another edit.</returns>
+    Task<CarbIntake?> HoldFoodLogAsync(Guid servedId, CarbIntake held, WriteOrigin origin, CancellationToken ct = default);
+
+    /// <summary>
+    /// For each of <paramref name="ids"/>, as clients send them, that names the served intake of a food log
+    /// <see cref="HoldFoodLogAsync"/> replaced: the intake that is held in its place now.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, ReplacedFoodLog>> GetReplacedFoodLogsAsync(
+        IReadOnlyCollection<string> ids, CancellationToken ct = default);
+
+    /// <summary>
+    /// The key, time and grams of every live intake <paramref name="dataSource"/> stored under a legacy id, also of one
+    /// that a duplicate group hides.
+    /// </summary>
+    Task<IReadOnlyList<KeyedCarbs>> GetKeyedCarbsAsync(string dataSource, CancellationToken ct = default);
+
+    /// <summary>
+    /// Gives the food lines of the intake <paramref name="fromId"/>, and the food entries matched to it, to the intake
+    /// <paramref name="toId"/>, which holds the same carbs, before <paramref name="fromId"/> is deleted.
+    /// </summary>
+    Task HandOverFoodsAsync(Guid fromId, Guid toId, CancellationToken ct = default);
 }
+
+/// <summary>A served food log intake that a held one replaced.</summary>
+/// <param name="Held">The held intake, or null when a person deleted it or the caller's history clamp hides it.</param>
+public sealed record ReplacedFoodLog(CarbIntake? Held)
+{
+    /// <summary>Whether <paramref name="id"/> has a form a served food log is named by: its row's id, the prefix of it v1 serves, or its key.</summary>
+    public static bool MayBeNamedBy(string id) =>
+        Guid.TryParse(id, out _) || MongoObjectId.IsGuidPrefixShaped(id)
+        || id.StartsWith(FoodLogCarbs.SyncIdentifierPrefix, StringComparison.Ordinal);
+}
+
+/// <summary>What <see cref="ICarbIntakeRepository.GetKeyedCarbsAsync"/> reads of an intake.</summary>
+public sealed record KeyedCarbs(string LegacyId, DateTime Timestamp, double Carbs);
+
+/// <summary>
+/// A stored carb intake, whether the caller's history clamp hides it, the grant that wrote it, which is null for a
+/// connector, a background job and a signed-in person, and whether reads show another source's copy in its place.
+/// </summary>
+public sealed record StoredCarbIntake(CarbIntake Record, bool Hidden, Guid? WriterGrantId = null, bool IsCopy = false);

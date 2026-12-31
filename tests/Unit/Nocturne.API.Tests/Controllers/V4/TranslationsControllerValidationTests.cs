@@ -56,6 +56,35 @@ public class TranslationsControllerValidationTests
         return ((ProblemDetails)result.Value!).Detail;
     }
 
+    [Fact]
+    public void ALongInvalidLocale_IsQuotedWithinTheBound()
+    {
+        Reject(Request(locale: new string('x', 500))).Should().Be($"Invalid locale: {new string('x', 61)}...");
+    }
+
+    [Fact]
+    public async Task EveryDraftEndpoint_QuotesALongInvalidLocaleWithinTheBound()
+    {
+        var controller = CreateController();
+        controller.HttpContext.Items["AuthContext"] = new Nocturne.Core.Models.Authorization.AuthContext
+        {
+            IsAuthenticated = true,
+            SubjectId = Guid.NewGuid(),
+        };
+        var locale = new string('x', 500);
+
+        var results = new[]
+        {
+            (await controller.GetDrafts(locale, default)).Result,
+            (await controller.UpsertDrafts(new UpsertTranslationDraftsRequest { Locale = locale, Entries = [] }, default)).Result,
+            await controller.ClearDrafts(locale, default),
+            (await controller.SubmitDrafts(new SubmitTranslationDraftsRequest { Locale = locale, Contributor = new ContributionContributorDto { Name = "Jane Doe" } }, default)).Result,
+        };
+
+        results.Select(r => ((ProblemDetails)((ObjectResult)r!).Value!).Detail)
+            .Should().OnlyContain(d => d == $"Invalid locale: {new string('x', 61)}...").And.HaveCount(4);
+    }
+
     // --- locale ---------------------------------------------------------
     // The locale regex is also the path guard: the value is interpolated
     // straight into "{CatalogDir}/{locale}.po", so anything that admits a
@@ -485,7 +514,7 @@ public class TranslationsControllerValidationTests
     // --- draft limits ----------------------------------------------------
 
     [Fact]
-    public async Task UpsertDrafts_Maps_The_Draft_Limit_To_400()
+    public async Task UpsertDrafts_Leaves_The_Draft_Limit_To_The_Refusal_Filter()
     {
         var draftService = new Mock<ITranslationDraftService>();
         draftService
@@ -500,7 +529,7 @@ public class TranslationsControllerValidationTests
             SubjectId = Guid.NewGuid(),
         };
 
-        var result = await controller.UpsertDrafts(
+        var act = () => controller.UpsertDrafts(
             new UpsertTranslationDraftsRequest
             {
                 Locale = "fr",
@@ -508,8 +537,6 @@ public class TranslationsControllerValidationTests
             },
             CancellationToken.None);
 
-        var problem = Assert.IsType<ObjectResult>(result.Result);
-        problem.StatusCode.Should().Be(400);
-        ((ProblemDetails)problem.Value!).Detail.Should().Be("At most 5000 drafts per locale.");
+        await act.Should().ThrowAsync<TranslationDraftLimitExceededException>();
     }
 }

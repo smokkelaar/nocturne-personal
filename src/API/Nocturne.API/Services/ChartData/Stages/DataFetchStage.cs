@@ -1,3 +1,4 @@
+using Nocturne.API.Services.Analytics;
 using Nocturne.Core.Clinical.Statistics;
 using Nocturne.Core.Clinical.Treatments;
 using Nocturne.Core.Contracts.V4.Repositories;
@@ -24,7 +25,7 @@ namespace Nocturne.API.Services.ChartData.Stages;
 /// readings per hour (5-minute intervals) with a 50% safety margin.
 /// </para>
 /// <para>
-/// The reads the IOB/COB series feeds on take their bounds from <see cref="ChartDataContext.SeriesWindow"/>
+/// The reads the IOB/COB series feeds on take their bounds, and boluses and carbs their limit, from <see cref="ChartDataContext.SeriesWindow"/>
 /// (<see cref="IobCobSeriesWindow"/>). <see cref="ChartDataContext.DisplayBoluses"/> and
 /// <see cref="ChartDataContext.DisplayCarbIntakes"/> are subsets trimmed to the display window.
 /// Temp basals are read under the same cap as
@@ -51,6 +52,7 @@ internal sealed class DataFetchStage(
     IApsSnapshotRepository apsSnapshotRepository,
     IPumpSnapshotRepository pumpSnapshotRepository,
     IStateSpanRepository stateSpanRepository,
+    IBasalSegmentService basalSegments,
     IProfileActivationResolver profileActivationResolver,
     ISystemEventRepository systemEventRepository,
     ITrackerRepository trackerRepository,
@@ -58,6 +60,7 @@ internal sealed class DataFetchStage(
     ILogger<DataFetchStage> logger,
     IHeartRateService heartRateService,
     IStepCountService stepCountService,
+    IFluidIntakeService fluidIntakeService,
     ISleepService sleepService,
     TimeProvider timeProvider
 ) : IChartDataStage
@@ -73,44 +76,38 @@ internal sealed class DataFetchStage(
         // The canonical read returns one stream per bucket: twice a 1-minute stream's 60 readings an
         // hour leaves room for a denser uploader without removing the limit entirely.
         var entryLimit = (int)Math.Max(500, Math.Ceiling(rangeHours * 2 * 60));
-        // Treatments are less frequent but are read from the series' insulin look-back.
-        var treatmentRangeHours = (window.ReadEnd - window.InsulinReadStart) / (60.0 * 60 * 1000);
-        var treatmentLimit = (int)Math.Max(500, Math.Ceiling(treatmentRangeHours * 10));
         var displayRangeLimit = (int)Math.Max(500, Math.Ceiling(rangeHours * 10));
 
-        // Fetch glucose data from v4 SensorGlucose table; the dashboard renders the canonical
-        // stream, not blended concurrent CGMs.
-        var sensorGlucoseTask = FetchCanonicalGlucoseAsync();
-        async Task<List<SensorGlucose>> FetchCanonicalGlucoseAsync() =>
-            (await sensorGlucoseRepository.GetForAnalyticsAsync(
-                from: startTime.ToUtcDateTime(),
-                to: endTime.ToUtcDateTime(),
-                device: null,
-                source: null,
-                limit: entryLimit,
-                offset: 0,
-                descending: true,
-                ct: cancellationToken,
-                streams: GlucoseStreams.Canonical
-            )).ToList();
-
-        var bolusTask = bolusRepository.GetAsync(
-            from: window.InsulinReadStart.ToUtcDateTime(),
-            to: window.ReadEnd.ToUtcDateTime(),
+        // The dashboard renders the canonical stream, not blended concurrent CGMs. It keeps the
+        // readings the sensor marked invalid, which the chart draws marked and nothing computes from.
+        var sensorGlucoseTask = sensorGlucoseRepository.GetAsync(
+            from: startTime.ToUtcDateTime(),
+            to: endTime.ToUtcDateTime(),
             device: null,
             source: null,
-            limit: treatmentLimit,
+            limit: entryLimit,
             offset: 0,
             descending: true,
-            ct: cancellationToken
-        );
+            ct: cancellationToken,
+            streams: GlucoseStreams.Canonical);
+
+        var glucoseBeforeTask = sensorGlucoseRepository.GetTrustedAsync(
+            from: startTime.ToUtcDateTime().AddMinutes(-GlucoseGaps.LookBackMinutes),
+            to: startTime.ToUtcDateTime(),
+            limit: 1,
+            offset: 0,
+            descending: true,
+            ct: cancellationToken);
+
+        var bolusTask = bolusRepository.ReadActingAsync(
+            window.InsulinReadStart.ToUtcDateTime(), window.ReadEnd.ToUtcDateTime(), window.TreatmentLimit, descending: true, cancellationToken);
 
         var carbIntakeTask = carbIntakeRepository.GetAsync(
-            from: window.InsulinReadStart.ToUtcDateTime(),
+            from: window.CarbReadStart.ToUtcDateTime(),
             to: window.ReadEnd.ToUtcDateTime(),
             device: null,
             source: null,
-            limit: treatmentLimit,
+            limit: window.TreatmentLimit,
             offset: 0,
             descending: true,
             ct: cancellationToken
@@ -122,7 +119,7 @@ internal sealed class DataFetchStage(
             to: endTime.ToUtcDateTime(),
             device: null,
             source: null,
-            limit: treatmentLimit,
+            limit: displayRangeLimit,
             offset: 0,
             descending: true,
             ct: cancellationToken
@@ -177,7 +174,7 @@ internal sealed class DataFetchStage(
             ct: cancellationToken
         );
 
-        var latestPumpSnapshotTask = pumpSnapshotRepository.GetLatestAsync(
+        var latestPumpSnapshotTask = pumpSnapshotRepository.GetLatestFromPumpAsync(
             asOf: endTime.ToUtcDateTime(),
             ct: cancellationToken
         );
@@ -196,6 +193,8 @@ internal sealed class DataFetchStage(
                 StateSpanCategory.PumpMode,
                 StateSpanCategory.Override,
                 StateSpanCategory.TemporaryTarget,
+                StateSpanCategory.LoopSuspension,
+                StateSpanCategory.DataExclusion,
                 .. StateSpanCategories.DrawnActivities,
             ];
 
@@ -210,7 +209,7 @@ internal sealed class DataFetchStage(
                 stateSpanRepository, window.TherapyStart, window.OverrideEnd, cancellationToken);
 
             var suspensions = await StatisticsService.ReadPumpSuspensionsAsync(
-                stateSpanRepository, tempBasalRepository, bolusRepository,
+                stateSpanRepository, tempBasalRepository, bolusRepository, pumpSnapshotRepository,
                 window.InsulinReadStart.ToUtcDateTime(), window.ReadEnd.ToUtcDateTime(), cancellationToken);
 
             var profileSegments = await profileActivationResolver.GetRangeAsync(startTime, endTime, cancellationToken);
@@ -246,6 +245,12 @@ internal sealed class DataFetchStage(
                 )).ToList();
             }
 
+            var fluidIntakeList = (await fluidIntakeService.GetFluidIntakesByDateRangeAsync(
+                startTime.ToUtcDateTime(),
+                endTime.ToUtcDateTime(),
+                cancellationToken: cancellationToken
+            )).ToList();
+
             var stateSpansReadOnly = allStateSpans
                 .ToDictionary(
                     kvp => kvp.Key,
@@ -263,21 +268,26 @@ internal sealed class DataFetchStage(
                 RunningTrackers = trackerInstances?.ToList() ?? [],
                 HeartRateList = heartRateList,
                 StepCountList = stepCountList,
+                FluidIntakeList = fluidIntakeList,
             };
         }
         var scopedTask = FetchScopedContextReadsAsync();
 
         await Task.WhenAll(
-            sensorGlucoseTask, bolusTask, carbIntakeTask, bgCheckTask, deviceEventTask,
+            sensorGlucoseTask, glucoseBeforeTask, bolusTask, carbIntakeTask, bgCheckTask, deviceEventTask,
             basalInjectionTask, tempBasalTask, apsSnapshotTask, pumpIobTask, latestPumpSnapshotTask, sleepSessionTask, scopedTask);
 
-        var sensorGlucoseList = await sensorGlucoseTask;
-        var bolusList = (await bolusTask).ToList();
+        var canonicalGlucose = (await sensorGlucoseTask).ToLookup(r => r.IsTrusted());
+        var sensorGlucoseList = canonicalGlucose[true].ToList();
+        var glucoseBefore = (await glucoseBeforeTask).FirstOrDefault();
         var carbIntakeList = (await carbIntakeTask).ToList();
         var bgCheckList = (await bgCheckTask).ToList();
         var deviceEventList = (await deviceEventTask).ToList();
         var basalInjectionList = (await basalInjectionTask).ToList();
-        var tempBasalList = (await tempBasalTask).ToList();
+        var copies = await ExtendedBolusCopies.ReadAsync(
+            await tempBasalTask, bolusRepository, basalSegments, stateSpanRepository, null, window.ReadEnd.ToUtcDateTime(), cancellationToken);
+        var tempBasalList = copies.TempBasals;
+        var bolusList = copies.Split(await bolusTask);
         var apsSnapshotList = await apsSnapshotTask;
         var sleepSessionList = (await sleepSessionTask).ToList();
         var scopedReads = await scopedTask;
@@ -311,6 +321,8 @@ internal sealed class DataFetchStage(
         return scopedReads with
         {
             SensorGlucoseList = sensorGlucoseList,
+            InvalidSensorGlucoseList = [.. canonicalGlucose[false]],
+            SensorGlucoseBefore = glucoseBefore,
             BolusList = bolusList,
             DisplayBoluses = displayBoluses,
             CarbIntakeList = carbIntakeList,

@@ -2,14 +2,16 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using OpenApi.Remote.Attributes;
 using Nocturne.API.Attributes;
+using Nocturne.API.Controllers.V4.Base;
 using Nocturne.API.Extensions;
+using Nocturne.API.Services.Profiles;
 using Nocturne.API.Services.Treatments;
 using Nocturne.Core.Contracts.Notifications;
 using Nocturne.Core.Contracts.Connectors;
-using Nocturne.Core.Contracts.Profiles;
 using Nocturne.Core.Contracts.Treatments;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Authorization;
+using Nocturne.Core.Models.Configuration;
 
 namespace Nocturne.API.Controllers.V4.Treatments;
 
@@ -39,6 +41,7 @@ namespace Nocturne.API.Controllers.V4.Treatments;
 [Tags("Treatments")]
 [Route("api/v4/meal-matching")]
 [Authorize]
+[SendsTreatmentsUpstream]
 public class MealMatchingController : ControllerBase
 {
     private readonly IMealMatchingService _mealMatchingService;
@@ -46,19 +49,25 @@ public class MealMatchingController : ControllerBase
     private readonly IConnectorFoodEntryRepository _foodEntryRepository;
     private readonly IInAppNotificationService _notificationService;
     private readonly TimeProvider _time;
+    private readonly IMyFitnessPalMatchingSettingsService _settingsService;
+    private readonly ILogger<MealMatchingController> _logger;
 
     public MealMatchingController(
         IMealMatchingService mealMatchingService,
         IMealMatchLinker linker,
         IConnectorFoodEntryRepository foodEntryRepository,
         IInAppNotificationService notificationService,
-        TimeProvider time)
+        TimeProvider time,
+        IMyFitnessPalMatchingSettingsService settingsService,
+        ILogger<MealMatchingController> logger)
     {
         _mealMatchingService = mealMatchingService;
         _linker = linker;
         _foodEntryRepository = foodEntryRepository;
         _notificationService = notificationService;
         _time = time;
+        _settingsService = settingsService;
+        _logger = logger;
     }
 
     /// <summary>
@@ -80,6 +89,30 @@ public class MealMatchingController : ControllerBase
     }
 
     /// <summary>
+    /// Get the logged foods with no carbs value or 0 g that are not linked to a carb intake
+    /// </summary>
+    /// <remarks>They add nothing to a carb total, so no meal shows them.</remarks>
+    [HttpGet("foods-without-carbs")]
+    [RequireScope(Scope.FoodRead)]
+    [RemoteQuery]
+    [ProducesResponseType(typeof(ConnectorFoodEntry[]), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ErrorEnvelope]
+    public async Task<ActionResult<ConnectorFoodEntry[]>> GetFoodsWithoutCarbs(
+        [FromQuery] DateTimeOffset? from,
+        [FromQuery] DateTimeOffset? to)
+    {
+        var now = _time.GetUtcNow();
+        var fromDate = (from ?? now.AddDays(-1)).ToUniversalTime();
+        var toDate = (to ?? now).ToUniversalTime();
+        if (this.RejectDateSpan(fromDate.UtcDateTime, toDate.UtcDateTime) is { } overlong)
+            return overlong;
+
+        var foods = await _foodEntryRepository.GetUnlinkedWithoutCarbsAsync(fromDate, toDate, HttpContext.RequestAborted);
+        return Ok(foods.ToArray());
+    }
+
+    /// <summary>
     /// Get suggested meal matches for a date range
     /// </summary>
     [HttpGet("suggestions")]
@@ -95,21 +128,25 @@ public class MealMatchingController : ControllerBase
         var fromDate = from ?? now.AddDays(-1);
         var toDate = to ?? now;
 
-        IReadOnlyList<SuggestedMealMatchResult> suggestions;
+        // Scoring on the defaults would offer matches the tenant's own window and tolerances rule out.
+        // <see cref="SettingsReadFailure"/>.
+        MyFitnessPalMatchingSettings settings;
         try
         {
-            suggestions = await _mealMatchingService.GetSuggestionsAsync(
-                fromDate,
-                toDate,
-                HttpContext.RequestAborted);
+            settings = await _settingsService.GetSettingsAsync(HttpContext.RequestAborted);
         }
-        catch (SettingsUnavailableException)
+        catch (Exception ex) when (SettingsReadFailure.Is(ex))
         {
-            return Problem(
-                detail: "Your matching settings could not be read just now, so no suggestions can be offered. Try again in a moment.",
-                statusCode: StatusCodes.Status503ServiceUnavailable,
-                title: "Settings Unavailable");
+            _logger.LogWarning(ex, "Meal matching settings could not be read");
+            return this.SettingsUnavailableProblem(
+                "Your matching settings could not be read just now, so no suggestions can be offered. Try again in a moment.");
         }
+
+        var suggestions = await _mealMatchingService.GetSuggestionsAsync(
+            settings,
+            fromDate,
+            toDate,
+            HttpContext.RequestAborted);
 
         var result = suggestions.Select(s => new SuggestedMealMatch
         {
@@ -140,7 +177,7 @@ public class MealMatchingController : ControllerBase
     /// </remarks>
     [HttpPost("accept")]
     [RequireScope(Scope.TreatmentsReadWrite)]
-    [RemoteCommand(Invalidates = ["GetSuggestions", "Nutrition_GetMeals"])]
+    [RemoteCommand(Invalidates = ["GetSuggestions", "GetFoodsWithoutCarbs", "Nutrition_GetMeals"])]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -182,7 +219,7 @@ public class MealMatchingController : ControllerBase
 
         await _notificationService.ArchiveBySourceAsync(
             userId,
-            InAppNotificationType.MealMatchingSuggestedMatch.ToWireString(),
+            InAppNotificationType.MealMatchingSuggestedMatch,
             request.FoodEntryId.ToString(),
             NotificationArchiveReason.Completed,
             HttpContext.RequestAborted);
@@ -239,7 +276,7 @@ public class MealMatchingController : ControllerBase
 
         await _notificationService.ArchiveBySourceAsync(
             userId,
-            InAppNotificationType.MealMatchingSuggestedMatch.ToWireString(),
+            InAppNotificationType.MealMatchingSuggestedMatch,
             request.FoodEntryId.ToString(),
             NotificationArchiveReason.Dismissed,
             HttpContext.RequestAborted);
@@ -258,7 +295,12 @@ public class AcceptMatchRequest
     /// <summary>The carb intake to link the food to, from <see cref="SuggestedMealMatch.CarbIntakeId"/>.</summary>
     public Guid CarbIntakeId { get; set; }
 
-    public decimal Carbs { get; set; }
+    /// <summary>
+    /// The carbs of the food in grams, or null for the amount the food entry holds. When that is unknown too, the
+    /// food is linked and takes none of the carb intake's carbs.
+    /// </summary>
+    public decimal? Carbs { get; set; }
+
     public int TimeOffsetMinutes { get; set; }
 }
 
@@ -278,7 +320,10 @@ public class SuggestedMealMatch
     public Guid FoodEntryId { get; set; }
     public string? FoodName { get; set; }
     public string? MealName { get; set; }
-    public decimal Carbs { get; set; }
+
+    /// <summary>The carbs of the food entry in grams, or null when unknown: the match is then by time only.</summary>
+    public decimal? Carbs { get; set; }
+
     public DateTimeOffset ConsumedAt { get; set; }
     public Guid CarbIntakeId { get; set; }
     public decimal CarbIntakeCarbs { get; set; }

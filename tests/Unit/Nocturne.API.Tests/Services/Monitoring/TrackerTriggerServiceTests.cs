@@ -94,30 +94,61 @@ public class TrackerTriggerServiceTests
         _repository
             .Setup(r => r.ExecuteUnderDefinitionLockAsync(
                 It.IsAny<Guid>(), It.IsAny<Func<ITrackerRepository, CancellationToken, Task<TrackerSuccessionResult>>>(),
-                It.IsAny<Func<ITrackerRepository, TrackerSuccessionResult, CancellationToken, Task<bool>>?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Func<TrackerSuccessionResult, bool>>(), It.IsAny<CancellationToken>()))
             .Returns((Guid _, Func<ITrackerRepository, CancellationToken, Task<TrackerSuccessionResult>> work,
-                Func<ITrackerRepository, TrackerSuccessionResult, CancellationToken, Task<bool>>? _, CancellationToken ct) => work(_repository.Object, ct));
+                Func<TrackerSuccessionResult, bool> _, CancellationToken ct) => work(_repository.Object, ct));
 
         _repository
             .Setup(r => r.ExecuteUnderDefinitionLockAsync(
                 It.IsAny<Guid>(), It.IsAny<Func<ITrackerRepository, CancellationToken, Task<List<TrackerInstance>>>>(),
-                It.IsAny<Func<ITrackerRepository, List<TrackerInstance>, CancellationToken, Task<bool>>?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Func<List<TrackerInstance>, bool>>(), It.IsAny<CancellationToken>()))
             .Returns((Guid _, Func<ITrackerRepository, CancellationToken, Task<List<TrackerInstance>>> work,
-                Func<ITrackerRepository, List<TrackerInstance>, CancellationToken, Task<bool>>? _, CancellationToken ct) => work(_repository.Object, ct));
+                Func<List<TrackerInstance>, bool> _, CancellationToken ct) => work(_repository.Object, ct));
 
         _repository
             .Setup(r => r.ExecuteUnderDefinitionLockAsync(
                 It.IsAny<Guid>(), It.IsAny<Func<ITrackerRepository, CancellationToken, Task<IReadOnlyList<TrackerInstance>>>>(),
-                It.IsAny<Func<ITrackerRepository, IReadOnlyList<TrackerInstance>, CancellationToken, Task<bool>>?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Func<IReadOnlyList<TrackerInstance>, bool>>(), It.IsAny<CancellationToken>()))
             .Returns((Guid _, Func<ITrackerRepository, CancellationToken, Task<IReadOnlyList<TrackerInstance>>> work,
-                Func<ITrackerRepository, IReadOnlyList<TrackerInstance>, CancellationToken, Task<bool>>? _, CancellationToken ct) => work(_repository.Object, ct));
+                Func<IReadOnlyList<TrackerInstance>, bool> _, CancellationToken ct) => work(_repository.Object, ct));
+
+        _repository
+            .Setup(r => r.ExecuteUnderDefinitionLockAsync(
+                It.IsAny<Guid>(), It.IsAny<Func<ITrackerRepository, CancellationToken, Task<(IReadOnlyList<TrackerInstance>, List<TrackerInstance>, List<TrackerInstance>)>>>(),
+                It.IsAny<Func<(IReadOnlyList<TrackerInstance>, List<TrackerInstance>, List<TrackerInstance>), bool>>(), It.IsAny<CancellationToken>()))
+            .Returns((Guid _, Func<ITrackerRepository, CancellationToken, Task<(IReadOnlyList<TrackerInstance>, List<TrackerInstance>, List<TrackerInstance>)>> work,
+                Func<(IReadOnlyList<TrackerInstance>, List<TrackerInstance>, List<TrackerInstance>), bool> _, CancellationToken ct) => work(_repository.Object, ct));
+
+        _repository
+            .Setup(r => r.ReopenCompletedByAsync(It.IsAny<Guid>(), It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+
+        _duplicates
+            .Setup(d => d.GetSurvivorsAsync(
+                RecordType.DeviceEvent, It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((RecordType _, IReadOnlyCollection<Guid> ids, CancellationToken _) =>
+                ids.Where(id => !_outranked.Contains(id))
+                    .ToDictionary(id => id, id => (IReadOnlyList<Guid>)(_copiesOf.GetValueOrDefault(id) ?? [])));
+
+        _repository
+            .Setup(r => r.GetDeviceEventCopiesAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid id, CancellationToken _) => _outranked.Contains(id) ? null : _copiesOf.GetValueOrDefault(id) ?? []);
 
         _sut = new TrackerTriggerService(
             _repository.Object,
+            _duplicates.Object,
             _broadcast.Object,
             TimeProvider.System,
             NullLogger<TrackerTriggerService>.Instance);
     }
+
+    private readonly Mock<IDuplicateGroupReader> _duplicates = new();
+
+    /// <summary>Events another record of their duplicate group outranks.</summary>
+    private readonly HashSet<Guid> _outranked = [];
+
+    /// <summary>The other records of a surviving event's duplicate group.</summary>
+    private readonly Dictionary<Guid, Guid[]> _copiesOf = [];
 
     private TrackerDefinition GivenDefinition(
         string[]? triggerEventTypes = null,
@@ -204,6 +235,155 @@ public class TrackerTriggerServiceTests
 
         _started.Should().BeEmpty();
         _completed.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// The inferred copy's run is undone as deleting the copy would undo it, which resumes the run it
+    /// replaced; the survivor then replaces that run at its own time, earlier or later.
+    /// </summary>
+    [Theory]
+    [InlineData(40)]
+    [InlineData(-5)]
+    public async Task ASurvivorAfterItsCopyStartedARun_UndoesThatRunAndStartsItsOwn(int minutesAfterTheCopy)
+    {
+        var definition = GivenDefinition(triggerEventTypes: ["Reservoir Change"]);
+        var inferred = Event(T0, DeviceEventType.ReservoirChange);
+        var previous = Run(definition, null, T0.AddDays(-3), completedAt: T0);
+        var inferredRun = Run(definition, inferred, T0);
+        _activeByDefinition[definition.Id] = [inferredRun];
+        GivenRunsStartedByDeletes([inferredRun], new Dictionary<Guid, TrackerInstance[]> { [inferredRun.Id] = [previous] });
+        var entry = Event(T0.AddMinutes(minutesAfterTheCopy), DeviceEventType.ReservoirChange);
+        _copiesOf[entry.Id] = [inferred.Id];
+
+        await _sut.OnCreatedAsync([entry]);
+
+        _reverts.Should().Equal((definition.Id, inferred.Id.ToString()));
+        VerifyBroadcast(TrackerRealtimeAction.Delete, inferredRun, Times.Once());
+        _completed.Should().ContainSingle().Which.Should().Match<(Guid InstanceId, CompletionReason Reason, DateTime? CompletedAt, string? CompleteTreatmentId)>(
+            c => c.InstanceId == previous.Id && c.CompletedAt == entry.Timestamp && c.CompleteTreatmentId == entry.Id.ToString());
+        _started.Should().ContainSingle().Which.Should().Match<TrackerInstance>(i =>
+            i.StartedAt == entry.Timestamp && i.StartTreatmentId == entry.Id.ToString());
+    }
+
+    /// <summary>
+    /// A survivor undoes its copy's run only on the trackers it advances itself: a run the survivor
+    /// would not restart stays, or the tracker would read as if the change never happened.
+    /// </summary>
+    [Theory]
+    [InlineData(DeviceEventType.InsulinChange, null)]
+    [InlineData(DeviceEventType.ReservoirChange, "refill")]
+    public async Task ASurvivorTheTrackerDoesNotFollow_LeavesTheRunItsCopyStarted(DeviceEventType survivorType, string? notesFilter)
+    {
+        var definition = GivenDefinition(triggerEventTypes: ["Reservoir Change"], triggerNotesContains: notesFilter);
+        var inferred = Event(T0, DeviceEventType.ReservoirChange, notes: "refill");
+        var inferredRun = Run(definition, inferred, T0);
+        _activeByDefinition[definition.Id] = [inferredRun];
+        GivenRunsStartedByDeletes([inferredRun]);
+        var entry = Event(T0.AddMinutes(20), survivorType);
+        _copiesOf[entry.Id] = [inferred.Id];
+
+        await _sut.OnCreatedAsync([entry]);
+
+        _reverts.Should().BeEmpty();
+        _activeByDefinition[definition.Id].Should().Equal(inferredRun);
+        _started.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ASurvivorUndoingItsCopy_ReopensOnlyTheRunsItsCopyEndedOnTheTrackersItAdvances()
+    {
+        var insulin = GivenDefinition(triggerEventTypes: ["Reservoir Change"]);
+        var refills = GivenDefinition(triggerEventTypes: ["Reservoir Change"], triggerNotesContains: "refill");
+        var inferred = Event(T0, DeviceEventType.ReservoirChange, notes: "refill");
+        var insulinRun = Run(insulin, inferred, T0);
+        var refillRun = Run(refills, inferred, T0);
+        _activeByDefinition[insulin.Id] = [insulinRun];
+        _activeByDefinition[refills.Id] = [refillRun];
+        GivenRunsStartedByDeletes([insulinRun, refillRun]);
+        _repository
+            .Setup(r => r.GetDefinitionsCompletedByAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([insulin.Id, refills.Id]);
+        _repository
+            .Setup(r => r.ReopenCompletedByAsync(It.IsAny<Guid>(), It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        var entry = Event(T0.AddMinutes(20), DeviceEventType.ReservoirChange);
+        _copiesOf[entry.Id] = [inferred.Id];
+
+        await _sut.OnCreatedAsync([entry]);
+
+        _reverts.Should().Equal((insulin.Id, inferred.Id.ToString()));
+        _repository.Verify(
+            r => r.ReopenCompletedByAsync(insulin.Id, It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()), Times.Once());
+        _repository.Verify(
+            r => r.ReopenCompletedByAsync(refills.Id, It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()), Times.Never());
+    }
+
+    [Fact]
+    public async Task ACopyTheSurvivorOfItsChangeOutranks_DoesNothing()
+    {
+        var definition = GivenDefinition(triggerEventTypes: ["Reservoir Change"]);
+        var entry = Event(T0, DeviceEventType.ReservoirChange);
+        GivenActiveInstance(definition, T0, entry.Id.ToString());
+        var inferred = Event(T0.AddMinutes(-20), DeviceEventType.ReservoirChange);
+        _outranked.Add(inferred.Id);
+
+        await _sut.OnCreatedAsync([inferred]);
+
+        _started.Should().BeEmpty();
+        _completed.Should().BeEmpty();
+    }
+
+    /// <summary>
+    /// Deleting the survivor undoes its run, and the copy promoted in its place is replayed, so the
+    /// tracker runs from the copy's time.
+    /// </summary>
+    [Fact]
+    public async Task AfterTheSurvivorIsDeleted_ThePromotedCopyRestartsTheTrackerAtItsTime()
+    {
+        var definition = GivenDefinition(triggerEventTypes: ["Reservoir Change"]);
+        var entry = Event(T0.AddMinutes(40), DeviceEventType.ReservoirChange);
+        var inferred = Event(T0, DeviceEventType.ReservoirChange);
+        var previous = Run(definition, null, T0.AddDays(-3), completedAt: entry.Timestamp);
+        var entryRun = Run(definition, entry, entry.Timestamp);
+        _activeByDefinition[definition.Id] = [entryRun];
+        GivenRunsStartedByDeletes([entryRun], new Dictionary<Guid, TrackerInstance[]> { [entryRun.Id] = [previous] });
+
+        await _sut.OnDeletedAsync([entry]);
+        await _sut.OnReplayedAsync([inferred]);
+
+        _reverts.Should().Equal((definition.Id, entry.Id.ToString()));
+        _completed.Should().ContainSingle().Which.InstanceId.Should().Be(previous.Id);
+        _started.Should().ContainSingle().Which.Should().Match<TrackerInstance>(i =>
+            i.StartedAt == T0 && i.StartTreatmentId == inferred.Id.ToString());
+    }
+
+    [Fact]
+    public async Task ACopyOfAnEnd_EndsNothing()
+    {
+        var definition = GivenPodDefinition();
+        GivenActiveInstance(definition, T0.AddDays(-1));
+        var deactivated = Event(T0, DeviceEventType.PodDeactivated);
+        _outranked.Add(deactivated.Id);
+
+        await _sut.OnCreatedAsync([deactivated]);
+
+        _completed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ASurvivorWhoseCopiesStartedNoRun_ReplacesTheRunningOne()
+    {
+        var definition = GivenDefinition(triggerEventTypes: ["Reservoir Change"]);
+        var running = GivenActiveInstance(definition, T0.AddDays(-3), Guid.NewGuid().ToString());
+        GivenRunsStartedByDeletes([]);
+        var entry = Event(T0, DeviceEventType.ReservoirChange);
+        _copiesOf[entry.Id] = [Guid.NewGuid()];
+
+        await _sut.OnCreatedAsync([entry]);
+
+        _reverts.Should().BeEmpty();
+        _completed.Should().ContainSingle().Which.InstanceId.Should().Be(running.Id);
+        _started.Should().ContainSingle().Which.StartTreatmentId.Should().Be(entry.Id.ToString());
     }
 
     [Fact]
@@ -454,12 +634,12 @@ public class TrackerTriggerServiceTests
         _repository
             .Setup(r => r.ExecuteUnderDefinitionLockAsync(
                 It.IsAny<Guid>(), It.IsAny<Func<ITrackerRepository, CancellationToken, Task<TrackerStartRevert?>>>(),
-                It.IsAny<Func<ITrackerRepository, TrackerStartRevert?, CancellationToken, Task<bool>>?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<Func<TrackerStartRevert?, bool>>(), It.IsAny<CancellationToken>()))
             .Returns((Guid _, Func<ITrackerRepository, CancellationToken, Task<TrackerStartRevert?>> work,
-                Func<ITrackerRepository, TrackerStartRevert?, CancellationToken, Task<bool>>? _, CancellationToken ct) => work(_repository.Object, ct));
+                Func<TrackerStartRevert?, bool> _, CancellationToken ct) => work(_repository.Object, ct));
         _repository
-            .Setup(r => r.RevertStartAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Guid definitionId, string startTreatmentId, CancellationToken _) =>
+            .Setup(r => r.RevertStartAsync(It.IsAny<Guid>(), It.IsAny<string>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid definitionId, string startTreatmentId, DateTime? _, CancellationToken _) =>
             {
                 _reverts.Add((definitionId, startTreatmentId));
                 var run = running.FirstOrDefault(r => r.DefinitionId == definitionId && r.StartTreatmentId == startTreatmentId);
@@ -469,6 +649,7 @@ public class TrackerTriggerServiceTests
                 var reopened = replaced?.GetValueOrDefault(run.Id) ?? [];
                 var resumed = reopened.Select(i => i with { CompletedAt = null }).ToList();
                 running.AddRange(resumed);
+                _activeByDefinition[definitionId] = [.. running.Where(r => r.DefinitionId == definitionId)];
                 return new TrackerStartRevert(run, resumed);
             });
     }
@@ -572,11 +753,12 @@ public class TrackerTriggerServiceTests
     public async Task Replay_StartsNothingOnATrackerEndedSinceTheEvent()
     {
         var definition = GivenDefinition();
+        var offered = Event(T0);
         _repository
-            .Setup(r => r.HasRunEndedAfterAsync(definition.Id, T0, It.IsAny<CancellationToken>()))
+            .Setup(r => r.HasRunEndedAfterAsync(definition.Id, T0, offered.Id.ToString(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
 
-        await _sut.OnReplayedAsync([Event(T0)]);
+        await _sut.OnReplayedAsync([offered]);
 
         _started.Should().BeEmpty();
     }
@@ -590,7 +772,7 @@ public class TrackerTriggerServiceTests
     {
         var definition = GivenDefinition();
         _repository
-            .Setup(r => r.HasRunEndedAfterAsync(definition.Id, T0, It.IsAny<CancellationToken>()))
+            .Setup(r => r.HasRunEndedAfterAsync(definition.Id, T0, It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
 
         await _sut.OnReplayedAsync([Event(T0)]);
@@ -603,7 +785,7 @@ public class TrackerTriggerServiceTests
     {
         var definition = GivenDefinition();
         _repository
-            .Setup(r => r.HasRunEndedAfterAsync(definition.Id, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .Setup(r => r.HasRunEndedAfterAsync(definition.Id, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
 
         await _sut.OnCreatedAsync([Event(T0)]);

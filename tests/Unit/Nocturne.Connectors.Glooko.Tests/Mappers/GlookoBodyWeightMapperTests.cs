@@ -1,9 +1,9 @@
 using FluentAssertions;
 using Microsoft.Extensions.Logging;
 using Moq;
-using Nocturne.Connectors.Glooko.Configurations;
 using Nocturne.Connectors.Glooko.Mappers;
 using Nocturne.Connectors.Glooko.Models;
+using Nocturne.Tests.Shared.Connectors;
 using Xunit;
 
 namespace Nocturne.Connectors.Glooko.Tests.Mappers;
@@ -21,7 +21,7 @@ public class GlookoBodyWeightMapperTests
     public GlookoBodyWeightMapperTests()
     {
         var logger = Mock.Of<ILogger>();
-        var timeMapper = new GlookoTimeMapper(new GlookoConnectorConfiguration(), logger);
+        var timeMapper = OneZoneGlookoTime.Unzoned(logger: logger);
         _mapper = new GlookoBodyWeightMapper("glooko-connector", timeMapper, logger);
     }
 
@@ -38,7 +38,6 @@ public class GlookoBodyWeightMapperTests
 
         result.Should().ContainSingle();
         result[0].WeightKg.Should().Be(86.7m);
-        result[0].DataSource.Should().Be("glooko-connector");
         result[0].EnteredBy.Should().Be("glooko-connector");
     }
 
@@ -56,7 +55,6 @@ public class GlookoBodyWeightMapperTests
 
         result.Should().ContainSingle();
         result[0].WeightKg.Should().Be(68m);
-        result[0].DataSource.Should().Be("glooko-connector");
     }
 
     [Fact]

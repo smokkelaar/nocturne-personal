@@ -6,6 +6,7 @@ using Nocturne.Connectors.Glooko.Configurations;
 using Nocturne.Core.Contracts.Treatments;
 using Nocturne.Core.Contracts.V4;
 using Nocturne.Core.Models;
+using Nocturne.Core.Models.Connectors;
 using Nocturne.Core.Models.V4;
 using Xunit;
 
@@ -62,6 +63,7 @@ public class GlookoConnectorServicePublishFailureTests
 
         result.Success.Should().BeFalse();
         result.Message.Should().Be("Sync failed while publishing data");
+        result.Reason.Should().Be(ConnectorSyncReason.PublishFailed);
     }
 
     /// <summary>
@@ -150,14 +152,18 @@ public class GlookoConnectorServicePublishFailureTests
         var matched = new ConnectorFoodEntry { Id = Guid.NewGuid(), Carbs = 12m };
         var alreadyMatched = new ConnectorFoodEntry
         {
-            Id = Guid.NewGuid(), Status = ConnectorFoodEntryStatus.Matched, Carbs = 5m,
+            Id = Guid.NewGuid(),
+            Status = ConnectorFoodEntryStatus.Matched,
+            Carbs = 5m,
         };
         var unmatched = new ConnectorFoodEntry
         {
-            Id = Guid.NewGuid(), ExternalEntryId = "no-such-food", Carbs = 7m,
+            Id = Guid.NewGuid(),
+            ExternalEntryId = "no-such-food",
+            Carbs = 7m,
         };
 
-        var metadata = new Mock<IMetadataPublisher>();
+        var metadata = GlookoSyncHarness.MetadataWithNoFoodLinks();
         metadata
             .Setup(m => m.PublishConnectorFoodEntriesAsync(
                 It.IsAny<IEnumerable<ConnectorFoodEntryImport>>(), It.IsAny<string>(),
@@ -179,10 +185,10 @@ public class GlookoConnectorServicePublishFailureTests
             .ReturnsAsync(true);
         var storedCarbId = Guid.CreateVersion7();
         treatments
-            .Setup(t => t.GetStoredCarbIntakeIdsAsync(
+            .Setup(t => t.GetStoredCarbIntakesAsync(
                 It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((IReadOnlyCollection<string> legacyIds, CancellationToken _) =>
-                legacyIds.Where(id => carbs.Any(c => c.LegacyId == id)).ToDictionary(id => id, _ => storedCarbId));
+                legacyIds.Where(id => carbs.Any(c => c.LegacyId == id)).ToDictionary(id => id, id => new CarbIntake { Id = storedCarbId, LegacyId = id }));
         var publisher = new Mock<IConnectorPublisher>();
         publisher.SetupGet(p => p.IsAvailable).Returns(true);
         publisher.SetupGet(p => p.Metadata).Returns(metadata.Object);
@@ -203,13 +209,13 @@ public class GlookoConnectorServicePublishFailureTests
     }
 
     /// <summary>
-    /// With no publisher to reach, the import is neither attempted nor matched, and the batch is
-    /// counted once as a failed publish.
+    /// With no publisher to reach, the import is neither attempted nor matched, and none of the batch
+    /// is counted.
     /// </summary>
     [Fact]
     public async Task SyncDataAsync_WhenThePublisherIsUnavailable_FailsTheFoodImportAndMatchesNothing()
     {
-        var metadata = new Mock<IMetadataPublisher>();
+        var metadata = GlookoSyncHarness.MetadataWithNoFoodLinks();
         var publisher = new Mock<IConnectorPublisher>();
         publisher.SetupGet(p => p.IsAvailable).Returns(false);
         publisher.SetupGet(p => p.Metadata).Returns(metadata.Object);
@@ -222,7 +228,7 @@ public class GlookoConnectorServicePublishFailureTests
 
         result.Success.Should().BeFalse();
         result.Errors.Should().Contain("Food publish failed");
-        result.ItemsSynced[SyncDataType.Food].Should().Be(1);
+        result.ItemsSynced[SyncDataType.Food].Should().Be(0);
         metadata.Verify(m => m.PublishConnectorFoodEntriesAsync(
             It.IsAny<IEnumerable<ConnectorFoodEntryImport>>(), It.IsAny<string>(),
             It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()), Times.Never);
@@ -306,7 +312,7 @@ public class GlookoConnectorServicePublishFailureTests
     private static (IConnectorPublisher Publisher, Mock<IMetadataPublisher> Metadata) BuildFoodPublisher(
         IReadOnlyList<ConnectorFoodEntry>? imported)
     {
-        var metadata = new Mock<IMetadataPublisher>();
+        var metadata = GlookoSyncHarness.MetadataWithNoFoodLinks();
         metadata
             .Setup(m => m.PublishConnectorFoodEntriesAsync(
                 It.IsAny<IEnumerable<ConnectorFoodEntryImport>>(), It.IsAny<string>(),

@@ -7,6 +7,7 @@ using Nocturne.Connectors.Core.Models;
 using Nocturne.Connectors.Core.Services;
 using Nocturne.Connectors.FreeStyle.Configurations;
 using Nocturne.Connectors.FreeStyle.Services;
+using Nocturne.Core.Models.Connectors;
 using Xunit;
 using Nocturne.Tests.Shared.Connectors;
 
@@ -25,9 +26,16 @@ public class LibreLinkUpSignInFailureTests
         var result = await SyncAgainst(_ => throw new HttpRequestException("No such host is known"));
 
         result.Success.Should().BeFalse();
-        result.Message.Should().Contain("usually temporary")
-            .And.NotContain("password")
-            .And.NotBe("Authentication failed");
+        result.Reason.Should().Be(ConnectorSyncReason.SignInUnavailable);
+    }
+
+    [Fact]
+    public async Task Sync_WhenLibreLinkUpAnswersAServerError_DoesNotBlameTheCredentials()
+    {
+        var result = await SyncAgainst(_ => Answer(HttpStatusCode.NotImplemented, "{}"));
+
+        result.Success.Should().BeFalse();
+        result.Reason.Should().Be(ConnectorSyncReason.SignInUnavailable);
     }
 
     [Fact]
@@ -37,7 +45,7 @@ public class LibreLinkUpSignInFailureTests
         var result = await SyncAgainst(_ => Answer(HttpStatusCode.OK, """{"status":2,"error":{"message":"notAuthenticated"}}"""));
 
         result.Success.Should().BeFalse();
-        result.Message.Should().Contain("did not accept this sign-in");
+        result.Reason.Should().Be(ConnectorSyncReason.SignInCredentialsRefused);
     }
 
     [Fact]
@@ -48,8 +56,50 @@ public class LibreLinkUpSignInFailureTests
             HttpStatusCode.OK, """{"status":4,"data":{"step":{"type":"tou","componentName":"AcceptDocument"}}}"""));
 
         result.Success.Should().BeFalse();
-        result.Message.Should().Contain("did not accept this sign-in")
-            .And.NotContain("usually temporary");
+        result.Reason.Should().Be(ConnectorSyncReason.SignInAccountActionRequired);
+    }
+
+    [Fact]
+    public async Task Sync_WhenLibreLinkUpLockedTheAccount_SaysSoAfterOneSignIn()
+    {
+        var signIns = 0;
+
+        var result = await SyncAgainst(_ =>
+        {
+            signIns++;
+            return Answer(HttpStatusCode.OK, """{"status":429,"data":{"code":60,"message":"locked"}}""");
+        });
+
+        result.Success.Should().BeFalse();
+        result.Reason.Should().Be(ConnectorSyncReason.SignInAccountLocked);
+        signIns.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Sync_WhenTheAccountIsInAnotherRegion_SaysSoAfterOneSignIn()
+    {
+        var signIns = 0;
+
+        var result = await SyncAgainst(_ =>
+        {
+            signIns++;
+            return Answer(HttpStatusCode.OK, """{"status":0,"data":{"redirect":true,"region":"us"}}""");
+        });
+
+        result.Success.Should().BeFalse();
+        result.Reason.Should().Be(ConnectorSyncReason.SignInWrongServer);
+        signIns.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData("""{"status":0,"data":{"redirect":false,"region":"us"}}""")]
+    [InlineData("""{"status":0,"data":{}}""")]
+    [InlineData("""{"status":0}""")]
+    public async Task Sync_WhenTheAnswerHoldsNoTokenAndNoRedirect_DoesNotBlameTheRegion(string body)
+    {
+        var result = await SyncAgainst(_ => Answer(HttpStatusCode.OK, body));
+
+        result.Reason.Should().Be(ConnectorSyncReason.SignInUnavailable);
     }
 
     [Fact]
@@ -58,7 +108,7 @@ public class LibreLinkUpSignInFailureTests
         var result = await SyncAgainst(_ => Answer(HttpStatusCode.Unauthorized, "{}"));
 
         result.Success.Should().BeFalse();
-        result.Message.Should().Contain("did not accept this sign-in");
+        result.Reason.Should().Be(ConnectorSyncReason.SignInCredentialsRefused);
     }
 
     private static async Task<SyncResult> SyncAgainst(Func<HttpRequestMessage, HttpResponseMessage> answer)
@@ -70,17 +120,17 @@ public class LibreLinkUpSignInFailureTests
 
         using var provider = new LibreLinkAuthTokenProvider(
             authClient,
-            new ConnectorTokenCache(),
+            new ConnectorTokenCache(TimeProvider.System),
             resolver,
             ResolvedTenant.Accessor(),
             NullLogger<LibreLinkAuthTokenProvider>.Instance,
-            Mock.Of<IRetryDelayStrategy>());
+            Mock.Of<IRetryDelayStrategy>(), timeProvider: TimeProvider.System);
         var service = new LibreConnectorService(
             serviceClient,
             resolver,
             NullLogger<LibreConnectorService>.Instance,
             Mock.Of<IRetryDelayStrategy>(),
-            provider);
+            provider, timeProvider: TimeProvider.System);
 
         return await service.SyncDataAsync(
             new SyncRequest { DataTypes = [SyncDataType.Glucose] },

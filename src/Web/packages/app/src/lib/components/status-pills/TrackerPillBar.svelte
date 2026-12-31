@@ -8,27 +8,24 @@
     TrackerDefinitionDto,
   } from "#lib/api/index.js";
   import { TrackerCategory } from "#lib/api/index.js";
+  import type { SensorReadings } from "#lib/stores/realtime-store.svelte.js";
   import { cn } from "#lib/utils/index.js";
   import { coachmark } from "@nocturne/coach";
   import { coachFor } from "#lib/coach-marks/copy.svelte.js";
   import { whileShown } from "#lib/coach-marks/attach.js";
-  import {
-    trackerDefinition,
-    visibleTrackerInstances,
-  } from "./tracker-pill-visibility";
+  import { trackerDefinition, visibleTrackerInstances } from "./tracker-pill-visibility";
 
   interface TrackerPillBarProps {
     /** Active tracker instances */
     instances: TrackerInstanceDto[];
     /** Tracker definitions for metadata */
     definitions: TrackerDefinitionDto[];
-    /**
-     * The legacy ages to show after the trackers, already narrowed to the
-     * visible ones.
-     */
+    /** The legacy ages to show after the trackers, already narrowed to the visible ones. */
     fallbacks?: LegacyFallbackDto[];
     /** Epoch milliseconds the reached level is judged against. */
     now: number;
+    /** What the CGM sensor last reported of itself, for the details of a sensor's tracker. */
+    sensorReadings?: SensorReadings;
     /** Additional CSS classes */
     class?: string;
     /** Callback when complete button is clicked */
@@ -47,18 +44,15 @@
     definitions = [],
     fallbacks = [],
     now,
+    sensorReadings,
     class: className,
     onComplete,
     onCreateTracker,
   }: TrackerPillBarProps = $props();
 
-  const visibleInstances = $derived(
-    visibleTrackerInstances(instances, definitions, now)
-  );
+  const visibleInstances = $derived(visibleTrackerInstances(instances, definitions, now));
 
-  const hasVisiblePills = $derived(
-    visibleInstances.length > 0 || fallbacks.length > 0
-  );
+  const hasVisiblePills = $derived(visibleInstances.length > 0 || fallbacks.length > 0);
 </script>
 
 {#snippet pill(instance: TrackerInstanceDto)}
@@ -66,6 +60,7 @@
     {instance}
     definition={trackerDefinition(instance, definitions)}
     {now}
+    {sensorReadings}
     {onComplete}
   />
 {/snippet}

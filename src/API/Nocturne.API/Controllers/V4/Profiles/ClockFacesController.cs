@@ -5,7 +5,10 @@ using Nocturne.API.Attributes;
 using Nocturne.API.Authorization;
 using Nocturne.API.Controllers.V4.Base;
 using Nocturne.API.Extensions;
+using Nocturne.API.Services.Glucose;
 using Nocturne.API.Services.Platform;
+using Nocturne.Core.Contracts.Alerts;
+using Nocturne.Core.Contracts.Glucose;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Contracts.Platform;
 using Nocturne.Core.Contracts.V4.Repositories;
@@ -45,6 +48,14 @@ public class ClockFacesController : ControllerBase
     /// </summary>
     public const string FaceNotFoundCode = "clock_face_not_found";
 
+    /// <summary>
+    /// Carries the random id a page made for its screen, which only tells two screens on one link apart.
+    /// A header, as request logs and traces record a query, and read by hand rather than bound, as the
+    /// remote function generator takes no header and an id that does not parse must not cost the clock
+    /// its reading.
+    /// </summary>
+    public const string ScreenHeader = "X-Clock-Screen";
+
     /// <summary>The 404 a public read of a face answers when no face has the id.</summary>
     internal static ObjectResult FaceNotFound(ControllerBase controller) =>
         controller.ProblemWithCode(
@@ -52,8 +63,13 @@ public class ClockFacesController : ControllerBase
 
     private readonly IClockFaceService _clockFaceService;
     private readonly ISensorGlucoseRepository _sensorGlucoseRepository;
+    private readonly ICanonicalGlucoseService _canonicalGlucose;
     private readonly ITenantMemberService _members;
     private readonly ITenantAccessor _tenant;
+    private readonly IGlucoseStatusClassifier _statusClassifier;
+    private readonly IAlertRepository _alertRepository;
+    private readonly ICategoryReadContext _categoryReadContext;
+    private readonly TimeProvider _time;
     private readonly ILogger<ClockFacesController> _logger;
 
     /// <summary>
@@ -61,20 +77,35 @@ public class ClockFacesController : ControllerBase
     /// </summary>
     /// <param name="clockFaceService">Service for clock face storage and retrieval.</param>
     /// <param name="sensorGlucoseRepository">Repository for the glucose readings a public clock displays.</param>
+    /// <param name="canonicalGlucose">Reads the stream behind the newest reading, for its change.</param>
     /// <param name="members">Reads what a face's owner may give, which bounds what the face serves.</param>
     /// <param name="tenant">The host's tenant.</param>
+    /// <param name="statusClassifier">Classifies the newest reading, as the summary does.</param>
+    /// <param name="alertRepository">Reads the tenant's threshold rules, for a face that reads <c>alerts.read</c> and whose owner may still give it.</param>
+    /// <param name="categoryReadContext">Says whether the read is a public share, which classifies against the defaults.</param>
+    /// <param name="timeProvider">The clock the classifier measures staleness against.</param>
     /// <param name="logger">Logger instance.</param>
     public ClockFacesController(
         IClockFaceService clockFaceService,
         ISensorGlucoseRepository sensorGlucoseRepository,
+        ICanonicalGlucoseService canonicalGlucose,
         ITenantMemberService members,
         ITenantAccessor tenant,
+        IGlucoseStatusClassifier statusClassifier,
+        IAlertRepository alertRepository,
+        ICategoryReadContext categoryReadContext,
+        TimeProvider timeProvider,
         ILogger<ClockFacesController> logger)
     {
         _clockFaceService = clockFaceService;
         _sensorGlucoseRepository = sensorGlucoseRepository;
+        _canonicalGlucose = canonicalGlucose;
         _members = members;
         _tenant = tenant;
+        _statusClassifier = statusClassifier;
+        _alertRepository = alertRepository;
+        _categoryReadContext = categoryReadContext;
+        _time = timeProvider;
         _logger = logger;
     }
 
@@ -122,9 +153,8 @@ public class ClockFacesController : ControllerBase
     /// <param name="id">Clock face UUID</param>
     /// <param name="visible">Whether the polling page is showing on its screen. Only the face's public view
     /// sends it, so an omitted value records no heartbeat.</param>
-    /// <returns>The two most recent sensor glucose readings (newest first), or 404 if the clock does not exist.</returns>
+    /// <returns>The current sensor glucose reading (the newest, or the primary CGM's while it sends) with its change, no reading when there is none, or 404 if the clock does not exist.</returns>
     [HttpGet("{id:guid}/glucose")]
-    [RemoteQuery]
     [AllowAnonymous]
     [ProducesResponseType(typeof(ClockGlucoseDto[]), 200)]
     [ProducesResponseType(404)]
@@ -138,7 +168,7 @@ public class ClockFacesController : ControllerBase
         }
 
         var heartbeat = visible is { } shown
-            ? _clockFaceService.RecordHeartbeatAsync(clockFace, shown, HttpContext.RequestAborted)
+            ? _clockFaceService.RecordHeartbeatAsync(clockFace, ScreenId(), shown, HttpContext.RequestAborted)
             : Task.CompletedTask;
         try
         {
@@ -150,6 +180,9 @@ public class ClockFacesController : ControllerBase
         }
     }
 
+    private Guid? ScreenId() =>
+        Guid.TryParse(Request.Headers[ScreenHeader], out var screen) ? screen : null;
+
     private async Task<ClockGlucoseDto[]> ReadGlucoseAsync(ClockFace clockFace)
     {
         var held = await HttpContext.ReadAsOwnerAsync(_members, _tenant.TenantId, clockFace, HttpContext.RequestAborted);
@@ -158,31 +191,54 @@ public class ClockFacesController : ControllerBase
             return [];
         }
 
-        // This response has no quality flag, so select trusted readings before applying the limit.
-        // The newest drives the value/trend; the previous is a delta fallback.
-        var readings = await _sensorGlucoseRepository.GetForEntriesAsync(
-            from: null, to: null, device: null, source: null,
-            limit: 2, offset: 0, descending: true, ct: HttpContext.RequestAborted,
-            streams: GlucoseStreams.Canonical);
+        var now = _time.GetUtcNow().UtcDateTime;
+        var newest = await _canonicalGlucose.GetPrimaryAsync(now, HttpContext.RequestAborted)
+            ?? (await _sensorGlucoseRepository.GetAsync(
+            from: null, to: DeviceClockSkew.LatestCredible(now),
+            device: null, source: null,
+            limit: 1, offset: 0, descending: true, ct: HttpContext.RequestAborted,
+            streams: GlucoseStreams.Canonical)).FirstOrDefault();
 
-        return readings.Select(r => new ClockGlucoseDto
+        if (newest is null)
         {
-            Mills = r.Mills,
-            Mgdl = r.Mgdl,
-            Direction = r.Direction?.ToString(),
-            Delta = r.Delta,
-            DataSource = r.DataSource,
-        }).ToArray();
+            return [];
+        }
+
+        var mayReadAlertRules = Scope.Satisfies(ClockFaceReadScopes.Served(clockFace.Config, held), Scope.AlertsRead);
+        var status = await _statusClassifier.ClassifyForReaderAsync(
+            _alertRepository, _categoryReadContext, mayReadAlertRules, newest.Mgdl, newest.Timestamp,
+            _time.GetUtcNow().UtcDateTime, _logger, HttpContext.RequestAborted);
+
+        return
+        [
+            new ClockGlucoseDto
+            {
+                Mills = newest.Mills,
+                ServerMills = _time.GetUtcNow().ToUnixTimeMilliseconds(),
+                Mgdl = newest.Mgdl,
+                Direction = newest.Direction?.ToString(),
+                Delta = await CurrentGlucoseChange.ForAsync(
+                    newest, _canonicalGlucose, _logger, HttpContext.RequestAborted),
+                DataSource = newest.DataSource,
+                Status = status,
+                OutsideSensorRange = newest.OutsideSensorRange,
+            },
+        ];
     }
 
     /// <summary>
     /// List all clock faces for the current user
     /// </summary>
+    /// <remarks>
+    /// A session lists the faces, and so does an app the person approved to read glucose, as the desktop app
+    /// does to show one. Another token does not.
+    /// </remarks>
     /// <returns>List of clock faces</returns>
     [HttpGet]
     [RemoteQuery]
     [Authorize]
     [ProducesResponseType(typeof(ClockFaceListItem[]), 200)]
+    [ProducesResponseType(403)]
     public async Task<ActionResult<ClockFaceListItem[]>> List()
     {
         if (HttpContext.GetSubjectIdString() is not { } userId)
@@ -190,10 +246,21 @@ public class ClockFacesController : ControllerBase
             return Ok(Array.Empty<ClockFaceListItem>());
         }
 
+        if (!MayListFaces())
+            return Forbid();
+
         var clockFaces = await _clockFaceService.GetByUserAsync(userId, HttpContext.RequestAborted);
 
         return Ok(clockFaces.ToArray());
     }
+
+    private bool MayListFaces() => HttpContext.GetAuthContext() switch
+    {
+        { AuthType: AuthType.PlatformAccess } => true,
+        { AuthType: AuthType.OAuthAccessToken, ClientId: not null } => HttpContext.HasScope(Scope.GlucoseRead),
+        { AuthType: var authType } => SessionCredentials.IsSession(authType),
+        null => false,
+    };
 
     /// <summary>
     /// The layout a new face starts from, with the current user's units and time format
@@ -223,6 +290,7 @@ public class ClockFacesController : ControllerBase
     [RequestSizeLimit(MaxBodyBytes)]
     [Authorize]
     [RequireScope(Scope.SharingManage)]
+    [RequireInteractiveSession]
     [ProducesResponseType(typeof(ClockFace), 201)]
     [ScopeDecidedBy(typeof(ClockFacesController), nameof(ReadsWithoutScope))]
     [ProducesResponseType(400)]
@@ -240,7 +308,7 @@ public class ClockFacesController : ControllerBase
             return this.BadRequestProblem("Name is required");
         }
 
-        if (request.Config?.Validate() is { } configError)
+        if (request.Config?.ValidateForSave() is { } configError)
         {
             return this.BadRequestProblem(configError);
         }
@@ -279,7 +347,7 @@ public class ClockFacesController : ControllerBase
             return Unauthorized();
         }
 
-        if (request.Config?.Validate() is { } configError)
+        if (request.Config?.ValidateForSave() is { } configError)
         {
             return this.BadRequestProblem(configError);
         }

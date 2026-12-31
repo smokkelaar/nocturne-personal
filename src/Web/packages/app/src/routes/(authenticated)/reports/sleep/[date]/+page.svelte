@@ -1,8 +1,10 @@
 <script lang="ts">
+  import SensorRangeNote from "#lib/components/reports/SensorRangeNote.svelte";
   import { SleepScoreSource } from "#lib/api/index.js";
   import { page } from "$app/state";
   import { resolve } from "$app/paths";
   import { getSingleNightByDate } from "#lib/api/generated/sleepReports.generated.remote.js";
+  import { documentAnswers } from "#lib/reports/document-answers.svelte.js";
   import { contextResource } from "#lib/hooks/resource-context.svelte.js";
   import { Card, CardContent, CardHeader, CardTitle } from "#lib/components/ui/card/index.js";
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
@@ -14,12 +16,22 @@
   import BiometricsCard from "#lib/components/reports/sleep/single-night/BiometricsCard.svelte";
   import OvernightLowsCard from "#lib/components/reports/sleep/single-night/OvernightLowsCard.svelte";
   import { formatMinutesDuration } from "#lib/utils/duration.svelte.js";
-  import { bg, bgLabel, formatLocale, time, toDate } from "#lib/utils/formatting.js";
+  import {
+    bgLabel,
+    formatLocale,
+    time,
+    toDate,
+    bgText,
+    percentFigure,
+  } from "#lib/utils/formatting.js";
   import { setReportPrintMeta } from "#lib/components/reports/print/report-print.svelte.js";
 
   const date = $derived(page.params.date ?? "");
 
-  const nightResource = contextResource(() => getSingleNightByDate(date), {
+  const readNight = documentAnswers().over("getSingleNightByDate", ({ date }: { date: string }) =>
+    getSingleNightByDate(date)
+  );
+  const nightResource = contextResource(() => readNight({ date }), {
     errorTitle: "Error loading night report",
   });
 
@@ -30,7 +42,12 @@
 
   const formatNightDate = (options: Intl.DateTimeFormatOptions) =>
     startTime
-      ? new Intl.DateTimeFormat(formatLocale(), { weekday: "long", month: "long", day: "numeric", ...options }).format(startTime)
+      ? new Intl.DateTimeFormat(formatLocale(), {
+          weekday: "long",
+          month: "long",
+          day: "numeric",
+          ...options,
+        }).format(startTime)
       : "";
   const dateDisplay = $derived(formatNightDate({}));
   // Paper is read away from the app's own date context, so its period names the year.
@@ -54,7 +71,9 @@
     period: printedDate && timeSpan ? { label: `${printedDate}, ${timeSpan}` } : undefined,
   }));
 
-  const scoreBadgeLabel = $derived(report?.scoreSource === SleepScoreSource.Device ? "Device" : "Estimated");
+  const scoreBadgeLabel = $derived(
+    report?.scoreSource === SleepScoreSource.Device ? "Device" : "Estimated"
+  );
 
   const timeAsleepMinutes = $derived.by(() => {
     const b = report?.stageBreakdown;
@@ -66,13 +85,20 @@
   const figures = $derived.by((): Figure[] => {
     const list: Figure[] = [];
     if (report?.score != null) {
-      list.push({ label: "Sleep score", value: Math.round(report.score).toString(), note: scoreBadgeLabel });
+      list.push({
+        label: "Sleep score",
+        value: Math.round(report.score).toString(),
+        note: scoreBadgeLabel,
+      });
     }
     if (timeAsleepMinutes != null) {
       list.push({ label: "Time asleep", value: formatMinutesDuration(timeAsleepMinutes) });
     }
     if (session?.efficiency != null) {
-      list.push({ label: "Efficiency", value: Math.round(session.efficiency).toString(), unit: "%" });
+      list.push({
+        label: "Efficiency",
+        value: percentFigure(session.efficiency, 0),
+      });
     }
     return list;
   });
@@ -104,7 +130,7 @@
       {#if timeSpan}
         <!-- The printed header's period already carries the time span. -->
         <p class="text-muted-foreground tabular-nums">
-          <span class="print:hidden">{timeSpan} · </span>{subtitleDetail}
+          <span class="print:hidden">{timeSpan} ·</span>{subtitleDetail}
         </p>
       {/if}
     </div>
@@ -140,8 +166,10 @@
               <TIRStackedChart percentages={tirPercentages} />
             </div>
             <p class="text-center text-sm text-muted-foreground tabular-nums">
-              Mean {bg(report.overnightTir?.meanBg ?? 0)} {bgLabel()}
+              Mean {bgText(report.overnightTir?.meanBg ?? 0)}
+              {bgLabel()}
             </p>
+            <SensorRangeNote share={report.overnightTir?.outsideSensorRange} class="text-center" />
           {:else}
             <p class="text-sm text-muted-foreground">No CGM data overlapped this session</p>
           {/if}

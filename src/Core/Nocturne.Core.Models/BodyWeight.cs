@@ -24,7 +24,7 @@ public class BodyWeight : ProcessableDocumentBase
 
     /// <summary>Body weight in kilograms.</summary>
     [JsonPropertyName("weightKg")]
-    public decimal WeightKg { get; set; }
+    public required decimal WeightKg { get; set; }
 
     /// <summary>Body fat percentage (0-100).</summary>
     [JsonPropertyName("bodyFatPercent")]
@@ -36,11 +36,9 @@ public class BodyWeight : ProcessableDocumentBase
 
     /// <summary>Device identifier that recorded this measurement.</summary>
     [JsonPropertyName("device")]
-    [Sanitizable]
     public string? Device { get; set; }
 
     [JsonPropertyName("enteredBy")]
-    [Sanitizable]
     public string? EnteredBy { get; set; }
 
     /// <summary>

@@ -1,7 +1,5 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
-  import { ArtworkHero } from "water-ui";
-  import { DOCS_HERO } from "#lib/data/docs-artwork.js";
   import ArrowRight from "@lucide/svelte/icons/arrow-right";
   import SystemRequirements from "#lib/components/docs/SystemRequirements.svelte";
   import { track } from "#lib/analytics.js";
@@ -23,6 +21,13 @@
       desc: "Do the same steps by hand with Docker Compose. Use this guide for your own reverse proxy or a host directory for the database.",
     },
     {
+      id: "podman",
+      href: resolve("/docs/[...slug]", { slug: "installation/podman" }),
+      logo: "/logos/podman.svg",
+      title: "Podman",
+      desc: "Run the Docker Compose bundle on Podman, with or without root.",
+    },
+    {
       id: "portainer",
       href: resolve("/docs/installation/portainer"),
       logo: "/logos/portainer.jpg",
@@ -35,6 +40,20 @@
       logo: "/logos/oracle.svg",
       title: "Oracle Cloud",
       desc: "No server yet? One command in the browser makes a free one and runs the install script on it. No SSH or Docker knowledge needed.",
+    },
+    {
+      id: "proxmox",
+      href: resolve("/docs/[...slug]", { slug: "installation/proxmox" }),
+      logo: "/logos/proxmox.svg",
+      title: "Proxmox VE",
+      desc: "One command in the shell of a Proxmox VE node makes a container and installs Nocturne in it. Run the command again to update or repair it.",
+    },
+    {
+      id: "home-assistant",
+      href: resolve("/docs/[...slug]", { slug: "installation/home-assistant" }),
+      logo: "/logos/home-assistant.png",
+      title: "Home Assistant",
+      desc: "Install Nocturne as an app on Home Assistant OS. Home Assistant backups include its data.",
     },
     {
       id: "byo-postgres",
@@ -51,25 +70,14 @@
       desc: "Terminate TLS with nginx, Traefik, or an existing edge instead of the bundled Caddy. Covers the forwarded headers Nocturne requires.",
     },
   ];
-
-    const hero = DOCS_HERO["installation"];
 </script>
 
 <div class="max-w-3xl">
-  <ArtworkHero
-        artwork={hero.artwork}
-        palette={hero.palette}
-        motion="auto"
-        autoplay="once"
-        size={400}
-        wrap={hero.wrap ?? true}
-    />
   <h1 class="text-4xl font-bold tracking-tight mb-4">Installation guide</h1>
   <p class="text-lg text-muted-foreground mb-8">
-    These guides are for when you run Nocturne on your own server. If you have a
-    Linux server, use the install script. The other guides are for
-    a server that you do not have yet, or for a setup that you manage yourself. All
-    methods use the same Docker images and configuration.
+    These guides are for when you run Nocturne on your own server. If you have a Linux server, use
+    the install script. The other guides are for a server that you do not have yet, or for a setup
+    that you manage yourself. All methods use the same Docker images and configuration.
   </p>
 
   <HostingPicker current="self-host" />
@@ -81,15 +89,31 @@
   <ul class="not-prose m-0 p-0 list-none border-t border-border">
     {#each PLATFORMS as platform (platform.title)}
       <li class="border-b border-border">
-        <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- platform.href is resolve()d in PLATFORMS -->
-        <a href={platform.href} onclick={() => track("Install Platform", { platform: platform.id })} class="group flex items-start gap-4 py-5 no-underline text-inherit">
-          <img src={platform.logo} alt="" class="size-8 rounded-md object-contain shrink-0 mt-0.5" />
+        <!-- eslint-disable svelte/no-navigation-without-resolve -- platform.href is resolve()d in PLATFORMS -->
+        <a
+          href={platform.href}
+          onclick={() => track("Install Platform", { platform: platform.id })}
+          class="group flex items-start gap-4 py-5 no-underline text-inherit"
+        >
+          <img
+            src={platform.logo}
+            alt=""
+            class="size-8 rounded-md object-contain shrink-0 mt-0.5"
+          />
           <div class="flex-1">
-            <h3 class="text-lg font-semibold text-foreground m-0 mb-1 group-hover:underline underline-offset-4">{platform.title}</h3>
+            <h3
+              class="text-lg font-semibold text-foreground m-0 mb-1 group-hover:underline underline-offset-4"
+            >
+              {platform.title}
+            </h3>
             <p class="text-sm text-muted-foreground m-0">{platform.desc}</p>
           </div>
-          <ArrowRight class="size-5 mt-1 text-muted-foreground group-hover:text-foreground transition-colors" aria-hidden="true" />
+          <ArrowRight
+            class="size-5 mt-1 text-muted-foreground group-hover:text-foreground transition-colors"
+            aria-hidden="true"
+          />
         </a>
+        <!-- eslint-enable svelte/no-navigation-without-resolve -->
       </li>
     {/each}
   </ul>
@@ -97,23 +121,50 @@
     Guides for GCP, Azure, Heroku, and other cloud platforms are coming soon.
   </p>
 
+  <h2 class="text-2xl font-bold mt-12 mb-4">What the server sends to the project</h2>
+  <p class="text-muted-foreground mb-4">
+    Once a day, the server sends a small
+    <a
+      href={resolve("/docs/[...slug]", { slug: "usage-report" })}
+      class="text-primary hover:underline"
+    >
+      usage report
+    </a>
+    to the Nocturne project. It has no health data and no personal data. You can opt out of usage
+    tracking on the Administration page. The version of the server and its number of active sites
+    are always sent.
+  </p>
+
+  <h2 class="text-2xl font-bold mt-12 mb-4">After the installation</h2>
+  <ul class="list-disc list-inside space-y-2 text-muted-foreground mb-4">
+    <li>
+      <a href={resolve("/docs/installation/lost-env-file")} class="text-primary hover:underline">
+        Lost the .env file
+      </a>: make new keys and passwords, and set them in your database.
+    </li>
+    <li>
+      <a href={resolve("/docs/installation/move-server")} class="text-primary hover:underline">
+        Move to another server
+      </a>: move Nocturne to new hardware with all of its data.
+    </li>
+  </ul>
+
   <h2 class="text-2xl font-bold mt-12 mb-4">Platform notes</h2>
 
   <h3 class="text-xl font-semibold mt-6 mb-3">Linux (Ubuntu/Debian)</h3>
   <p class="text-muted-foreground mb-4">
-    Install Docker using the official repository for the latest version. Both
-    x86_64 and ARM64 architectures are supported.
+    Install Docker using the official repository for the latest version. Both x86_64 and ARM64
+    architectures are supported.
   </p>
 
   <h3 class="text-xl font-semibold mt-6 mb-3">Raspberry Pi</h3>
   <p class="text-muted-foreground mb-4">
-    Nocturne supports ARM64 architecture. Use Raspberry Pi 4 or newer with
-    64-bit Raspberry Pi OS.
+    Nocturne supports ARM64 architecture. Use Raspberry Pi 4 or newer with 64-bit Raspberry Pi OS.
   </p>
 
   <h3 class="text-xl font-semibold mt-6 mb-3">Windows / macOS</h3>
   <p class="text-muted-foreground mb-4">
-    Use Docker Desktop with WSL2 backend (Windows) or the native Docker Desktop
-    (macOS). Both Intel and Apple Silicon Macs are supported.
+    Use Docker Desktop with WSL2 backend (Windows) or the native Docker Desktop (macOS). Both Intel
+    and Apple Silicon Macs are supported.
   </p>
 </div>

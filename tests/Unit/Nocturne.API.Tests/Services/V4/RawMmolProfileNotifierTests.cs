@@ -9,6 +9,7 @@ using Nocturne.API.Services.NotificationTemplates;
 using Nocturne.API.Services.Realtime;
 using Nocturne.Tests.Shared.Logging;
 using Nocturne.API.Services.V4;
+using Nocturne.API.Tests.Services.Notifications;
 using Nocturne.Core.Contracts.Identity;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Contracts.Notifications;
@@ -30,6 +31,7 @@ public class RawMmolProfileNotifierTests : IDisposable
 
     private static readonly Guid TenantId = Guid.CreateVersion7();
     private static readonly Guid OtherTenantId = Guid.CreateVersion7();
+    private static readonly NotificationTemplateRegistry Templates = new NotificationTemplateRegistry().AddBuiltInTemplates();
 
     private readonly NocturneDbContext _db = TestDbContextFactory.CreateInMemoryContext();
     private readonly Mock<IRawMmolProfileDetector> _detector = new();
@@ -56,8 +58,15 @@ public class RawMmolProfileNotifierTests : IDisposable
             .AddScoped<IInAppNotificationService>(sp => new InAppNotificationService(
                 sp.GetRequiredService<IInAppNotificationRepository>(),
                 Mock.Of<ISignalRBroadcastService>(),
-                new NotificationTemplateRegistry().AddBuiltInTemplates(),
-                [],
+                Templates,
+                new NotificationBell(
+                    new NotificationBellMuteRepository(contexts),
+                    Templates,
+                    sp.GetRequiredService<IInAppNotificationRepository>(),
+                    Mock.Of<ISignalRBroadcastService>(),
+                    NullLogger<NotificationBell>.Instance),
+                DeviceText.New(),
+                new NotificationActionHandlerTable([]),
                 NullLogger<InAppNotificationService>.Instance))
             .BuildServiceProvider();
 
@@ -75,7 +84,9 @@ public class RawMmolProfileNotifierTests : IDisposable
 
     private static RawMmolSchedule Schedule() => new()
     {
-        Kind = RawMmolScheduleKind.TargetRange, Id = Guid.CreateVersion7(), ProfileName = "Default",
+        Kind = RawMmolScheduleKind.TargetRange,
+        Id = Guid.CreateVersion7(),
+        ProfileName = "Default",
         Reason = RawMmolReason.TargetInMmolBand,
     };
 

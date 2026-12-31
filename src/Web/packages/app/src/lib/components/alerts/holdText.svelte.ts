@@ -1,4 +1,5 @@
-import type { AlertHold } from "@nocturne/api-client";
+import type { AlertHold, AlertHoldBack } from "@nocturne/api-client";
+import { unnamedLabel } from "./alert-labels.svelte";
 import { formatDateTimeCompact } from "#lib/utils/formatting.js";
 
 /** The facts the engine names a held rule's missing data by. */
@@ -22,9 +23,17 @@ export const KNOWN_FACTS = [
   "aps_determination",
   "target_range",
   "glucose_series",
+  "fluid",
 ] as const;
 
-export const KNOWN_REASONS = ["absent", "stale", "ahead_of_clock", "unrecognised", "inexact", "sensor_not_ok"] as const;
+export const KNOWN_REASONS = [
+  "absent",
+  "stale",
+  "ahead_of_clock",
+  "unrecognised",
+  "inexact",
+  "sensor_not_ok",
+] as const;
 
 type KnownFact = (typeof KNOWN_FACTS)[number];
 type KnownReason = (typeof KNOWN_REASONS)[number];
@@ -48,7 +57,7 @@ function factName(fact: KnownFact): string {
     case "transmitter":
       return "Transmitter data";
     case "state_spans":
-      return "Pump mode and override data";
+      return "Pump mode, override and other state data";
     case "device_ages":
       return "Site and sensor change data";
     case "trackers":
@@ -69,6 +78,8 @@ function factName(fact: KnownFact): string {
       return "Target range";
     case "glucose_series":
       return "Recent glucose readings";
+    case "fluid":
+      return "Fluid data";
     default: {
       const unhandled: never = fact;
       return unhandled;
@@ -103,8 +114,10 @@ function reasonText(reason: KnownReason): string {
   }
 }
 
-const isKnownFact = (fact: string): fact is KnownFact => KNOWN_FACTS.some((known) => known === fact);
-const isKnownReason = (reason: string): reason is KnownReason => KNOWN_REASONS.some((known) => known === reason);
+const isKnownFact = (fact: string): fact is KnownFact =>
+  KNOWN_FACTS.some((known) => known === fact);
+const isKnownReason = (reason: string): reason is KnownReason =>
+  KNOWN_REASONS.some((known) => known === reason);
 
 /** A fact by name; one this build does not know, as the API sent it. */
 export function heldFactName(fact: string | undefined): string {
@@ -128,6 +141,14 @@ export function holdSinceText(hold: AlertHold): string {
   return hold.since
     ? `Waiting for usable data since ${formatDateTimeCompact(hold.since)}.`
     : "Waiting for usable data.";
+}
+
+/** "Held back by “Low” since …": the rule would alert if it did not wait for that alert. */
+export function heldBackText(holdBack: AlertHoldBack): string {
+  const name = holdBack.name || unnamedLabel();
+  return holdBack.since
+    ? `Held back by "${name}" since ${formatDateTimeCompact(holdBack.since)}.`
+    : `Held back by "${name}".`;
 }
 
 export function heldOpenText(): string {

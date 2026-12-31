@@ -9,13 +9,20 @@ using Nocturne.Core.Models.V4;
 public class CobResult
 {
     public double Cob { get; set; }
-    public double? Activity { get; set; }
     public string? Source { get; set; }
     public string? Device { get; set; }
 
     /// <summary>Whether <see cref="Cob"/> is a device's own total rather than a calculation, zero included.</summary>
     [JsonIgnore]
     public bool ReportedByDevice { get; set; }
+
+    /// <inheritdoc cref="IobResult.DeviceAlgorithm"/>
+    [JsonIgnore]
+    public AidAlgorithm? DeviceAlgorithm { get; set; }
+
+    /// <inheritdoc cref="IobResult.DeviceHoldsUntil"/>
+    [JsonIgnore]
+    public long? DeviceHoldsUntil { get; set; }
 
     public long? Mills { get; set; }
 
@@ -29,7 +36,6 @@ public class CobResult
     public double? CarbsHr { get; set; }
     public double? RawCarbImpact { get; set; }
     public CarbIntake? LastCarbs { get; set; }
-    public CobResult? TreatmentCOB { get; set; }
 }
 
 /// <summary>

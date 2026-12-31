@@ -11,6 +11,7 @@
   import { CompletionReason, TrackerCategory } from "#lib/api/index.js";
   import * as trackersRemote from "#lib/api/generated/trackers.generated.remote.js";
   import { useToastSubmission } from "#lib/forms/index.js";
+  import { completionReasonLabel, completionReasonsFor } from "./completion-reasons.svelte";
 
   interface TrackerCompletionDialogProps {
     open: boolean;
@@ -20,7 +21,10 @@
     category?: TrackerCategory;
     /** Definition ID for "Start Another" functionality */
     definitionId?: string;
-    /** Default date/time for completion (Date object or YYYY-MM-DD string). If not provided, defaults to now. */
+    /**
+     * Default date/time for completion (Date object or YYYY-MM-DD string). If not provided,
+     * defaults to now.
+     */
     defaultCompletedAt?: Date | string;
     onClose: () => void;
     onComplete?: () => void;
@@ -29,7 +33,7 @@
   let {
     open = $bindable(false),
     instanceId,
-    instanceName = "tracker",
+    instanceName,
     category,
     definitionId,
     defaultCompletedAt,
@@ -44,9 +48,7 @@
   const submission = useToastSubmission("Failed to complete tracker");
 
   // Get default completion reason based on tracker category
-  function getDefaultReasonForCategory(
-    cat?: TrackerCategory
-  ): CompletionReason {
+  function getDefaultReasonForCategory(cat?: TrackerCategory): CompletionReason {
     switch (cat) {
       case TrackerCategory.Reservoir:
         return CompletionReason.Refilled;
@@ -69,71 +71,8 @@
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
   }
 
-  // Completion reason labels
-  const completionReasonLabels: Record<CompletionReason, string> = {
-    [CompletionReason.Completed]: "Completed",
-    [CompletionReason.Expired]: "Expired",
-    [CompletionReason.Other]: "Other",
-    [CompletionReason.Failed]: "Failed",
-    [CompletionReason.FellOff]: "Fell off",
-    [CompletionReason.ReplacedEarly]: "Replaced early",
-    [CompletionReason.Empty]: "Empty",
-    [CompletionReason.Refilled]: "Refilled",
-    [CompletionReason.Attended]: "Attended",
-    [CompletionReason.Rescheduled]: "Rescheduled",
-    [CompletionReason.Cancelled]: "Canceled",
-    [CompletionReason.Missed]: "Missed",
-  };
-
-  // General reasons available to all categories
-  const generalReasons: CompletionReason[] = [
-    CompletionReason.Completed,
-    CompletionReason.Failed,
-    CompletionReason.Expired,
-    CompletionReason.Other,
-  ];
-
-  // Category-specific reasons
-  const consumableReasons: CompletionReason[] = [
-    CompletionReason.FellOff,
-    CompletionReason.ReplacedEarly,
-  ];
-
-  const reservoirReasons: CompletionReason[] = [
-    CompletionReason.Empty,
-    CompletionReason.Refilled,
-  ];
-
-  const appointmentReasons: CompletionReason[] = [
-    CompletionReason.Attended,
-    CompletionReason.Rescheduled,
-    CompletionReason.Cancelled,
-    CompletionReason.Missed,
-  ];
-
-  // Get available completion reasons based on tracker category
-  function getReasonsForCategory(cat?: TrackerCategory): CompletionReason[] {
-    switch (cat) {
-      case TrackerCategory.Reservoir:
-        return [...reservoirReasons, ...generalReasons];
-      case TrackerCategory.Appointment:
-        return [...appointmentReasons, ...generalReasons];
-      case TrackerCategory.Sensor:
-      case TrackerCategory.Cannula:
-      case TrackerCategory.Consumable:
-        return [...consumableReasons, ...generalReasons];
-      case TrackerCategory.Pod:
-        return [...consumableReasons, CompletionReason.Empty, ...generalReasons];
-      case TrackerCategory.Reminder:
-      case TrackerCategory.Custom:
-      case TrackerCategory.Battery:
-      default:
-        return generalReasons;
-    }
-  }
-
   // Reactive list of available reasons based on category
-  let availableReasons = $derived(getReasonsForCategory(category));
+  let availableReasons = $derived(completionReasonsFor(category));
 
   // Get default date for completion
   function getDefaultDate(): Date {
@@ -189,7 +128,13 @@
 <Dialog.Root bind:open>
   <Dialog.Content data-testid="tracker-completion-dialog">
     <Dialog.Header>
-      <Dialog.Title>Complete {instanceName}</Dialog.Title>
+      <Dialog.Title>
+        {#if instanceName}
+          Complete {instanceName}
+        {:else}
+          Complete tracker
+        {/if}
+      </Dialog.Title>
       <Dialog.Description>
         Mark this tracker as complete with an optional reason and notes.
       </Dialog.Description>
@@ -197,21 +142,17 @@
     <div class="space-y-4 py-4">
       <div class="space-y-2">
         <Label for="completedAt">Completed at</Label>
-        <Input
-          id="completedAt"
-          type="datetime-local"
-          bind:value={completedAt}
-        />
+        <Input id="completedAt" type="datetime-local" bind:value={completedAt} />
       </div>
       <div class="space-y-2">
         <Label for="reason">Completion reason</Label>
         <Select.Root type="single" bind:value={completionReason}>
           <Select.Trigger>
-            {completionReasonLabels[completionReason]}
+            {completionReasonLabel(completionReason)}
           </Select.Trigger>
           <Select.Content>
             {#each availableReasons as reason (reason)}
-              <Select.Item value={reason} label={completionReasonLabels[reason]} />
+              <Select.Item value={reason} label={completionReasonLabel(reason)} />
             {/each}
           </Select.Content>
         </Select.Root>
@@ -221,22 +162,24 @@
         <TextareaAutosize
           id="completionNotes"
           bind:value={completionNotes}
-          placeholder="e.g., Sensor error E2 on day 8"
+          placeholder="For example, sensor error E2 on day 8"
         />
       </div>
       {#if definitionId}
         <div class="flex items-center gap-2">
           <Checkbox id="startAnother" bind:checked={startAnother} />
           <Label for="startAnother" variant="option" class="cursor-pointer">
-            Start another {instanceName} after completion
+            {#if instanceName}
+              Start another {instanceName} after completion
+            {:else}
+              Start another tracker after completion
+            {/if}
           </Label>
         </div>
       {/if}
     </div>
     <Dialog.Footer>
-      <Button variant="outline" onclick={handleClose} disabled={submission.busy}>
-        Cancel
-      </Button>
+      <Button variant="outline" onclick={handleClose} disabled={submission.busy}>Cancel</Button>
       <Button onclick={handleComplete} disabled={submission.busy}>
         <Check class="h-4 w-4 mr-2" />
         Complete

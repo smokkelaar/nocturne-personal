@@ -21,7 +21,6 @@ public class Settings : ProcessableDocumentBase
     /// </summary>
     [JsonIgnore]
     [Required]
-    [Sanitizable]
     public string Key { get; set; } = string.Empty;
 
     /// <summary>
@@ -111,7 +110,6 @@ public class Settings : ProcessableDocumentBase
     /// User that created or last modified this setting
     /// </summary>
     [JsonPropertyName("enteredBy")]
-    [Sanitizable]
     public string? EnteredBy { get; set; }
 
     [JsonPropertyName("version")]
@@ -121,10 +119,10 @@ public class Settings : ProcessableDocumentBase
     /// Whether this setting is currently active/enabled
     /// </summary>
     [JsonPropertyName("isActive")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public bool IsActive { get; set; } = true;
 
     [JsonPropertyName("notes")]
-    [Sanitizable]
     public string? Notes { get; set; }
 
     /// <summary>

@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using Nocturne.Core.Constants;
+using Nocturne.Core.Models;
 
 namespace Nocturne.Infrastructure.Data.Entities.V4;
 
@@ -10,8 +11,14 @@ namespace Nocturne.Infrastructure.Data.Entities.V4;
 /// </summary>
 [Table("profile_activations")]
 public class ProfileActivationEntity
-    : V4TimeSeriesEntityBase, ISyncDedupable, IDeviceAttributedEntity, IUpstreamFingerprinted, IWriteBackSent
+    : V4TimeSeriesEntityBase, ISyncDedupable, IDeviceLinkedEntity, IDeviceAttributedEntity, IUpstreamFingerprinted, IWriteBackSent, IWireHashedKey
 {
+    /// <inheritdoc />
+    [AuditIgnored]
+    [Column("legacy_id_hash")]
+    [MaxLength(MongoObjectId.Length)]
+    public string? LegacyIdHash { get; set; }
+
     /// <inheritdoc />
     [AuditIgnored]
     [Column("written_live")]
@@ -56,7 +63,7 @@ public class ProfileActivationEntity
     public bool SnapshotIsCustomized { get; set; }
 
     [Column("entered_by")]
-    [MaxLength(256)]
+    [MaxLength(ColumnLengths.ProfileActivation.EnteredBy)]
     [FitToColumn]
     public string? EnteredBy { get; set; }
 

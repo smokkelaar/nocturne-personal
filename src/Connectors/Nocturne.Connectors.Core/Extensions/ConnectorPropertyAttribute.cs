@@ -111,6 +111,12 @@ public class ConnectorPropertyAttribute : Attribute
     public bool SendsRecords { get; set; }
 
     /// <summary>
+    ///     The name of the secret property this property does nothing without. A form says so when this
+    ///     property is on and that secret is not stored.
+    /// </summary>
+    public string? NeedsSecret { get; set; }
+
+    /// <summary>
     ///     Whether the connector sends this value in a request header, which holds it to
     ///     <see cref="Utilities.ConnectorHeaderValue"/>.
     /// </summary>
@@ -123,6 +129,14 @@ public class ConnectorPropertyAttribute : Attribute
     ///     refuses it.
     /// </summary>
     public bool TrimmedWhenBound { get; set; }
+
+    /// <summary>
+    ///     Whether the connector, given a blank address here, uses another address the tenant named. A
+    ///     stored address Nocturne cannot read is then read as blank. Without it the connector stops
+    ///     (<see cref="Models.BaseConnectorConfiguration.UnreadableAddresses"/>), because a blank can
+    ///     send it to a host the tenant did not name.
+    /// </summary>
+    public bool BlankFallsBackToTenantAddress { get; set; }
 
     public string GetKeyName() => Key.ToString();
 

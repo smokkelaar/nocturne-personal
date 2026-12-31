@@ -48,7 +48,11 @@
 
   const qrCode = $derived(
     open
-      ? QRCode.toDataURL(link, { width: 240, margin: 2, color: { dark: "#000000", light: "#ffffff" } })
+      ? QRCode.toDataURL(link, {
+          width: 240,
+          margin: 2,
+          color: { dark: "#000000", light: "#ffffff" },
+        })
       : null
   );
 
@@ -75,7 +79,10 @@
       <li>A person at the screen cannot stop the alert.</li>
     {/if}
     {#if face.allowMarkSeen}
-      <li>A person can select Seen. This records that the clock saw the alert. It does not stop the alert.</li>
+      <li>
+        A person can select Seen. This records that the clock saw the alert. It does not stop the
+        alert.
+      </li>
     {/if}
     {#if canAcknowledge}
       <li>
@@ -90,12 +97,11 @@
         {#if snoozeMinutes === null}
           A person can hold a button to snooze the alert.
         {:else}
-          A person can hold a button to snooze the alert for {minutesText(
-            snoozeMinutes
-          )} for each press.
+          A person can hold a button to snooze the alert for {minutesText(snoozeMinutes)} for each
+          press.
         {/if}
-        Nocturne can make the snooze longer while glucose goes back to range. Urgent alerts cannot be
-        snoozed.
+        Nocturne can make the snooze longer while glucose goes back to range. Urgent alerts cannot
+        be snoozed.
       </li>
     {:else if face.allowSnooze && snoozeOff}
       <li>The clock does not offer snooze now. {snoozeOff}</li>
@@ -108,7 +114,10 @@
 {/snippet}
 
 <Dialog.Root {open} {onOpenChange}>
-  <Dialog.Content class="max-h-[90dvh] overflow-y-auto sm:max-w-lg" data-testid="clock-screen-setup">
+  <Dialog.Content
+    class="max-h-[90dvh] overflow-y-auto sm:max-w-lg"
+    data-testid="clock-screen-setup"
+  >
     <Dialog.Header>
       <Dialog.Title>Set up a screen</Dialog.Title>
       <Dialog.Description>Open this on the device. It does not need to sign in.</Dialog.Description>
@@ -137,12 +146,12 @@
           <h3 class="font-medium">What the screen shows</h3>
           <p class="text-muted-foreground">
             {#if faceName}
-              The screen shows the clock face "{faceName}" with live data.
+              The screen shows the clock "{faceName}" with live data.
             {:else}
-              The screen shows this clock face with live data.
+              The screen shows this clock with live data.
             {/if}
             {#if showsAlerts}
-              It also shows the alerts that fire.
+              It also shows each active alert.
             {:else}
               It does not show alerts.
             {/if}
@@ -178,20 +187,20 @@
         <section class="space-y-1">
           <h3 class="font-medium">How to stop it</h3>
           <p class="text-muted-foreground">
-            To stop all screens, delete this clock face. The link then stops working. In about one
+            To stop all screens, delete this clock. The link then stops working. In about one
             minute, each open screen shows that the clock cannot be found.
           </p>
           {#if showsAlerts}
             <p class="text-muted-foreground">
-              To stop the alerts on the screen, clear "Show firing alerts" in the display settings
-              of the clock face.
+              To stop the alerts on the screen, clear "Show active alerts" in the display settings
+              of the clock.
             </p>
           {/if}
         </section>
       </div>
     {:else if settingsFailed}
       <p class="text-sm text-muted-foreground" data-testid="clock-screen-setup-settings-failed">
-        Could not read the settings of this clock face. Close this window and try again.
+        Could not read the settings of this clock. Close this window and try again.
       </p>
     {:else}
       <div class="flex justify-center py-2">

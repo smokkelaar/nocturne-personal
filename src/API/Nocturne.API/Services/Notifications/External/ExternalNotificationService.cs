@@ -1,3 +1,4 @@
+using Nocturne.Core.Contracts.Auth;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Contracts.Notifications;
 using Nocturne.Core.Contracts.Repositories;
@@ -13,14 +14,20 @@ namespace Nocturne.API.Services.Notifications.External;
 /// withdraws them. The operator and connected apps both send through here.
 /// </summary>
 /// <remarks>
-/// A notice is always <see cref="NotificationUrgency.Info"/> and
-/// <see cref="NotificationCategory.Informational"/>, so <c>DeviceNotificationMirror.Qualifies</c>
-/// never mirrors it to a device: it stays in the tray, with no banner and no push. Its only actions
-/// are <c>navigate</c>, when it has a link, and <c>dismiss</c>, which the notification service runs
-/// as built-in archives because no handler is registered for its type.
+/// A notice is <see cref="NotificationUrgency.Info"/> and
+/// <see cref="NotificationCategory.Informational"/>, which <c>DeviceNotificationMirror.Qualifies</c>
+/// does not mirror to a device: it stays in the tray, with no banner and no push. The one exception
+/// is the operator's <see cref="ExternalNotificationUrgency.Warn"/>, stored as
+/// <see cref="NotificationUrgency.Warn"/> and <see cref="NotificationCategory.Reminder"/>, which the
+/// mirror sends to the member's registered devices like any other notification of that urgency. An
+/// app's notice is always information (<see cref="ExternalNotificationSender.HighestUrgency"/>). The
+/// only actions of a notice are
+/// <c>navigate</c>, when it has a link, and <c>dismiss</c>, which the notification service runs as
+/// built-in archives because no handler is registered for its type.
 /// <para>
 /// Each member's notice is claimed in <see cref="IExternalNotificationLedger"/> before it is created
-/// and the claim is released when creating it fails, so a key reaches a member once.
+/// so a key reaches a member once. A send that fails releases the claims it has not served, and a repeat
+/// of the key serves those of a send that stopped (<see cref="ExternalNotificationLedger.ClaimBound"/>).
 /// </para>
 /// <para>
 /// The notices are written in a <see cref="TenantJobScope"/> for the tenant, which the operator's
@@ -29,13 +36,11 @@ namespace Nocturne.API.Services.Notifications.External;
 /// </remarks>
 public interface IExternalNotificationService
 {
-    /// <param name="sender">Who sends it.</param>
-    /// <param name="tenant">The tenant whose members receive it.</param>
-    /// <param name="request">The notice.</param>
-    /// <param name="grantingSubjectId">
-    /// For an app, the member who granted it: the default audience, and whose owner or administrator
-    /// role allows naming an audience. Null for the operator.
-    /// </param>
+    /// <summary>
+    /// Sends the notice to members of <paramref name="tenant"/>. <paramref name="grantingSubjectId"/> is, for an app,
+    /// the member who granted it: the default audience, and whose owner or administrator role allows naming an
+    /// audience. It is null for the operator.
+    /// </summary>
     Task<ExternalNotificationOutcome<ExternalNotificationSendResult>> SendAsync(
         ExternalNotificationSender sender,
         TenantContext tenant,
@@ -48,10 +53,16 @@ public interface IExternalNotificationService
     /// <see cref="NotificationArchiveReason.Withdrawn"/>. The key stays used: sending it again sends
     /// nothing.
     /// </summary>
+    /// <remarks>
+    /// For an app, <paramref name="grantingSubjectId"/> is the member who granted it, and null for the operator. As
+    /// for a send, only an owner's or an administrator's app reaches the other members' notices; for anyone else's
+    /// they are not there.
+    /// </remarks>
     Task<ExternalNotificationOutcome<ExternalNotificationWithdrawResult>> WithdrawAsync(
         ExternalNotificationSender sender,
         TenantContext tenant,
         string key,
+        Guid? grantingSubjectId,
         CancellationToken ct);
 }
 
@@ -59,6 +70,7 @@ public sealed class ExternalNotificationService(
     IServiceScopeFactory scopes,
     IExternalNotificationLedger ledger,
     ITenantMembershipRepository memberships,
+    ISubjectRepository subjects,
     TimeProvider clock,
     ILogger<ExternalNotificationService> logger) : IExternalNotificationService
 {
@@ -79,12 +91,15 @@ public sealed class ExternalNotificationService(
         var now = clock.GetUtcNow().UtcDateTime;
         if (ExternalNotificationRules.Validate(request, sender.LinkDomains, now, out var expiresAt) is { } invalid)
             return Refused<ExternalNotificationSendResult>(invalid);
+        if (ExternalNotificationRules.ValidateUrgency(request.Urgency, sender.HighestUrgency, out var urgency) is { } notAllowed)
+            return Refused<ExternalNotificationSendResult>(notAllowed);
 
         var people = await memberships.ListLivePeopleAsync(tenant.TenantId, now, ct);
         var audience = ResolveAudience(sender, request.Audience, grantingSubjectId, people);
         if (audience.Refusal is { } refusal)
             return Refused<ExternalNotificationSendResult>(refusal);
 
+        var languages = await LanguagesAsync(request, audience.Recipients, ct);
         var claim = await ledger.ClaimAsync(
             sender, tenant.TenantId, request.Key, audience.Recipients, sender.DailyLimit, now, ct);
         if (claim.RetryAfter is { } retryAfter)
@@ -96,16 +111,26 @@ public sealed class ExternalNotificationService(
                 retryAfter));
         }
 
-        await using var scope = TenantJobScope.Open(scopes, tenant, AuditEndpoint);
-        var notifications = scope.ServiceProvider.GetRequiredService<IInAppNotificationService>();
-        var stored = scope.ServiceProvider.GetRequiredService<IInAppNotificationRepository>();
-
+        var unserved = claim.Entries.Where(e => e.IsNew).Select(e => e.Id).ToHashSet();
         var results = new List<ExternalNotificationRecipient>();
-        foreach (var entry in audience.Recipients.Select(r => claim.Entries.First(e => e.SubjectId == r)))
+        try
         {
-            results.Add(entry.IsNew
-                ? await CreateAsync(notifications, sender, tenant, request, expiresAt, entry, ct)
-                : await ExistingAsync(stored, entry, ct));
+            await using var scope = TenantJobScope.Open(scopes, tenant, AuditEndpoint);
+            var notifications = scope.ServiceProvider.GetRequiredService<IInAppNotificationService>();
+            var stored = scope.ServiceProvider.GetRequiredService<IInAppNotificationRepository>();
+
+            foreach (var entry in audience.Recipients.Join(claim.Entries, r => r, e => e.SubjectId, (_, e) => e))
+            {
+                results.Add(entry.IsNew
+                    ? await CreateAsync(notifications, stored, sender, tenant, request, languages.GetValueOrDefault(entry.SubjectId), urgency, expiresAt, entry, ct)
+                    : await ExistingAsync(stored, entry, ct));
+                unserved.Remove(entry.Id);
+            }
+        }
+        catch
+        {
+            await ReleaseAsync(unserved);
+            throw;
         }
 
         return ExternalNotificationOutcome<ExternalNotificationSendResult>.Done(
@@ -116,6 +141,7 @@ public sealed class ExternalNotificationService(
         ExternalNotificationSender sender,
         TenantContext tenant,
         string key,
+        Guid? grantingSubjectId,
         CancellationToken ct)
     {
         if (!ExternalNotificationRules.IsValidKey(key))
@@ -125,7 +151,15 @@ public sealed class ExternalNotificationService(
                 $"The key must be 1 to {ExternalNotificationRules.MaxKeyLength} letters, digits, '.', '_', ':' or '-'."));
         }
 
+        var now = clock.GetUtcNow().UtcDateTime;
         var entries = await ledger.ListAsync(sender, tenant.TenantId, key, ct);
+        if (sender.Kind == ExternalSenderKind.App && entries.Any(e => e.SubjectId != grantingSubjectId))
+        {
+            var people = await memberships.ListLivePeopleAsync(tenant.TenantId, now, ct);
+            if (!ReachesOtherMembers(people.FirstOrDefault(p => p.SubjectId == grantingSubjectId)))
+                entries = [.. entries.Where(e => e.SubjectId == grantingSubjectId)];
+        }
+
         if (entries.Count == 0)
         {
             return Refused<ExternalNotificationWithdrawResult>(new ExternalNotificationRefusal(
@@ -135,7 +169,6 @@ public sealed class ExternalNotificationService(
         await using var scope = TenantJobScope.Open(scopes, tenant, AuditEndpoint);
         var notifications = scope.ServiceProvider.GetRequiredService<IInAppNotificationService>();
 
-        var now = clock.GetUtcNow().UtcDateTime;
         var withdrawn = 0;
         foreach (var entry in entries.Where(e => e.WithdrawnAt is null))
         {
@@ -175,8 +208,7 @@ public sealed class ExternalNotificationService(
             if (audience is null)
                 return (granter is null ? [] : [granter.SubjectId], null);
 
-            if (granter is null
-                || !TenantOwnership.HoldsAnyOf(granter.SubjectKind, granter.Roles.Select(r => r.Slug), RoleSeeds.Owner, RoleSeeds.Admin))
+            if (!ReachesOtherMembers(granter))
             {
                 return ([], new ExternalNotificationRefusal(
                     StatusCodes.Status403Forbidden,
@@ -191,51 +223,82 @@ public sealed class ExternalNotificationService(
         return (recipients.Select(p => p.SubjectId).Distinct().ToList(), null);
     }
 
+    /// <summary>Runs after a failure, which a failed release does not replace: the claims then lapse by their bound.</summary>
+    private async Task ReleaseAsync(IReadOnlyCollection<Guid> unserved)
+    {
+        try
+        {
+            await ledger.ReleaseAsync(unserved, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not release {Count} claims of a notice that failed", unserved.Count);
+        }
+    }
+
+    /// <summary>The language each recipient set, read only for a notice that has more than one.</summary>
+    private async Task<Dictionary<Guid, string?>> LanguagesAsync(
+        ExternalNotificationRequest request, IReadOnlyList<Guid> recipients, CancellationToken ct)
+    {
+        LocalizedText?[] texts = [request.Title, request.Body, request.Link?.Label];
+        if (recipients.Count == 0 || texts.All(t => t is null or { Plain: not null }))
+            return [];
+
+        return (await subjects.GetManyAsync(recipients, ct)).ToDictionary(s => s.Id, s => s.PreferredLanguage);
+    }
+
+    /// <summary>Whether an app <paramref name="granter"/> connected reaches members other than them.</summary>
+    private static bool ReachesOtherMembers(TenantMemberRecord? granter) =>
+        granter is not null
+        && TenantOwnership.HoldsAnyOf(granter.SubjectKind, granter.Roles.Select(r => r.Slug), RoleSeeds.Owner, RoleSeeds.Admin);
+
     private async Task<ExternalNotificationRecipient> CreateAsync(
         IInAppNotificationService notifications,
+        IInAppNotificationRepository stored,
         ExternalNotificationSender sender,
         TenantContext tenant,
         ExternalNotificationRequest request,
+        string? language,
+        ExternalNotificationUrgency urgency,
         DateTime expiresAt,
         ExternalNotificationEntry entry,
         CancellationToken ct)
     {
-        var userId = entry.SubjectId.ToString();
-        InAppNotificationDto created;
-        try
-        {
-            created = await notifications.CreateNotificationAsync(
-                userId: userId,
-                type: sender.NotificationType,
-                title: request.Title,
-                category: NotificationCategory.Informational,
-                urgency: NotificationUrgency.Info,
-                icon: Icon,
-                source: sender.NotificationSource,
-                subtitle: request.Body,
-                sourceId: request.Key,
-                actions: Actions(request.Link),
-                resolutionConditions: new ResolutionConditions { ExpiresAt = expiresAt },
-                metadata: Metadata(sender, request.Link),
-                cancellationToken: ct);
-        }
-        catch
-        {
-            await ledger.ReleaseAsync(entry.Id, CancellationToken.None);
-            throw;
-        }
+        if (!await ledger.RenewAsync(entry.Id, clock.GetUtcNow().UtcDateTime, ct))
+            return new ExternalNotificationRecipient(entry.SubjectId, ExternalNotificationDelivery.Created, null);
 
-        if (!await ledger.RecordNotificationAsync(entry.Id, created.Id, CancellationToken.None))
+        var userId = entry.SubjectId.ToString();
+        var (category, storedUrgency) = Presentation(urgency);
+
+        // An earlier send can have stored the notice and stopped before it recorded it.
+        var createdId = (await stored.GetActiveBySourceAsync(userId, sender.NotificationSource, ct))
+            .FirstOrDefault(n => n.SourceId == request.Key)?.Id;
+        createdId ??= (await notifications.CreateNotificationAsync(
+            userId: userId,
+            type: sender.NotificationType,
+            title: request.Title.For(language),
+            category: category,
+            urgency: storedUrgency,
+            icon: Icon,
+            source: sender.NotificationSource,
+            subtitle: request.Body.For(language),
+            sourceId: request.Key,
+            actions: Actions(request.Link, language),
+            resolutionConditions: new ResolutionConditions { ExpiresAt = expiresAt },
+            metadata: Metadata(sender, request.Link, language),
+            cancellationToken: ct)).Id;
+
+        if (!await ledger.RecordNotificationAsync(entry.Id, createdId.Value, CancellationToken.None))
         {
             await notifications.ArchiveNotificationAsync(
-                created.Id, NotificationArchiveReason.Withdrawn, userId, CancellationToken.None);
+                createdId.Value, NotificationArchiveReason.Withdrawn, userId, CancellationToken.None);
         }
 
         logger.LogInformation(
             "{SenderKind} {SenderId} sent notice {Key} to a member of tenant {TenantId}",
             sender.KindName, sender.Id, request.Key, tenant.TenantId);
 
-        return new ExternalNotificationRecipient(entry.SubjectId, ExternalNotificationDelivery.Created, created.Id);
+        return new ExternalNotificationRecipient(entry.SubjectId, ExternalNotificationDelivery.Created, createdId);
     }
 
     /// <summary>
@@ -253,16 +316,28 @@ public sealed class ExternalNotificationService(
             : new ExternalNotificationRecipient(entry.SubjectId, ExternalNotificationDelivery.Created, notificationId);
     }
 
-    private static List<NotificationActionDto> Actions(ExternalNotificationLink? link)
+    /// <summary>
+    /// The category and urgency a notice is stored with. A reminder is
+    /// <see cref="NotificationCategory.Reminder"/>, not <see cref="NotificationCategory.ActionRequired"/>
+    /// or <see cref="NotificationCategory.Alert"/>: nothing in Nocturne resolves it, and it is no alarm.
+    /// </summary>
+    internal static (NotificationCategory Category, NotificationUrgency Urgency) Presentation(
+        ExternalNotificationUrgency urgency) => urgency switch
+        {
+            ExternalNotificationUrgency.Warn => (NotificationCategory.Reminder, NotificationUrgency.Warn),
+            _ => (NotificationCategory.Informational, NotificationUrgency.Info),
+        };
+
+    private static List<NotificationActionDto> Actions(ExternalNotificationLink? link, string? language)
     {
         var actions = new List<NotificationActionDto>();
         if (link is not null)
-            actions.Add(new NotificationActionDto { ActionId = "navigate", Label = link.Label, Variant = "default" });
-        actions.Add(new NotificationActionDto { ActionId = "dismiss", Label = NotificationLabel.Dismiss.ToWireString(), Variant = "outline" });
+            actions.Add(new NotificationActionDto { ActionId = NotificationActionId.Navigate.ToWireString(), Label = link.Label.For(language), Variant = "default" });
+        actions.Add(new NotificationActionDto { ActionId = NotificationActionId.Dismiss.ToWireString(), Label = NotificationLabel.Dismiss.ToWireString(), Variant = "outline" });
         return actions;
     }
 
-    private static Dictionary<string, object> Metadata(ExternalNotificationSender sender, ExternalNotificationLink? link)
+    private static Dictionary<string, object> Metadata(ExternalNotificationSender sender, ExternalNotificationLink? link, string? language)
     {
         var metadata = new Dictionary<string, object>
         {
@@ -272,7 +347,7 @@ public sealed class ExternalNotificationService(
         if (link is not null)
         {
             metadata[ExternalNotificationSender.LinkUrlKey] = link.Url;
-            metadata[ExternalNotificationSender.LinkLabelKey] = link.Label;
+            metadata[ExternalNotificationSender.LinkLabelKey] = link.Label.For(language);
         }
 
         return metadata;

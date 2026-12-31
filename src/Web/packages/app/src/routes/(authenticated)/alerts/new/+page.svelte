@@ -1,11 +1,13 @@
 <script lang="ts">
+  import { unnamedLabel } from "#lib/components/alerts/alert-labels.svelte.js";
   import { untrack } from "svelte";
   import { expoOut } from "svelte/easing";
   import { prefersReducedMotion } from "svelte/motion";
   import { fly } from "svelte/transition";
-  import { beforeNavigate, goto } from "$app/navigation";
+  import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
+  import { toDayString } from "#lib/utils/date-range.js";
   import { toastSaved } from "#lib/forms/index.js";
   import {
     createRule,
@@ -21,11 +23,8 @@
   import { oppositeCondition } from "#lib/components/alerts/oppositeCondition.js";
   import ReplayPanel from "#lib/components/alerts/ReplayPanel.svelte";
   import {
-    buildBody,
     buildCreateBody,
-    ensureCompositeRoot,
     freshnessIssue,
-    nodeFromApi,
     parseRule,
     stripEditorFields,
     toReplayRule,
@@ -51,11 +50,13 @@
     type TemplateId,
   } from "#lib/components/alerts/wizard/templates.svelte.js";
   import { describeSubmitError } from "#lib/forms/submit-error.js";
+  import { ruleRefusalCodes } from "#lib/components/alerts/ruleRefusal.svelte.js";
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import ArrowRight from "@lucide/svelte/icons/arrow-right";
   import Loader2 from "@lucide/svelte/icons/loader-circle";
   import PlayCircle from "@lucide/svelte/icons/circle-play";
   import X from "@lucide/svelte/icons/x";
+  import UnsavedGuard from "#lib/components/shared/UnsavedGuard.svelte";
 
   const TYPE = 0;
   const SETTINGS = 1;
@@ -71,7 +72,7 @@
 
   const rulesQuery = getRules();
   const availableRules = $derived(
-    (rulesQuery.current ?? []).map((r) => ({ id: r.id ?? "", name: r.name ?? "(unnamed)" })),
+    (rulesQuery.current ?? []).map((r) => ({ id: r.id ?? "", name: r.name ?? unnamedLabel() }))
   );
 
   // The wizard edits the same state the rule editor does. A new rule's defaults
@@ -166,7 +167,7 @@
         // The last step shows no closing condition, and Create asks again.
         () => {
           if (autoResolveAsked === asked) autoResolveAnswered = true;
-        },
+        }
       );
     });
   });
@@ -196,7 +197,8 @@
     // The step before is the history entry before only when this step was opened from it. A step
     // opened from a later one (a jump back in the indicator) has that later step behind it.
     const before = Math.max(TYPE, step - 1);
-    if (page.state.alertWizardStep === step && page.state.alertWizardFrom === before) history.back();
+    if (page.state.alertWizardStep === step && page.state.alertWizardFrom === before)
+      history.back();
     else open(before);
   }
 
@@ -220,15 +222,20 @@
   /** Why the current step cannot be left yet, or `null` when it can. */
   const blocked = $derived.by<string | null>(() => {
     if (!draft) return "Choose an alert type.";
-    if (step === SETTINGS) return draftIssue(draft) ?? freshnessIssue(editor, settingOptionsQuery.current);
+    if (step === SETTINGS)
+      return draftIssue(draft) ?? freshnessIssue(editor, settingOptionsQuery.current);
     if (step === DELIVERY) return deliveryIssue();
     // The last step answers for the ones before it: nothing they refuse is created.
     if (step === CHECK) {
-      return draftIssue(draft) ?? freshnessIssue(editor, settingOptionsQuery.current) ?? deliveryIssue() ?? (name === "" ? "Enter a name." : null);
+      return (
+        draftIssue(draft) ??
+        freshnessIssue(editor, settingOptionsQuery.current) ??
+        deliveryIssue() ??
+        (name === "" ? "Enter a name." : null)
+      );
     }
     return null;
   });
-
 
   let saving = $state(false);
   let created = $state(false);
@@ -247,20 +254,12 @@
       await goto(resolve("/(authenticated)/alerts"));
     } catch (e) {
       error =
-        conditionIssuesMessage(e) ?? describeSubmitError(e, "Could not create the alert. Try again.");
+        conditionIssuesMessage(e, settingOptionsQuery.current) ??
+        describeSubmitError(e, "Could not create the alert. Try again.", ruleRefusalCodes(e));
     } finally {
       saving = false;
     }
   }
-
-  beforeNavigate((navigation) => {
-    // A move between steps keeps the page; only a move off it loses the alert.
-    if (!draft || created || navigation.shallow) return;
-    // A reload or a closed tab cannot show a prompt of ours; cancelling shows the browser's.
-    if (navigation.willUnload || !confirm("Leave without creating this alert?")) {
-      navigation.cancel();
-    }
-  });
 
   // An id for the unsaved alert, so the replay can list it beside the saved ones.
   const draftId = newGuid();
@@ -281,20 +280,12 @@
     return toReplayRule(
       rule(),
       draftId,
-      settingOptionsQuery.current?.defaultGlucoseFreshnessMinutes,
+      settingOptionsQuery.current?.defaultGlucoseFreshnessMinutes
     );
   }
 
-  /** The alert's tree as the replay's rule list reads it: with an id on each condition. */
-  function replayTree(): ConditionNode | undefined {
-    const body = buildBody(rule());
-    const node = nodeFromApi(body.conditionType, body.conditionParams);
-    return node ? ensureCompositeRoot(node) : undefined;
-  }
-
   function openReplay(day: Date): void {
-    const pad = (n: number) => String(n).padStart(2, "0");
-    replayDay = `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
+    replayDay = toDayString(day);
     replayOpen = true;
   }
 
@@ -318,11 +309,13 @@
 
 <!-- The steps differ in height, and a scrollbar that comes and goes moves the page sideways, so
      the document keeps the scrollbar's gutter while this page is on it. -->
-<div class="@container mx-auto max-w-2xl p-3 @md:p-6 max-md:pb-28 [:root:has(&)]:[scrollbar-gutter:stable]">
+<div
+  class="@container mx-auto max-w-2xl p-3 @md:p-6 max-md:pb-28 [:root:has(&)]:[scrollbar-gutter:stable]"
+>
   <header class="mb-6 flex min-h-12 items-center gap-2">
     <Button
       variant="ghost"
-      size="icon-touch"
+      size="icon"
       href={resolve("/(authenticated)/alerts")}
       aria-label="Close and go back to alerts"
     >
@@ -346,68 +339,68 @@
   />
 
   {#key step}
-  <div
-    class="mt-8 space-y-6"
-    in:fly={{
-      x: direction * 20,
-      duration: prefersReducedMotion.current ? 0 : 260,
-      easing: expoOut,
-    }}
-  >
-    <h2
-      bind:this={headingEl}
-      tabindex="-1"
-      class="text-lg font-semibold leading-tight outline-none"
-      data-testid="alert-wizard-heading"
+    <div
+      class="mt-8 space-y-6"
+      in:fly={{
+        x: direction * 20,
+        duration: prefersReducedMotion.current ? 0 : 260,
+        easing: expoOut,
+      }}
     >
-      {heading(step)}
-    </h2>
-
-    {#if presetsQuery.error}
-      <p
-        class="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive"
-        role="alert"
+      <h2
+        bind:this={headingEl}
+        tabindex="-1"
+        class="text-lg font-semibold leading-tight outline-none"
+        data-testid="alert-wizard-heading"
       >
-        Could not load the alert types. Load the page again.
-      </p>
-    {/if}
+        {heading(step)}
+      </h2>
 
-    {#if step === TYPE || !draft}
-      <TypeStep
-            selected={draft?.template ?? null}
-            onPick={pickType}
-            {templates}
-            loading={presetsQuery.current === undefined && !presetsQuery.error}
-            {trackerDefinitions}
-          />
-    {:else if step === SETTINGS}
-      {#key draft.template}
-        <SettingsStep bind:draft bind:editor {availableRules} {trackers} />
-      {/key}
-    {:else if step === DELIVERY}
-      <DeliveryStep bind:editor />
-    {:else if condition}
-      <CheckStep
-        bind:editor
-        bind:nameEdited
-        {condition}
-        {autoResolve}
-        {autoResolveAnswered}
-        {suggestedName}
-        rule={replayRule}
-        onOpenReplay={openReplay}
-      />
-    {/if}
+      {#if presetsQuery.error}
+        <p
+          class="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive"
+          role="alert"
+        >
+          Could not load the alert types. Load the page again.
+        </p>
+      {/if}
 
-    {#if error}
-      <p
-        class="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive"
-        role="alert"
-      >
-        {error}
-      </p>
-    {/if}
-  </div>
+      {#if step === TYPE || !draft}
+        <TypeStep
+          selected={draft?.template ?? null}
+          onPick={pickType}
+          {templates}
+          loading={presetsQuery.current === undefined && !presetsQuery.error}
+          {trackerDefinitions}
+        />
+      {:else if step === SETTINGS}
+        {#key draft.template}
+          <SettingsStep bind:draft bind:editor {availableRules} {trackers} />
+        {/key}
+      {:else if step === DELIVERY}
+        <DeliveryStep bind:editor />
+      {:else if condition}
+        <CheckStep
+          bind:editor
+          bind:nameEdited
+          {condition}
+          {autoResolve}
+          {autoResolveAnswered}
+          {suggestedName}
+          rule={replayRule}
+          onOpenReplay={openReplay}
+        />
+      {/if}
+
+      {#if error}
+        <p
+          class="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive"
+          role="alert"
+        >
+          {error}
+        </p>
+      {/if}
+    </div>
   {/key}
 
   <!-- md+: at the end of the step. Below md: pinned to the bottom, under the thumb. -->
@@ -417,27 +410,30 @@
       data-testid="alert-wizard-nav"
     >
       {#if step > TYPE}
-        <Button variant="outline" size="touch" onclick={back}>
+        <Button variant="outline" onclick={back}>
           <ArrowLeft aria-hidden="true" />
           Back
         </Button>
       {/if}
       {#if step > TYPE && blocked}
-        <p class="min-w-0 flex-1 text-right text-sm text-muted-foreground max-md:order-first max-md:basis-full max-md:text-left" role="status">
+        <p
+          class="min-w-0 flex-1 text-right text-sm text-muted-foreground max-md:order-first max-md:basis-full max-md:text-left"
+          role="status"
+        >
           {blocked}
         </p>
       {:else}
         <span class="flex-1"></span>
       {/if}
       {#if step === CHECK}
-        <Button size="touch" onclick={create} disabled={saving || blocked !== null}>
+        <Button onclick={create} disabled={saving || blocked !== null}>
           {#if saving}
             <Loader2 class="animate-spin" aria-hidden="true" />
           {/if}
           Create alert
         </Button>
       {:else}
-        <Button size="touch" onclick={() => open(step + 1)} disabled={step > TYPE && blocked !== null}>
+        <Button onclick={() => open(step + 1)} disabled={step > TYPE && blocked !== null}>
           Next
           <ArrowRight aria-hidden="true" />
         </Button>
@@ -447,8 +443,10 @@
 </div>
 
 <Dialog.Root bind:open={replayOpen}>
-  <!-- eslint-disable-next-line shadcn/no-restyle -- the replay workbench fills the viewport; its bordered header and scrolling body pad themselves, so the dialog cannot -->
-  <Dialog.Content class="flex h-[90vh] max-h-[90vh] w-[calc(100vw-1rem)] max-w-6xl flex-col gap-0 overflow-hidden p-0 sm:w-[95vw] sm:max-w-7xl">
+  <!-- eslint-disable shadcn/no-restyle -- the replay workbench fills the viewport; its bordered header and scrolling body pad themselves, so the dialog cannot -->
+  <Dialog.Content
+    class="flex h-[90vh] max-h-[90vh] w-[calc(100vw-1rem)] max-w-6xl flex-col gap-0 overflow-hidden p-0 sm:w-[95vw] sm:max-w-7xl"
+  >
     <Dialog.Header class="border-b px-4 py-3">
       <Dialog.Title class="flex items-center gap-2">
         <PlayCircle class="h-4 w-4" /> Replay
@@ -463,9 +461,12 @@
         initialCustomDate={replayDay}
         rule={replayRule}
         editingRuleId={draftId}
-        editingTree={replayTree()}
+        editingTree={condition ?? undefined}
         availableRules={rulesQuery.current ?? []}
       />
     </div>
   </Dialog.Content>
+  <!-- eslint-enable shadcn/no-restyle -->
 </Dialog.Root>
+
+<UnsavedGuard dirty={!!draft && !created} />

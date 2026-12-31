@@ -1,13 +1,15 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+using Nocturne.Core.Contracts.Profiles.Resolvers;
+using Nocturne.Core.Contracts.Glucose;
 using Nocturne.Core.Contracts.Repositories;
+using Nocturne.API.Services.Alerts;
 using Nocturne.API.Services.Analytics;
 using Nocturne.API.Services.Glucose;
 using Nocturne.API.Tests.TestDoubles;
 using Nocturne.Core.Contracts.Entries;
 using Nocturne.Core.Contracts.Multitenancy;
-using Nocturne.Core.Contracts.Notifications;
 using Nocturne.Core.Contracts.Treatments;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models.V4;
@@ -71,7 +73,7 @@ public class WidgetSummaryServiceIobCobTests
 
         summary.Iob.Should().Be(0);
         summary.IobKnown.Should().BeFalse();
-        summary.NoInsulinActionTime.Should().BeTrue();
+        summary.IobMissingSettings.Should().Equal(MissingTherapySetting.InsulinActionTime);
     }
 
     [Fact]
@@ -79,7 +81,7 @@ public class WidgetSummaryServiceIobCobTests
     {
         var summary = await Summary(Reading(new IobResult { Iob = 0 }, new CobResult(), insulin: false));
 
-        summary.NoInsulinActionTime.Should().BeFalse();
+        summary.IobMissingSettings.Should().BeNull();
     }
 
     [Fact]
@@ -90,6 +92,31 @@ public class WidgetSummaryServiceIobCobTests
         summary.Cob.Should().Be(0);
         summary.CobKnown.Should().BeFalse();
         summary.IobKnown.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Cob_withCarbsOnBoardAndMissingSettings_isUnknownAndListsThemAll()
+    {
+        var summary = await Summary(
+            Reading(new IobResult { Iob = 1 }, cob: null, insulin: true, carbs: true, cobMissingSettings: [MissingTherapySetting.InsulinActionTime, MissingTherapySetting.CarbRatio, MissingTherapySetting.AbsorptionRate]));
+
+        summary.CobKnown.Should().BeFalse();
+        summary.CobMissingSettings.Should().Equal([MissingTherapySetting.InsulinActionTime, MissingTherapySetting.CarbRatio, MissingTherapySetting.AbsorptionRate]);
+    }
+
+    [Fact]
+    public async Task ACobThatIsKnownNeedsNoReason()
+    {
+        var known = await Summary(Reading(new IobResult { Iob = 1 }, new CobResult { Cob = 12 }, insulin: true, carbs: true));
+        var noCarbs = await Summary(Reading(new IobResult { Iob = 1 }, new CobResult { Cob = 0 }, insulin: true));
+        var device = await Summary(
+            Reading(new IobResult { Iob = 0 }, new CobResult { Cob = 9, ReportedByDevice = true }, insulin: false));
+        var failed = await Summary(Reading(new IobResult { Iob = 1 }, cob: null, insulin: true, carbs: true));
+
+        known.CobMissingSettings.Should().BeNull();
+        noCarbs.CobMissingSettings.Should().BeNull();
+        device.CobMissingSettings.Should().BeNull();
+        failed.CobMissingSettings.Should().BeNull();
     }
 
     [Fact]
@@ -127,7 +154,7 @@ public class WidgetSummaryServiceIobCobTests
     {
         var reader = new Mock<IIobCobReader>();
         reader
-            .Setup(r => r.ReadTotalAsync(It.IsAny<long>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .Setup(r => r.ReadFreshTotalAsync(It.IsAny<long>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("boom"));
 
         var summary = await NewService(reader.Object).GetSummaryAsync();
@@ -138,17 +165,19 @@ public class WidgetSummaryServiceIobCobTests
         summary.CobKnown.Should().BeFalse();
     }
 
-    private static IobCobReading Reading(IobResult iob, CobResult? cob, bool insulin, bool carbs = false) =>
-        new(iob, cob, new IobCobInputs([], [], carbs ? [new CarbIntake()] : [], PumpSuspensions.None))
+    private static IobCobReading Reading(
+        IobResult iob, CobResult? cob, bool insulin, bool carbs = false, IReadOnlyList<MissingTherapySetting>? cobMissingSettings = null) =>
+        new(iob, cob, new IobCobInputs([], [], carbs ? [new CarbIntake { Timestamp = DateTime.UtcNow }] : [], PumpSuspensions.None))
         {
             InsulinInWindow = insulin,
+            CobMissingSettings = cobMissingSettings,
         };
 
     private Task<V4SummaryResponse> Summary(IobCobReading reading)
     {
         var reader = new Mock<IIobCobReader>();
         reader
-            .Setup(r => r.ReadTotalAsync(It.IsAny<long>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .Setup(r => r.ReadFreshTotalAsync(It.IsAny<long>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(reading);
         return NewService(reader.Object).GetSummaryAsync();
     }
@@ -156,8 +185,7 @@ public class WidgetSummaryServiceIobCobTests
     private WidgetSummaryService NewService(IIobCobReader iobCobReader)
     {
         var entries = new Mock<IEntryService>();
-        entries.Setup(e => e.GetEntriesAsync(
-                It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+        entries.Setup(e => e.QueryEntriesAsync(It.IsAny<EntryQuery>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
 
         var trackers = new Mock<ITrackerRepository>();
@@ -170,14 +198,17 @@ public class WidgetSummaryServiceIobCobTests
 
         return new WidgetSummaryService(
             entries.Object,
+            Mock.Of<ICanonicalGlucoseService>(),
+            Mock.Of<Nocturne.API.Services.Glucose.IPrimaryCgm>(),
             iobCobReader,
             InsulinDeliveryReaders.Over(),
-            Mock.Of<IApsSnapshotRepository>(),
+            CurrentBasalReaders.Over(InsulinDeliveryReaders.Over()),
             trackers.Object,
-            Mock.Of<INotificationV1Service>(),
+            Mock.Of<IEngineAlarmRelay>(),
             new GlucoseStatusClassifier(
                 new ConfigurationBuilder().Build(), NullLogger<GlucoseStatusClassifier>.Instance),
             new AlertRepository(contextFactory.Object.AsNocturneFactory()),
+            Mock.Of<ITargetRangeResolver>(),
             Mock.Of<ICategoryReadContext>(),
             TimeProvider.System, NullLogger<WidgetSummaryService>.Instance);
     }

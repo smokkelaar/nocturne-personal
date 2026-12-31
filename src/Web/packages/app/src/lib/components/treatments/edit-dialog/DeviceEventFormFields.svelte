@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { DeviceEventType } from "#lib/api/index.js";
+  import { DeviceEventType } from "#lib/api/index.js";
   import * as Command from "#lib/components/ui/command/index.js";
   import * as Popover from "#lib/components/ui/popover/index.js";
   import { Button } from "#lib/components/ui/button/index.js";
@@ -23,6 +23,8 @@
 
   let { form = $bindable() }: Props = $props();
 
+  const readOnly = $derived(form.eventType === DeviceEventType.Unknown);
+
   let popoverOpen = $state(false);
   let searchValue = $state("");
 
@@ -30,9 +32,7 @@
     if (!searchValue.trim()) return DEVICE_EVENT_TYPES;
     const q = searchValue.toLowerCase();
     return DEVICE_EVENT_TYPES.filter(
-      (t) =>
-        t.toLowerCase().includes(q) ||
-        getDeviceEventTypeLabel(t).toLowerCase().includes(q)
+      (t) => t.toLowerCase().includes(q) || getDeviceEventTypeLabel(t).toLowerCase().includes(q)
     );
   });
 
@@ -48,6 +48,11 @@
     <Smartphone class="h-3.5 w-3.5 text-entry-device-event" />
     Event type
   </Label>
+  {#if readOnly}
+    <p class="text-sm text-muted-foreground" data-testid="device-event-read-only">
+      This device event has a type that this version does not know. You cannot change it.
+    </p>
+  {/if}
   <Popover.Root bind:open={popoverOpen}>
     <Popover.Trigger>
       {#snippet child({ props }: { props: Record<string, unknown> })}
@@ -56,6 +61,7 @@
           role="combobox"
           aria-expanded={popoverOpen}
           class="w-full justify-between"
+          disabled={readOnly}
           {...props}
         >
           {#if form.eventType}
@@ -69,24 +75,14 @@
     </Popover.Trigger>
     <Popover.Content class="w-[--bits-popover-anchor-width] p-0" align="start">
       <Command.Root shouldFilter={false}>
-        <Command.Input
-          placeholder="Search event types..."
-          bind:value={searchValue}
-        />
+        <Command.Input placeholder="Search event types..." bind:value={searchValue} />
         <Command.List class="max-h-52">
           <Command.Empty>No event types found.</Command.Empty>
           <Command.Group>
             {#each filtered as type (type)}
-              <Command.Item
-                value={type}
-                onSelect={() => select(type)}
-                class="cursor-pointer"
-              >
+              <Command.Item value={type} onSelect={() => select(type)} class="cursor-pointer">
                 <Check
-                  class={cn(
-                    "mr-2 h-4 w-4",
-                    form.eventType === type ? "opacity-100" : "opacity-0"
-                  )}
+                  class={cn("mr-2 h-4 w-4", form.eventType === type ? "opacity-100" : "opacity-0")}
                 />
                 {getDeviceEventTypeLabel(type)}
               </Command.Item>
@@ -103,6 +99,7 @@
   <Textarea
     id="deviceNotes"
     bind:value={form.notes}
+    disabled={readOnly}
     placeholder="Additional notes..."
     rows={3}
   />

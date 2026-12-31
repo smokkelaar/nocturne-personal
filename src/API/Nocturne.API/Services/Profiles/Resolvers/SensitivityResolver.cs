@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Logging;
 using Nocturne.Core.Clinical.Schedules;
 using Nocturne.Core.Contracts.Profiles.Resolvers;
 using Nocturne.Core.Contracts.V4.Repositories;
@@ -21,8 +20,6 @@ internal sealed class SensitivityResolver : ISensitivityResolver
     private readonly TimeProvider _time;
     private readonly ILogger<SensitivityResolver> _logger;
 
-    private const double DefaultSensitivity = 50.0;
-
     public SensitivityResolver(
         ISensitivityScheduleRepository repo,
         ITherapySettingsRepository therapyRepo,
@@ -43,22 +40,11 @@ internal sealed class SensitivityResolver : ISensitivityResolver
         _logger = logger;
     }
 
-    public async Task<double> GetSensitivityAsync(long timeMills, string? specProfile = null, CancellationToken ct = default)
-    {
-        var schedule = await ResolveScheduleAsync(timeMills, specProfile, ct);
-        if (schedule is null)
-            return DefaultSensitivity;
-
-        return Scaled(
-            ScheduleResolution.FindValueAtTime(schedule.Entries, schedule.SecondsFromMidnight) ?? DefaultSensitivity,
-            schedule);
-    }
-
     public async Task<double?> FindSensitivityAsync(long timeMills, string? specProfile = null, CancellationToken ct = default)
     {
         var schedule = await ResolveScheduleAsync(timeMills, specProfile, ct);
         return schedule is not null
-            && ScheduleResolution.FindValueAtTime(schedule.Entries, schedule.SecondsFromMidnight) is { } value
+            && ScheduleResolution.FindValueAtTime(schedule.Entries, schedule.SecondsFromMidnight) is > 0 and var value
                 ? Scaled(value, schedule)
                 : null;
     }
@@ -80,8 +66,6 @@ internal sealed class SensitivityResolver : ISensitivityResolver
     {
         var nowMills = _time.GetUtcNow().ToUnixTimeMilliseconds();
         var active = await _activations.GetAtAsync(nowMills, ct);
-        if (active is null || active.Activation.Percentage <= 0)
-            return null;
-        return 10_000.0 / active.Activation.Percentage;
+        return active is null ? null : 10_000.0 / CircadianAdjustment.Of(active.Activation).Percentage;
     }
 }

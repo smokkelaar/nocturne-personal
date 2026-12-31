@@ -13,13 +13,16 @@ using Nocturne.API.Services.Platform;
 using Nocturne.API.Services.Auth;
 using Nocturne.API.Services.Identity;
 using Nocturne.API.Services.BackgroundServices;
+using Nocturne.API.Services.Connectors;
 using Nocturne.API.Services.Connectors.Tandem;
+using Nocturne.API.Services.Database;
 using Nocturne.API.Services.Demo;
 using Nocturne.API.Services.DevOnly;
 using Nocturne.API.Services.Docs;
 using Nocturne.API.Services.Health.GoogleHealth;
 using Nocturne.API.Services.Health.Oura;
 using Nocturne.API.Services.Peers;
+using Nocturne.API.Services.Relay;
 using Nocturne.API.Services.Seeding;
 using Nocturne.Core.Contracts.Health;
 using Nocturne.Core.Models.Authorization;
@@ -34,6 +37,9 @@ using Nocturne.API.OpenApi;
 using Microsoft.AspNetCore.Cors.Infrastructure;
 using Scalar.AspNetCore;
 using Nocturne.Connectors.Core.Interfaces;
+using Nocturne.Connectors.Glooko.Configurations;
+using Nocturne.Connectors.Nightscout.Configurations;
+using Nocturne.Connectors.NocturneRemote.Configurations;
 using Nocturne.Core.Constants;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Configuration;
@@ -44,11 +50,10 @@ using Nocturne.Infrastructure.Data.Services;
 using Nocturne.Infrastructure.Data.Configuration;
 using Nocturne.Infrastructure.Data.Extensions;
 using Nocturne.Infrastructure.Data.Interceptors;
-using FluentValidation;
-using FluentValidation.AspNetCore;
 using JwtOptions = Nocturne.Core.Models.Configuration.JwtOptions;
 
-var operatorCommand = TandemCommands.IsInvoked(args);
+var planOutput = MigrationPlanCommand.IsInvoked(args) ? MigrationPlanCommand.TakeStandardOutput() : null;
+var operatorCommand = TandemCommands.IsInvoked(args) || planOutput is not null;
 var builder = WebApplication.CreateBuilder(operatorCommand ? [] : args);
 if (operatorCommand)
     TandemCommands.QuietLogging(builder.Services);
@@ -88,9 +93,7 @@ builder.Configuration.AddEnvironmentVariables();
 // Configure Kestrel to allow larger request bodies for analytics endpoints
 // 90 days of demo data can exceed the 30MB default limit
 builder.WebHost.ConfigureKestrel(options =>
-{
-    options.Limits.MaxRequestBodySize = 100 * 1024 * 1024; // 100 MB
-});
+    ApiKestrelLimits.Configure(options));
 
 builder.Services.Configure<HostOptions>(options =>
     options.ShutdownTimeout = TimeSpan.FromSeconds(ApplicationConstants.Shutdown.HostTimeoutSeconds));
@@ -109,10 +112,14 @@ builder.Host.UseDefaultServiceProvider(options =>
 // (nocturne-postgres-migrator) for running migrations at startup. Both are required
 // when migrations run; the migrator string is optional in NSwag/Testing mode.
 var isTesting = builder.Environment.IsEnvironment("Testing");
-var aspirePostgreSqlConnection = builder.Configuration.GetConnectionString(ServiceNames.PostgreSql)
+var aspirePostgreSqlConnection = PostgresPassword.In(
+        builder.Configuration.GetConnectionString(ServiceNames.PostgreSql),
+        builder.Configuration[PostgresPassword.AppKey])
     ?? (isTesting ? "" : throw new InvalidOperationException(
         $"ConnectionStrings:{ServiceNames.PostgreSql} is required."));
-var migratorConnectionString = builder.Configuration.GetConnectionString($"{ServiceNames.PostgreSql}-migrator");
+var migratorConnectionString = PostgresPassword.In(
+    builder.Configuration.GetConnectionString($"{ServiceNames.PostgreSql}-migrator"),
+    builder.Configuration[PostgresPassword.MigratorKey]);
 
 var postgreSqlOptions = PostgreSqlConfiguration.ResolveForEnvironment(
     aspirePostgreSqlConnection,
@@ -133,7 +140,6 @@ else
     builder.Services.AddDataServices();
 }
 
-builder.Services.AddDiscrepancyAnalysisRepository();
 builder.Services.AddAlertRepositories();
 builder.Services.AddV4Repositories();
 builder.Services.AddHealthRepositories();
@@ -148,9 +154,6 @@ builder.Services.AddDataProtection()
     // changed container WORKDIR would do the same.
     .SetApplicationName("Nocturne")
     .PersistKeysToNocturneDb();
-
-// Add compatibility proxy services
-builder.Services.AddCompatibilityProxyServices(builder.Configuration);
 
 // In-process, so entries are lost on restart.
 builder.Services.AddNocturneMemoryCache();
@@ -172,10 +175,16 @@ builder.Services.AddScoped<GoogleHealthService>();
 builder.Services.AddScoped<IGoogleHealthService>(provider => provider.GetRequiredService<GoogleHealthService>());
 builder.Services.AddScoped<IConnectorDataPurge>(provider => provider.GetRequiredService<GoogleHealthService>());
 builder.Services.AddGoogleHealthPlatform();
+builder.Services.AddScoped<GoogleHealthNutritionWriter>();
+builder.Services.AddScoped<Nocturne.API.Services.V4.FoodLogCarbHolds>();
 builder.Services.AddScoped<IGoogleHealthReadingWriter, GoogleHealthReadingWriter>();
 builder.Services.AddHostedService<GoogleHealthWorker>();
 builder.Services.AddScoped<OuraImportService>();
 builder.Services.AddScoped<IConnectorDataPurge>(provider => provider.GetRequiredService<OuraImportService>());
+builder.Services.AddScoped<IConnectorDataPurge, SleepSessionPurge<NightscoutConnectorConfiguration>>();
+builder.Services.AddScoped<IConnectorDataPurge, SleepSessionPurge<NocturneRemoteConnectorConfiguration>>();
+builder.Services.AddScoped<IConnectorDataPurge, MyFitnessPalFoodEntryDataPurge>();
+builder.Services.AddScoped<IConnectorDataPurge, ConnectorFoodEntryDataPurge<GlookoConnectorConfiguration>>();
 builder.Services.AddSingleton<OuraImportJobService>();
 builder.Services.AddScoped<IConnectorPurgeGuard, OuraImportPurgeGuard>();
 builder.Services.AddDevOnlyGoogleHealthMock(builder.Environment, builder.Configuration);
@@ -195,10 +204,13 @@ builder.Services.AddHostedService<ReadAccessLogDrain>();
 builder.Services.AddScoped<ReadAccessAuditFilter>();
 builder.Services.AddControllers(options =>
 {
+    options.Filters.Add<JsonBodySizeFilter>();
     options.Filters.Add<NightscoutJsonFilter>();
     options.Filters.Add<TenantCacheVaryFilter>();
     options.Filters.Add<RecreationBlockedFilter>();
+    options.Filters.Add<RefusalFilter>();
     options.Filters.Add<RemoteAccountAccessFilter>();
+    options.Filters.Add<RelayOnlyOwnerFilter>();
     options.Filters.AddService<ReadAccessAuditFilter>();
     options.AddNocturneBindingConventions();
 })
@@ -208,10 +220,14 @@ builder.Services.AddControllers(options =>
 builder.Services.AddTransient<
     Microsoft.Extensions.Options.IConfigureOptions<Microsoft.AspNetCore.Mvc.MvcOptions>,
     NightscoutJsonInputFormatterSetup>();
-builder.Services.AddFluentValidationAutoValidation();
-builder.Services.AddValidatorsFromAssemblyContaining<Program>();
+builder.Services.AddSingleton<
+    Microsoft.Extensions.Options.IPostConfigureOptions<Microsoft.AspNetCore.Mvc.MvcOptions>,
+    FiniteNumberOutputSetup>();
+builder.Services.AddRequestValidation();
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<ApiErrorEnvelopeHandler>();
+builder.Services.AddSingleton<Microsoft.AspNetCore.Mvc.Infrastructure.IClientErrorFactory, NightscoutV3ClientErrorFactory>();
+builder.Services.ConfigureOptions<NightscoutV3Errors>();
 builder.Services.AddEndpointsApiExplorer();
 
 // ── OpenAPI document generation ──────────────────────────────────────
@@ -222,29 +238,13 @@ builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddOpenApi("nocturne", options =>
 {
     options.ShouldInclude = ApiDocumentMembership.InNocturneDocument;
-    options.AddOperationTransformer<SummaryToDescriptionOperationTransformer>();
-    options.AddOperationTransformer<RequiredQueryParameterOperationTransformer>();
-    options.AddOperationTransformer<ControllerTagOperationTransformer>();
-    options.AddOperationTransformer<SecurityRequirementOperationTransformer>();
-    options.AddSchemaTransformer<NumericSchemaTransformer>();
-    options.AddDocumentTransformer<TagDescriptionDocumentTransformer>();
-    options.AddDocumentTransformer<SecuritySchemeDocumentTransformer>();
-    options.AddDocumentTransformer<IntroductionDocumentTransformer>();
-    options.AddDocumentTransformer<ScalarExtensionsDocumentTransformer>();
+    options.AddSharedTransformers();
 });
 
 builder.Services.AddOpenApi("nightscout", options =>
 {
     options.ShouldInclude = ApiDocumentMembership.InNightscoutDocument;
-    options.AddOperationTransformer<SummaryToDescriptionOperationTransformer>();
-    options.AddOperationTransformer<RequiredQueryParameterOperationTransformer>();
-    options.AddOperationTransformer<ControllerTagOperationTransformer>();
-    options.AddOperationTransformer<SecurityRequirementOperationTransformer>();
-    options.AddSchemaTransformer<NumericSchemaTransformer>();
-    options.AddDocumentTransformer<TagDescriptionDocumentTransformer>();
-    options.AddDocumentTransformer<SecuritySchemeDocumentTransformer>();
-    options.AddDocumentTransformer<IntroductionDocumentTransformer>();
-    options.AddDocumentTransformer<ScalarExtensionsDocumentTransformer>();
+    options.AddSharedTransformers();
 });
 
 // ── Service registration (grouped by concern) ──────────────────────────
@@ -258,6 +258,7 @@ builder.Services.AddConnectorInfrastructure(builder.Configuration);
 builder.Services.AddMigrationServices();
 builder.Services.AddCustomReports();
 builder.Services.AddPeers(builder.Configuration);
+builder.Services.AddRelay(builder.Configuration, builder.Environment);
 
 
 // Configure JWT authentication - derive signing key from instance key
@@ -334,6 +335,7 @@ builder.Services.AddCors(options =>
     });
 
     options.AddPolicy(LegacyApiCorsPolicy.Name, LegacyApiCorsPolicy.Configure);
+    options.AddPolicy(StatusProbeCorsPolicy.Name, StatusProbeCorsPolicy.Configure);
 });
 builder.Services.AddOptions<CorsOptions>().Configure<IConfiguration>((options, configuration) =>
     options.AddPolicy(DocsSiteCorsPolicy.Name, policy =>
@@ -341,10 +343,24 @@ builder.Services.AddOptions<CorsOptions>().Configure<IConfiguration>((options, c
 
 var app = builder.Build();
 
+if (planOutput is not null)
+{
+    Environment.ExitCode = await MigrationPlanCommand.RunAsync(
+        app.Services, migratorConnectionString, args, planOutput, CancellationToken.None);
+    return;
+}
+
 if (operatorCommand)
 {
     Environment.ExitCode = await TandemCommands.RunAsync(
         app.Services, args, Console.Out, CancellationToken.None);
+    return;
+}
+
+if (MigrateCommand.IsInvoked(args))
+{
+    Environment.ExitCode = await MigrateCommand.RunAsync(
+        app.Services, aspirePostgreSqlConnection, migratorConnectionString, args, CancellationToken.None);
     return;
 }
 
@@ -403,24 +419,28 @@ app.UseExceptionHandler(new ExceptionHandlerOptions
         : StatusCodes.Status500InternalServerError,
 });
 app.UseStatusCodePages();
-// Documentation paths get the any-origin policy, foreign origins on the legacy API get
-// LegacyApiCorsPolicy when the instance enables cors, everything else the credentialed default.
+// Documentation paths and the status probe get their any-origin policies, foreign origins on the
+// legacy API get LegacyApiCorsPolicy when the instance enables cors, everything else the
+// credentialed default.
 // A listed documentation site is decided after tenant resolution instead; see DocsSiteCorsPolicy.
 // The branches are complementary so exactly one CORS middleware ever runs per request:
 // chaining two would emit conflicting Access-Control-Allow-Origin headers. All sit ahead of
 // UseStaticFiles so the Scalar assets under wwwroot/scalar are covered, and ahead of
 // UseRouting so preflights short-circuit.
+bool AnyOriginPath(HttpContext context) =>
+    PublicDocsMiddleware.IsPublicDocsPath(context) || StatusProbeCorsPolicy.IsProbePath(context);
 bool FromDocsSite(HttpContext context) =>
-    !PublicDocsMiddleware.IsPublicDocsPath(context)
+    !AnyOriginPath(context)
     && DocsSiteCorsPolicy.IsListedOrigin(context, docsSiteOrigins, corsBaseDomain, corsAllowLocalhost);
 bool UsesLegacyApiCors(HttpContext context) =>
     LegacyApiCorsPolicy.Applies(context, app.Configuration, corsBaseDomain, corsAllowLocalhost);
 app.UseWhen(PublicDocsMiddleware.IsPublicDocsPath, branch => branch.UseCors(PublicDocsCorsPolicy));
+app.UseWhen(StatusProbeCorsPolicy.IsProbePath, branch => branch.UseCors(StatusProbeCorsPolicy.Name));
 app.UseWhen(
-    context => !FromDocsSite(context) && !PublicDocsMiddleware.IsPublicDocsPath(context) && UsesLegacyApiCors(context),
+    context => !FromDocsSite(context) && !AnyOriginPath(context) && UsesLegacyApiCors(context),
     branch => branch.UseCors(LegacyApiCorsPolicy.Name));
 app.UseWhen(
-    context => !FromDocsSite(context) && !PublicDocsMiddleware.IsPublicDocsPath(context) && !UsesLegacyApiCors(context),
+    context => !FromDocsSite(context) && !AnyOriginPath(context) && !UsesLegacyApiCors(context),
     branch => branch.UseCors());
 app.UseNocturneForwardedHeaders(builder.Configuration);
 app.UseMiddleware<ClientAddressMiddleware>();
@@ -444,6 +464,8 @@ app.UseWhen(
 
 app.UseMiddleware<JsonExtensionMiddleware>();
 app.UseMiddleware<V2FallbackMiddleware>();
+app.UseMiddleware<LegacyCountMiddleware>();
+app.UseMiddleware<HeadRequestMiddleware>();
 
 // Here rather than where minimal hosting would insert it, so the middleware below see the
 // matched endpoint.
@@ -495,8 +517,6 @@ app.UseMiddleware<AuditContextMiddleware>();
 // rather than 500. No policy names an authentication scheme, so PolicyEvaluator reads context.User
 // directly.
 app.UseAuthorization();
-
-app.UseMiddleware<CompatibilityProxyMiddleware>();
 
 // Map native API controllers
 app.MapControllers();
@@ -581,9 +601,13 @@ app.MapScalarApiReference((options, httpContext) =>
 // the read (app.is_share is not 'true'), so the endpoint gate is the only protection for that
 // PHI. No AllowAnonymous: the HasPermissions fallback policy applies, as on the rest of the
 // API surface. A public info page would need the latest_entry payload stripped first.
+var rootJson = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)
+{
+    Converters = { new Nocturne.Core.Models.Serializers.FiniteDoubleConverter() },
+};
 app.MapGet(
     "/",
-    async (IEntryService entries) =>
+    async (HttpContext context, IEntryService entries) =>
     {
         // The latest entry may be a cache hit; database_status says whether one was served, not that the database was reached.
         string databaseStatus = "unknown";
@@ -596,14 +620,17 @@ app.MapGet(
             if (entry != null)
             {
                 databaseStatus = "connected";
-                latestEntry = new
+                if (context.HasScope(Scope.GlucoseRead))
                 {
-                    date = entry.Date,
-                    dateString = entry.DateString,
-                    sgv = entry.Sgv,
-                    mbg = entry.Mbg,
-                    direction = entry.Direction,
-                };
+                    latestEntry = new
+                    {
+                        date = entry.Date,
+                        dateString = entry.DateString,
+                        sgv = entry.Sgv,
+                        mbg = entry.Mbg,
+                        direction = entry.Direction,
+                    };
+                }
             }
             else
             {
@@ -633,12 +660,16 @@ app.MapGet(
                     profile = "/api/v1/profile",
                     versions = "/api/versions",
                 },
-            }
+            },
+            rootJson
         );
     }
 );
 
 app.MapDefaultEndpoints();
+
+// Stryker disable once Statement : the binding is observable only in a running host, which no unit test starts
+Nocturne.Infrastructure.Data.Mappers.V4.UnknownDeviceEventKinds.LogTo(app.Services.GetRequiredService<ILoggerFactory>());
 
 app.Services.GetRequiredService<CredentialPathRedactor>()
     .Load(((IEndpointRouteBuilder)app).DataSources.SelectMany(source => source.Endpoints));
@@ -661,46 +692,8 @@ if (!isNSwagGeneration && !app.Environment.IsEnvironment("Testing"))
 
     DatabaseInitializationExtensions.ValidateRoleSeparation(aspirePostgreSqlConnection, migratorConnectionString);
 
-    // Run migrations under the dedicated migrator role using a throwaway data source.
-    {
-        using var scope = app.Services.CreateScope();
-        var logger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
-        var interceptor = scope.ServiceProvider.GetRequiredService<TenantConnectionInterceptor>();
-        await DatabaseInitializationExtensions.RunMigrationsAsync(migratorConnectionString, logger, interceptor);
-
-        // Apply the per-category public-share RLS policies, derived from the C# category map,
-        // so they cannot drift from the code. Runs under the migrator role like migrations.
-        await DatabaseInitializationExtensions.ReconcileShareRlsPoliciesAsync(migratorConnectionString, logger);
-
-        // Apply the tenant-table storage parameters; see TenantTableStorageParameters for why.
-        await DatabaseInitializationExtensions.ReconcileTenantTableStorageParametersAsync(migratorConnectionString, logger);
-
-        var startedAt = scope.ServiceProvider.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime;
-        var grantRevocation = scope.ServiceProvider.GetRequiredService<GrantRevocationService>();
-        await DatabaseInitializationExtensions.ReconcileMembershipReasonsAsync(
-            migratorConnectionString,
-            startedAt,
-            (unit, changes, token) => TeamReasonWrites.ApplyAsync(unit, changes, grantRevocation, startedAt, token),
-            logger);
-
-        // Background job records left Pending/Running by a previous process are orphans —
-        // the detached tasks died with it. Mark them Interrupted so polls report the truth.
-        await DatabaseInitializationExtensions.MarkInterruptedJobsAsync(
-            migratorConnectionString, Nocturne.API.Services.BackgroundJobLiveStates.ByTable, logger);
-    }
-
-    // Validate RLS, ownership, default privileges, and the context pool's isolation under the app role.
-    await app.Services.ValidateDatabaseConfigurationAsync();
-
-    // Sync config-managed OIDC providers to the database (satisfies FK constraints)
-    await OidcProviderService.SyncConfigProvidersAsync(app.Services);
-
-    // Bring pre-existing credential columns onto their at-rest storage format. Runs after
-    // migrations (it depends on the widened share_token column) and before the server accepts
-    // requests, so no request can read a column in the old format.
-    await CredentialAtRestStartupTask.RunAsync(app.Services);
-
-    await Nocturne.API.Services.Alerts.ConditionSchemaMigration.RunAsync(app.Services);
+    await DatabaseStartup.StartAsync(
+        app.Services, migratorConnectionString, postgreSqlOptions.StartupMigrations, CancellationToken.None);
 
     app.Lifetime.ApplicationStarted.Register(() => _ = app.Services
         .GetRequiredService<Nocturne.API.Services.V4.RawMmolProfileNotifier>()
@@ -797,7 +790,8 @@ internal class NSwagStartup
         services.AddControllers(options => options.AddNocturneBindingConventions())
             .AddApplicationPart(typeof(Nocturne.API.Program).Assembly);
 
-        services.AddOpenApiDocument(NSwagDocumentConfiguration.Configure);
+        services.AddOpenApiDocument((settings, provider) => NSwagDocumentConfiguration.Configure(
+            settings, provider.GetRequiredService<Microsoft.AspNetCore.Mvc.Infrastructure.IActionDescriptorCollectionProvider>()));
     }
 
     public void Configure(IApplicationBuilder app)

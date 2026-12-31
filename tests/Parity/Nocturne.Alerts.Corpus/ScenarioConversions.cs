@@ -61,6 +61,8 @@ public static class ScenarioConversions
             CobGrams = ctx.CobGrams,
             ReservoirUnits = ctx.ReservoirUnits,
             ReservoirIsLowerBound = ctx.ReservoirIsLowerBound ?? false,
+            ReservoirIsUpperBound = ctx.ReservoirIsUpperBound ?? false,
+            ReservoirFloor = ctx.ReservoirFloor,
             LastSiteChangeAt = Utc(ctx.LastSiteChangeAt),
             LastSensorStartAt = Utc(ctx.LastSensorStartAt),
             Predictions = ctx.Predictions?.Select(p => new PredictedGlucosePoint(p.OffsetMinutes, p.Mgdl)).ToList()
@@ -80,14 +82,16 @@ public static class ScenarioConversions
                 ?? (IReadOnlyList<GlucoseSeriesPoint>)[],
             ActiveAlerts = ctx.ActiveAlerts?.ToDictionary(
                     a => a.AlertId,
-                    a => new ActiveAlertSnapshot(a.State, Utc(a.TriggeredAt)!.Value, Utc(a.AcknowledgedAt)))
+                    a => new ActiveAlertSnapshot(a.State, Utc(a.TriggeredAt)!.Value, Utc(a.AcknowledgedAt), Utc(a.UnacknowledgedSince), Utc(a.DeliveredAt)))
                 ?? new Dictionary<Guid, ActiveAlertSnapshot>(),
+            ActiveAlertsUnknown = ctx.ActiveAlertsUnknown ?? false,
             LastApsCycleAt = Utc(ctx.LastApsCycleAt),
             LastApsEnactedAt = Utc(ctx.LastApsEnactedAt),
             PumpBatteryPercent = ctx.PumpBatteryPercent,
             ActiveTempBasal = ctx.ActiveTempBasal is { } tb
                 ? new TempBasalSnapshot(tb.Rate, tb.ScheduledRate, Utc(tb.StartedAt)!.Value)
                 : null,
+            ActiveTempBasalUnknown = ctx.ActiveTempBasalUnknown ?? false,
             UploaderBatteryPercent = ctx.UploaderBatteryPercent,
             TransmitterVoltageA = ctx.TransmitterVoltageA,
             TransmitterVoltageB = ctx.TransmitterVoltageB,
@@ -96,13 +100,16 @@ public static class ScenarioConversions
             ActiveOverride = ctx.ActiveOverride is { } ov
                 ? new OverrideSnapshot(Utc(ov.StartedAt)!.Value)
                 : null,
+            ActiveOverrideUnknown = ctx.ActiveOverrideUnknown ?? false,
             ActivePumpSuspension = ctx.ActivePumpSuspension is { } ps
                 ? new PumpSuspensionSnapshot(Utc(ps.StartedAt)!.Value)
                 : null,
+            ActivePumpSuspensionUnknown = ctx.ActivePumpSuspensionUnknown ?? false,
             SensitivityRatio = ctx.SensitivityRatio,
             ActiveDoNotDisturb = ctx.ActiveDoNotDisturb is { } dnd
                 ? new DoNotDisturbSnapshot(Utc(dnd.StartedAt)!.Value, dnd.Source)
                 : null,
+            ActiveDoNotDisturbUnknown = ctx.ActiveDoNotDisturbUnknown ?? false,
             HasEverApsCycled = ctx.HasEverApsCycled,
             HasEverPumpSnapshot = ctx.HasEverPumpSnapshot,
             HasEverUploaderSnapshot = ctx.HasEverUploaderSnapshot,
@@ -110,13 +117,21 @@ public static class ScenarioConversions
             GlucoseBucket = ParseWireEnum<GlucoseBucket>(ctx.GlucoseBucket),
             TargetLow = ctx.TargetLow,
             TargetHigh = ctx.TargetHigh,
+            TargetRangeHoldsUntil = ctx.TargetRangeHoldsUntil,
             LastCarbAt = Utc(ctx.LastCarbAt),
+            LastCarbUnknown = ctx.LastCarbUnknown ?? false,
+            LastFluidAt = Utc(ctx.LastFluidAt),
             LastBolusAt = Utc(ctx.LastBolusAt),
+            LastBolusUnknown = ctx.LastBolusUnknown ?? false,
             TenantTimeZoneId = ctx.TenantTimeZoneId,
             ActivePumpModes = ctx.ActivePumpModes?
                     .Select(m => new PumpModeSnapshot(m.Mode, Utc(m.StartedAt)!.Value))
                     .ToList()
                 ?? [],
+            ActivePumpModesUnknown = ctx.ActivePumpModesUnknown ?? false,
+            ActiveStateSpansUnknown = (ctx.ActiveStateSpansUnknown ?? [])
+                .Select(s => (ParseWireEnum<StateSpanCategory>(s.Category)!.Value, s.State))
+                .ToHashSet(),
             ActiveStateSpans = ctx.ActiveStateSpans?.ToDictionary(
                     s => (ParseWireEnum<StateSpanCategory>(s.Category)!.Value, s.State),
                     s => new StateSpanSnapshot(
@@ -124,11 +139,16 @@ public static class ScenarioConversions
                         s.State,
                         Utc(s.StartedAt)!.Value))
                 ?? new Dictionary<(StateSpanCategory, string?), StateSpanSnapshot>(),
+            OverrunStateSpans = (ctx.OverrunStateSpans ?? [])
+                .Select(s => (ParseWireEnum<StateSpanCategory>(s.Category)!.Value, s.State))
+                .ToHashSet(),
             ActiveTrackers = ctx.ActiveTrackers?.ToDictionary(
                     t => t.TrackerDefinitionId,
                     t => new ActiveTrackerReference(Utc(t.ReferenceAt)!.Value, Utc(t.RecordedAt), t.Scheduled))
                 ?? new Dictionary<Guid, ActiveTrackerReference>(),
+            ActiveTrackersUnknown = ctx.ActiveTrackersUnknown ?? false,
             SleepSessionActive = ctx.SleepSessionActive,
+            SleepSessionUnknown = ctx.SleepSessionUnknown ?? false,
             SensorState = ctx.SensorState is { } sensor
                 ? new SensorStateSnapshot(
                     ParseWireEnum<SensorState>(sensor.State)!.Value, Utc(sensor.Since), Utc(sensor.Until),

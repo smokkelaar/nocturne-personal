@@ -67,7 +67,7 @@ public partial class CareLinkAuthFlowService : IDisposable
         var state = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
 
         var authorizeUrl = BuildAuthorizeUrl(baseUrl, ssoConfig, codeChallenge, state);
-        _logger.LogDebug("Requesting authorize URL: {Url}", authorizeUrl);
+        _logger.LogDebug("Requesting the authorize page of {Url}", baseUrl);
 
         var authorizeResult = await FollowRedirectsToForm(authorizeUrl, ct);
         if (authorizeResult == null)
@@ -105,11 +105,7 @@ public partial class CareLinkAuthFlowService : IDisposable
         // anything else buys the caller another identical login and risks vendor lockout.
         if (postBody.Contains("captcha", StringComparison.OrdinalIgnoreCase) ||
             postBody.Contains("arkose", StringComparison.OrdinalIgnoreCase))
-            throw new HttpRequestException(
-                "CareLink login requires CAPTCHA verification. Please obtain a refresh token externally " +
-                "(e.g., using carelink-bridge's login tool) and configure it as the RefreshToken connector secret.",
-                null,
-                HttpStatusCode.Forbidden);
+            throw new CareLinkCaptchaRequiredException();
 
         if (postBody.Contains("Wrong username or password", StringComparison.OrdinalIgnoreCase))
             throw new HttpRequestException(
@@ -485,3 +481,13 @@ public partial class CareLinkAuthFlowService : IDisposable
     [GeneratedRegex(@"<input[^>]*type=""hidden""[^>]*name=""([^""]*)""\s*value=""([^""]*)""", RegexOptions.IgnoreCase)]
     private static partial Regex HiddenInputRegex();
 }
+
+/// <summary>
+/// Auth0 asked for a CAPTCHA, which a headless login cannot answer. Only a refresh token from the
+/// connect flow, where the person solves it in their own browser, gets past it.
+/// </summary>
+public sealed class CareLinkCaptchaRequiredException() : HttpRequestException(
+    "CareLink login requires CAPTCHA verification. Please obtain a refresh token externally "
+    + "(e.g., using carelink-bridge's login tool) and configure it as the RefreshToken connector secret.",
+    null,
+    HttpStatusCode.Forbidden);

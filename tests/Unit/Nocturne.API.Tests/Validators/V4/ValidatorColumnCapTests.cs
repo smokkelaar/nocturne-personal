@@ -3,13 +3,13 @@ using System.Reflection;
 using FluentAssertions;
 using FluentValidation;
 using FluentValidation.Validators;
-using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Nocturne.API.Validators.V4;
 using Nocturne.Infrastructure.Data;
 using Nocturne.Infrastructure.Data.Entities;
 using Xunit;
+using static Nocturne.API.Tests.Validators.V4.V4ActionBodies;
 
 namespace Nocturne.API.Tests.Validators.V4;
 
@@ -31,6 +31,7 @@ namespace Nocturne.API.Tests.Validators.V4;
 /// at most at its column.
 /// </remarks>
 [Trait("Category", "Unit")]
+[Trait("Category", "Guard")]
 public class ValidatorColumnCapTests
 {
     private static readonly IModel Model =
@@ -42,14 +43,17 @@ public class ValidatorColumnCapTests
         ["GoalNextStep"] = ["Goal"],
         ["PageView"] = ["PageViewCount"],
         ["ReservoirReport"] = ["PumpSnapshot", "DeviceEvent"],
-        ["Activity"] = ["StateSpan"],
+        ["Activity"] = ["StateSpan", "HeartRate", "StepCount"],
         ["CarbIntakeFood"] = ["TreatmentFood"],
+        ["AcceptMatch"] = ["TreatmentFood"],
         ["Notification"] = ["InAppNotification"],
         ["StartTrackerInstance"] = ["TrackerInstance"],
         ["CompleteTrackerInstance"] = ["TrackerInstance"],
+        ["CorrectTrackerInstance"] = ["TrackerInstance"],
         ["ApplyPreset"] = ["TrackerInstance"],
         ["NotificationThreshold"] = ["TrackerNotificationThreshold"],
         ["ConnectorFoodEntryImport"] = ["ConnectorFoodEntry"],
+        ["FoodNutrient"] = ["ConnectorFoodEntry"],
         ["ConnectorFoodImport"] = ["Food"],
         ["TimezoneEntry"] = ["TimezoneTimeline"],
         ["CoachMark"] = ["CoachMarkState"],
@@ -60,8 +64,6 @@ public class ValidatorColumnCapTests
         ["Acknowledge"] = ["AlertExcursion"],
         ["MarkDelivered"] = ["AlertDelivery"],
         ["MarkFailed"] = ["AlertDelivery"],
-        ["DiscrepancyAnalysisDto"] = ["DiscrepancyAnalysis"],
-        ["DiscrepancyDetailDto"] = ["DiscrepancyDetail"],
         ["PlatformPolicyUpdate"] = ["PlatformPolicy"],
         ["ReinstatePeer"] = ["PeerKey"],
     };
@@ -70,13 +72,14 @@ public class ValidatorColumnCapTests
     {
         ["CreateStateSpanRequest.OriginalId"] = "LegacyId",
         ["UpsertActivityRequest.Type"] = "State",
-        ["UpsertActivityRequest.EnteredBy"] = "Source",
         ["UpsertHeartRateRequest.App"] = "EnteredBy",
         ["UpsertStepCountRequest.App"] = "EnteredBy",
+        ["UpsertFluidIntakeRequest.App"] = "EnteredBy",
         ["ApplyPresetRequest.OverrideNotes"] = "StartNotes",
         ["ConnectorFoodImport.BrandName"] = "Category",
         ["DismissSetupStripRequest.Revision"] = "SetupStripDismissedRevision",
         ["MarkFailedRequest.Error"] = "LastError",
+        ["AcknowledgeRequest.App"] = "AcknowledgedApp",
         ["Food.DataSource"] = "ExternalSource",
     };
 
@@ -114,7 +117,6 @@ public class ValidatorColumnCapTests
         ["AlertRulesController.TestFireDryRun"] = ComputedResult,
         ["ClockFaceDataController.PreviewClockFaceChart"] = ComputedResult,
         ["ClockFaceDataController.PreviewClockFaceData"] = ComputedResult,
-        ["CompatibilityController.TestApiComparison"] = ComputedResult,
         ["MigrationController.TestConnection"] = ComputedResult,
         ["OidcProviderAdminController.TestUnsaved"] = ComputedResult,
         ["StatisticsController.AnalyzeGlucoseData"] = ComputedResult,
@@ -134,14 +136,17 @@ public class ValidatorColumnCapTests
         ["WebhookSettingsController.TestWebhookSettings"] = ComputedResult,
         ["MyTenantsController.GetOverview"] = ComputedResult,
         ["MyTenantsController.GetReview"] = ComputedResult,
-        ["AnalyticsController.TrackCustomEvent"] = NotStored,
         ["CareLinkConnectController.Complete"] = NotStored,
+        ["CareLinkConnectController.Confirm"] = CappedByTheAction,
         ["CareLinkConnectController.Start"] = NotStored,
         ["CompressionLowController.TriggerDetection"] = NotStored,
         ["ContentContributionsController.AcceptRelayedContribution"] = NotStored,
         ["ContentContributionsController.SubmitContribution"] = NotStored,
+        ["RelayChatController.SendRelayChatDiscord"] = NotStored,
+        ["RelayDiscordController.AuthorizeRelayDiscord"] = NotStored,
         ["DemoAdminController.SeedExtras"] = NotStored,
         ["GlucoseProcessingSettingsController.SetPreference"] = NotStored,
+        ["ProfileController.EditProfile"] = NotStored,
         ["SetupTherapyController.EnterTherapySettings"] = NotStored,
         ["SystemController.Heartbeat"] = NotStored,
         ["TranslationsController.AcceptRelayedContribution"] = NotStored,
@@ -157,11 +162,14 @@ public class ValidatorColumnCapTests
         ["UISettingsController.SaveAlarmConfiguration"] = StoredWhole,
         ["UISettingsController.SaveUISettings"] = StoredWhole,
         ["UserPreferencesController.UpdatePreferences"] = StoredWhole,
+        ["ProfileController.CopyProfile"] = CappedByTheAction,
         ["CustomReportsController.CreateCustomReport"] = CappedByTheAction,
         ["CustomReportsController.UpdateCustomReport"] = CappedByTheAction,
         ["ExternalNotificationsController.Send"] = CappedByTheAction,
+        ["RelayDiscordController.ReadRelayDiscordClaim"] = CappedByTheAction,
         ["TenantNotificationsController.Send"] = CappedByTheAction,
         ["TranslationsController.UpsertDrafts"] = CappedByTheAction,
+        ["DevAdminController.AddMember"] = DevelopmentOnly,
         ["DevAdminController.CreateTenant"] = DevelopmentOnly,
         ["DevAdminController.ImportScopedSnapshot"] = DevelopmentOnly,
         ["DevAdminController.ImportSnapshot"] = DevelopmentOnly,
@@ -219,18 +227,28 @@ public class ValidatorColumnCapTests
 
     private static readonly Dictionary<string, string> NotStoredInAColumn = new()
     {
+        ["MarkFailedRequest.RelayError"] = "read to tell the member whose Discord account Nocturne Relay holds no link for, and never stored",
         ["CreateLabHbA1cResultRequest.Unit"] = "refused unless it is percent or mmol/mol, and converted to the stored percent value",
         ["Food.CreatedAt"] = "read back from the food's own created timestamp and never stored from the body",
+        ["ConnectorFoodEntryImport.StoredMealName"] = "kept out of JSON, so no body carries it, and never written to the entry",
+        ["ConnectorFoodEntryImport.FormerExternalEntryId"] = "kept out of JSON, so no body carries it, and only looked up",
+        ["ConnectorFoodEntryImport.CarbIntakeLegacyId"] = "kept out of JSON, so no body carries it, and only compared",
         ["BodyWeight.UpstreamIdentifier"] = "read from an upstream document and never mapped onto the body weight entity",
         ["CreateProfileActivationRequest.Notes"] = "kept in the activation's additional properties, which are jsonb",
+        ["UpsertProfileActivationRequest.Notes"] = "kept in the activation's additional properties, which are jsonb",
         ["UpsertActivityRequest.Description"] = "kept in the state span's metadata, which is jsonb",
         ["UpsertActivityRequest.Intensity"] = "kept in the state span's metadata, which is jsonb",
         ["UpsertActivityRequest.Notes"] = "kept in the state span's metadata, which is jsonb",
         ["UpsertActivityRequest.DistanceUnits"] = "kept in the state span's metadata, which is jsonb",
         ["UpsertActivityRequest.EnergyUnits"] = "kept in the state span's metadata, which is jsonb",
         ["UpsertActivityRequest.Name"] = "kept in the state span's metadata, which is jsonb",
+        ["FoodNutrient.Nutrient"] = "kept in the food entry's nutrient list, which is jsonb",
+        ["FoodNutrient.Unit"] = "kept in the food entry's nutrient list, which is jsonb",
         ["Food.Foods"] = StoredWhole,
         ["PeopleViewRequest.Query"] = StoredWhole,
+        ["RemoteControlRegistration.OverridePresets"] = StoredWhole,
+        ["RemoteControlRegistration.ProfileEditLimits"] = StoredWhole,
+        ["RemoteControlRegistration.ScheduledSwitches"] = StoredWhole,
         ["CreateClockFaceRequest.Config"] = StoredWhole,
         ["UpdateClockFaceRequest.Config"] = StoredWhole,
         ["CreateNotificationRequest.Actions"] = StoredWhole,
@@ -239,7 +257,6 @@ public class ValidatorColumnCapTests
         ["CarbRatioSchedule.Entries"] = StoredWhole,
         ["SensitivitySchedule.Entries"] = StoredWhole,
         ["TargetRangeSchedule.Entries"] = StoredWhole,
-        ["MarkFailedRequest.Error"] = "stored as the delivery's last error, an unbounded text column",
         ["UpsertApsSnapshotRequest.SuggestedJson"] = StoredWhole,
         ["UpsertApsSnapshotRequest.EnactedJson"] = StoredWhole,
         ["UpsertApsSnapshotRequest.PredictedDefaultJson"] = StoredWhole,
@@ -312,33 +329,6 @@ public class ValidatorColumnCapTests
             .SelectMany(a => Carried(a.Body))
             .Select(c => c.Type)
             .Where(t => !checkedTypes.Contains(t))];
-    }
-
-    private static IEnumerable<(string Action, Type Body)> ActionBodies() =>
-        typeof(CreateBolusRequestValidator).Assembly.GetTypes()
-            .Where(t => t is { IsClass: true, IsAbstract: false } && typeof(ControllerBase).IsAssignableFrom(t)
-                        && t.Namespace?.StartsWith("Nocturne.API.Controllers.V4", StringComparison.Ordinal) == true)
-            .SelectMany(c => c.GetMethods(BindingFlags.Public | BindingFlags.Instance)
-                .SelectMany(m => m.GetParameters()
-                    .Where(p => p.IsDefined(typeof(FromBodyAttribute), inherit: true))
-                    .Select(p => (Action: $"{c.Name}.{m.Name}", Body: ElementTypeOf(p.ParameterType)))))
-            .Where(a => IsCarriedType(a.Body))
-            .Distinct();
-
-    private static bool IsCarriedType(Type type) =>
-        type is { IsClass: true } && type != typeof(string) && type.Namespace?.StartsWith("Nocturne", StringComparison.Ordinal) == true;
-
-    private static Type ElementTypeOf(Type body)
-    {
-        if (body.IsArray)
-        {
-            return body.GetElementType()!;
-        }
-
-        var enumerable = body != typeof(string)
-            ? body.GetInterfaces().Append(body).FirstOrDefault(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IEnumerable<>))
-            : null;
-        return enumerable?.GetGenericArguments()[0] ?? body;
     }
 
     /// <summary>

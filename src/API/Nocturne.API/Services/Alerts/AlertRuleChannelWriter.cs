@@ -1,12 +1,15 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Nocturne.API.Models.Requests.V4;
-using Nocturne.API.Services.Chat;
+using Nocturne.API.Services.Alerts.Providers;
+using Nocturne.API.Services.Alerts.Webhooks;
+using Nocturne.Core.Constants;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Alerts;
 using Nocturne.Core.Models.ClientDevices;
 using Nocturne.Infrastructure.Data;
+using Nocturne.Infrastructure.Data.Extensions;
 using Nocturne.Infrastructure.Data.Services;
 
 namespace Nocturne.API.Services.Alerts;
@@ -18,6 +21,10 @@ namespace Nocturne.API.Services.Alerts;
 /// </summary>
 public sealed class AlertRuleChannelWriter(ISecretEncryptionService encryption)
 {
+    /// <summary>Why a channel that goes to a member is not kept, for the rule editor and the setup hub.</summary>
+    internal const string KeepMemberChannelDetail =
+        "Only a channel with a typed-in destination can be kept. A channel to a member sends again when that member has access.";
+
     /// <summary>
     /// Fills in a DM channel's destination from the caller's linked identity on that channel's
     /// platform, routes an in-app channel (see <see cref="ResolveInAppRecipientAsync"/>), and
@@ -64,8 +71,18 @@ public sealed class AlertRuleChannelWriter(ISecretEncryptionService encryption)
             return null;
         }
 
+        if (channels.Count > AlertRuleLimits.MaxChannels)
+        {
+            return $"A rule can have at most {AlertRuleLimits.MaxChannels} channels.";
+        }
+
         foreach (var ch in channels)
         {
+            if (RejectOversizedDestination(ch) is { } badLength)
+            {
+                return badLength;
+            }
+
             if (RejectOversizedSecret(ch) is { } badSecret)
             {
                 return badSecret;
@@ -114,11 +131,12 @@ public sealed class AlertRuleChannelWriter(ISecretEncryptionService encryption)
                 if (ch.Destination is null)
                 {
                     var name = PlatformDisplayName(platform);
-                    return platform == "whatsapp"
-                        ? "No linked WhatsApp account for this user. Send /connect to the Nocturne bot "
-                            + "in WhatsApp, or enter a WhatsApp number as the destination."
-                        : $"No linked {name} account for this user. Link {name} under "
-                            + $"Connectors & Apps, or enter a {name} user ID as the destination.";
+                    var link = platform == "discord"
+                        ? "Link Discord in your settings, under Chat accounts"
+                        : $"Send /connect to the Nocturne bot in {name}";
+                    var destination = platform == "whatsapp" ? "WhatsApp number" : $"{name} user ID";
+                    return $"No linked {name} account for this user. {link}, "
+                        + $"or enter a {destination} as the destination.";
                 }
             }
 
@@ -161,6 +179,20 @@ public sealed class AlertRuleChannelWriter(ISecretEncryptionService encryption)
                 + $"{SecretMaxBytes} bytes once UTF-8 encoded; got {bytes}.";
     }
 
+    private static string? RejectOversizedDestination(CreateAlertRuleChannelRequest ch)
+    {
+        if (ch.Destination?.Length > ColumnLengths.AlertRuleChannel.Destination)
+        {
+            return $"A {EnumWireNames<ChannelType>.Of(ch.ChannelType)} channel's destination must be at most "
+                + $"{ColumnLengths.AlertRuleChannel.Destination} characters.";
+        }
+
+        return ch.ChannelType == ChannelType.Webhook
+               && WebhookProvider.UrlsOf(ch.Destination ?? "").Length > WebhookRequestSender.MaxUrls
+            ? $"A webhook channel can name at most {WebhookRequestSender.MaxUrls} addresses."
+            : null;
+    }
+
     private static string? RejectInvalidDeviceActionChannel(CreateAlertRuleChannelRequest ch)
     {
         if (string.IsNullOrWhiteSpace(ch.Destination) || !DeviceKinds.IsValid(ch.Destination))
@@ -189,7 +221,7 @@ public sealed class AlertRuleChannelWriter(ISecretEncryptionService encryption)
 
     /// <summary>
     /// Returns the platform user ID linked to the calling subject within this tenant, or null when
-    /// the subject has no active link on that platform. Resolution happens here rather than at
+    /// the subject has no link on that platform. Resolution happens here rather than at
     /// delivery because a dispatch runs from the background orchestrator, where there is no caller
     /// to attribute a DM to — and a rule carries no owner of its own.
     /// </summary>
@@ -201,7 +233,7 @@ public sealed class AlertRuleChannelWriter(ISecretEncryptionService encryption)
             return null;
         }
 
-        return await ChatIdentityDirectoryService.ReachableLinksOfTenant(db, db.TenantId)
+        return await ChatLinks.ReachableOfTenant(db, db.TenantId)
             .Where(d => d.NocturneUserId == subjectId.Value && d.Platform == platform)
             .OrderBy(d => d.CreatedAt)
             .Select(d => d.PlatformUserId)
@@ -272,15 +304,10 @@ public sealed class AlertRuleChannelWriter(ISecretEncryptionService encryption)
         CancellationToken ct)
     {
         var channels = requests.ToList();
-        var links = new Dictionary<(string Platform, string PlatformUserId), Guid>();
+        IReadOnlyDictionary<(string Platform, string PlatformUserId), Guid> links =
+            new Dictionary<(string, string), Guid>();
         if (channels.Any(c => ChannelDestinations.ResolvesFromLinkedIdentity(c.ChannelType)))
-        {
-            foreach (var link in await ChatIdentityDirectoryService.LinksOfTenant(db, db.TenantId)
-                         .AsNoTracking()
-                         .Select(d => new { d.Platform, d.PlatformUserId, d.NocturneUserId })
-                         .ToListAsync(ct))
-                links.TryAdd((link.Platform, link.PlatformUserId), link.NocturneUserId);
-        }
+            links = await ChatLinks.KeyMapOfTenantAsync(db, db.TenantId, ct);
 
         return channels.Select(req =>
         {
@@ -304,7 +331,8 @@ public sealed class AlertRuleChannelWriter(ISecretEncryptionService encryption)
                 SerializeMetadata(req.Metadata),
                 Secret: req.Secret is null ? null : EncryptSecret(req.Secret),
                 KeepsStoredSecret: req.Secret is null,
-                FromLevel: req.FromLevel);
+                FromLevel: req.FromLevel,
+                SendsFollowUps: req.ChannelType == ChannelType.Webhook ? req.SendsFollowUps : null);
         }).ToList();
     }
 

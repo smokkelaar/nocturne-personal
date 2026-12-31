@@ -1,3 +1,4 @@
+using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Models.Identity;
 
 namespace Nocturne.Core.Contracts.Identity;
@@ -12,8 +13,14 @@ namespace Nocturne.Core.Contracts.Identity;
 /// </remarks>
 public interface IMemberInviteRepository
 {
-    /// <summary>Stores an invite and returns its id.</summary>
-    Task<Guid> CreateAsync(NewMemberInvite invite, CancellationToken ct);
+    /// <summary>
+    /// Stores an invite whose access ends at <see cref="NewMemberInvite.AccessEndsAt"/> or with its maker's
+    /// own direct access, whichever is sooner. Stores nothing and says why when its maker holds no direct
+    /// access in force on the tenant at <see cref="NewMemberInvite.CreatedAt"/>, or when it gives the owner
+    /// role and would end.
+    /// </summary>
+    /// <exception cref="CallerAccessLoweredException"><paramref name="maker"/> holds less than the invite was judged on.</exception>
+    Task<MemberInviteCreation> CreateAsync(NewMemberInvite invite, CallerStanding? maker, CancellationToken ct);
 
     /// <summary>
     /// The invite of <paramref name="tenantId"/> whose token hashes to <paramref name="tokenHash"/>,
@@ -30,6 +37,12 @@ public interface IMemberInviteRepository
     /// maker that revoked the invite first.
     /// </summary>
     Task<MemberInviteClaim> TryClaimUseAsync(Guid inviteId, DateTime now, CancellationToken ct);
+
+    /// <summary>
+    /// Whether somebody removed <paramref name="subjectId"/> from <paramref name="tenantId"/> after
+    /// <paramref name="since"/>, as the last end of their membership since then. One who left by themselves may return.
+    /// </summary>
+    Task<bool> WasRemovedSinceAsync(Guid tenantId, Guid subjectId, DateTime since, CancellationToken ct);
 
     /// <summary>
     /// Revokes at <paramref name="now"/> every invite of <paramref name="tenantId"/> that
@@ -57,7 +70,10 @@ public interface IMemberInviteRepository
     /// <summary>The invites of <paramref name="tenantId"/> with their uses, newest first.</summary>
     Task<IReadOnlyList<MemberInviteRecord>> GetForTenantAsync(Guid tenantId, CancellationToken ct);
 
-    /// <summary>Revokes invite <paramref name="inviteId"/> of <paramref name="tenantId"/> at <paramref name="now"/>.</summary>
+    /// <summary>
+    /// Revokes invite <paramref name="inviteId"/> of <paramref name="tenantId"/> at <paramref name="now"/>, in one
+    /// statement conditioned on it not being revoked, so of two revocations at once one is stored and audited.
+    /// </summary>
     Task<MemberInviteRevocation> RevokeAsync(Guid inviteId, Guid tenantId, DateTime now, CancellationToken ct);
 
     /// <summary>

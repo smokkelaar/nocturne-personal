@@ -2,6 +2,7 @@ using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Nocturne.API.Authorization;
+using Nocturne.API.Helpers;
 using Nocturne.Connectors.Core.Interfaces;
 using Nocturne.Core.Contracts.Multitenancy;
 
@@ -36,7 +37,30 @@ public sealed class DelegatedConnectorSyncLimiter : IDisposable
     /// most tenants times connectors.
     /// </summary>
     public RateLimitLease Acquire(Guid tenantId, IConnectorSyncExecutor executor) =>
-        _limiter.AttemptAcquire($"{tenantId}:{executor.ConnectorId}");
+        Acquire(tenantId, executor.ConnectorId);
+
+    /// <summary>
+    /// Takes one sync of each connector of <paramref name="connectorIds"/>, for an action that starts them all.
+    /// The refusal when one of them has none left, or null. The ids are the registered ones.
+    /// </summary>
+    internal RateLimitRejectionResult? Refuses(Guid tenantId, IEnumerable<string> connectorIds)
+    {
+        foreach (var connectorId in connectorIds)
+        {
+            using var lease = Acquire(tenantId, connectorId);
+            if (!lease.IsAcquired)
+                return RejectionOf(lease);
+        }
+
+        return null;
+    }
+
+    internal static RateLimitRejectionResult RejectionOf(RateLimitLease lease) =>
+        new(lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter) ? retryAfter : null);
+
+    // Ids are compared without case wherever a caller names one.
+    private RateLimitLease Acquire(Guid tenantId, string connectorId) =>
+        _limiter.AttemptAcquire($"{tenantId}:{connectorId.ToLowerInvariant()}");
 
     public void Dispose() => _limiter.Dispose();
 }
@@ -60,7 +84,7 @@ public sealed class LimitDelegatedConnectorSyncAttribute : Attribute, IAsyncActi
         if (executor is null)
         {
             context.Result = ((ControllerBase)context.Controller).Problem(
-                detail: $"Connector not found: {connectorId}",
+                detail: $"Connector not found: {LogText.Quote(connectorId)}",
                 statusCode: StatusCodes.Status404NotFound,
                 title: "Not Found");
             return;
@@ -73,8 +97,7 @@ public sealed class LimitDelegatedConnectorSyncAttribute : Attribute, IAsyncActi
 
             if (!lease.IsAcquired)
             {
-                context.Result = new RateLimitRejectionResult(
-                    lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter) ? retryAfter : null);
+                context.Result = DelegatedConnectorSyncLimiter.RejectionOf(lease);
                 return;
             }
         }

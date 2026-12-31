@@ -25,13 +25,12 @@
         date: new Date(y, m - 1, d),
         value: day.averageGlucoseMgdl ?? null,
         totalCount: day.totalCount ?? 0,
-        filteredCount: Object.values(counts).reduce(
-          (sum, count) => sum + count,
-          0
-        ),
+        filteredCount: Object.values(counts).reduce((sum, count) => sum + count, 0),
         averageGlucoseMgdl: day.averageGlucoseMgdl ?? null,
+        outsideSensorRange: day.outsideSensorRange,
         totalBolusUnits: day.totalBolusUnits ?? null,
         totalBasalUnits: day.totalBasalUnits ?? null,
+        basalScheduleMissingHours: day.basalScheduleMissingHours ?? 0,
         totalDailyDose: day.totalDailyDose ?? null,
         totalCarbs: day.totalCarbs ?? null,
         timeInRangePercent: day.timeInRangePercent ?? null,
@@ -45,9 +44,7 @@
     return cellFill;
   }
 
-  function getVisibleCounts(
-    counts: Record<string, number>
-  ): [string, number][] {
+  function getVisibleCounts(counts: Record<string, number>): [string, number][] {
     return Object.entries(counts)
       .filter(([, count]) => count > 0)
       .sort(([, a], [, b]) => b - a);

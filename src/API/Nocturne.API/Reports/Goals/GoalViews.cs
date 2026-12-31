@@ -3,10 +3,12 @@ using System.Text.Json.Serialization;
 using Nocturne.Core.Contracts.Reports;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Goals;
+using Nocturne.Core.Models.Identity;
 
 namespace Nocturne.API.Reports.Goals;
 
 /// <summary>The person's goals for the reader, oldest first, and the writes the reader may make.</summary>
+/// <param name="Goals">The goals, each with the progress and record this reader may see.</param>
 /// <param name="CanSet">
 /// The reader is an owner holding <c>goals.write</c>, on a sign-in session or a credential that holds full access: they
 /// set, accept, decline and retire goals.
@@ -37,7 +39,13 @@ public enum GoalFigureData
 /// A fact's figure over the last days, for a reader who is writing a goal on it: what the goal would be compared with
 /// now, and how its pin draws. It states nothing about any goal.
 /// </summary>
+/// <param name="Dataset">The dataset of the reports engine that holds the fact.</param>
+/// <param name="Field">The field of <see cref="Dataset"/> that is the fact.</param>
+/// <param name="Days">How many of the last days the fact is read over.</param>
+/// <param name="Label">The fact's label; the field name for a fact the engine does not have.</param>
 /// <param name="Unit">The unit of <see cref="Value"/>: the fact's own, mg/dL for glucose; null for a fact without one.</param>
+/// <param name="Glucose">What <see cref="Value"/> measures in glucose, so a reader sees it in their own unit.</param>
+/// <param name="Color">The fact's color; null for a fact with none.</param>
 /// <param name="ScaleMax">The top of the pin's bar, in <see cref="Unit"/>.</param>
 /// <param name="Range">The glucose the fact counts, as <see cref="GoalView.Range"/> gives it.</param>
 /// <param name="Value">The figure over <see cref="Period"/>; null when there is none, or the reader cannot check the fact.</param>
@@ -52,6 +60,7 @@ public sealed record GoalFigure(
     [property: Required] int Days,
     [property: Required] string Label,
     string? Unit,
+    [property: Required] FlagFactGlucose Glucose,
     ChartColor? Color,
     double? ScaleMax,
     GoalRange? Range,
@@ -85,6 +94,7 @@ internal static class GoalViews
             goal.Comparison,
             goal.Value,
             judging.Condition?.Field.Unit,
+            judging.Condition?.Glucose ?? FlagFactGlucose.None,
             goal.DueOn,
             StateOf(goal, judging.ShowsRecord),
             goal.PreviousGoalId,
@@ -134,6 +144,7 @@ internal static class GoalViews
             unsaved.Days,
             judging.Condition?.Field.Label ?? unsaved.Field,
             judging.Condition?.Field.Unit,
+            judging.Condition?.Glucose ?? FlagFactGlucose.None,
             judging.Condition?.Field.Color,
             judging.Condition is { } condition ? GoalCatalogue.ScaleMaxOf(condition) : null,
             RangeOf(judging),
@@ -159,15 +170,17 @@ internal static class GoalViews
         goal.State == GoalState.Active && goal.DueOn is { } due && due < today;
 
     /// <summary>
-    /// The glucose the judged fact counts: a consensus band's own edges, or for a band of the person's own range the bound
-    /// the judgement read.
+    /// The glucose the judged fact counts: a consensus band's own edges, for a band of the person's target group the range
+    /// the judgement read, or for a band of the person's own range the bound it read.
     /// </summary>
     internal static GoalRange? RangeOf(GoalJudging judging)
     {
         if (judging.Condition?.Fact is not { Band: { } band } fact)
             return null;
         if (!fact.OwnRange)
-            return new GoalRange(band.FromMgdl, band.ToMgdl, false);
+            return FlagJudgement.EdgesOf(band, judging.Judgement?.ConsensusRange) is { } edges
+                ? new GoalRange(edges.FromMgdl, edges.ToMgdl, false)
+                : null;
         if (judging.Judgement?.Bound is not { } bound)
             return null;
 
@@ -241,6 +254,8 @@ internal static class GoalViews
     {
         if (a is not { } value)
             return null;
+        if (!ValueLimits.IsWithin(value, ValueLimits.Unscaled) || !ValueLimits.IsWithin(b, ValueLimits.Unscaled))
+            return value - b;
         var places = Math.Min(Math.Max(PlacesOf(value), PlacesOf(b)), 15);
         return ScaledRounding.Round(value - b, places);
     }

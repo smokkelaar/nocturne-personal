@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
@@ -121,6 +122,32 @@ public class ProfileActivationIntegrationTests : ApiIntegrationTestBase
             servedIds.Select(MongoObjectId.FromGuid), "v3 serves the same identifier v1 does");
     }
 
+    [Theory]
+    [InlineData("duration", -5)]
+    [InlineData("durationInMilliseconds", -300_000)]
+    public async Task A_switch_with_a_length_below_zero_leaves_the_profile_before_it_in_force(string field, int length)
+    {
+        var client = CreateAuthenticatedClient();
+        var mills = MinutesAgo(60);
+        object Switch(string id, long at, string profile) =>
+            new { _id = id, eventType = "Profile Switch", created_at = Iso(at), enteredBy = "careportal", profile };
+        var never = JsonSerializer.SerializeToNode(Switch("6500000000000000000000d2", mills + 60_000, "Sick"))!;
+        never[field] = length;
+
+        await PostV1Async(client, Switch("6500000000000000000000d1", mills, "Weekday"));
+        await PostV1Async(client, never);
+
+        foreach (var at in new[] { mills + 60_000, mills + 1_800_000 })
+        {
+            var active = await GetAsync(client, $"/api/v4/profile/activations/active?at={Uri.EscapeDataString(Iso(at))}");
+            active["activation"]!["baseProfileName"]!.GetValue<string>().Should().Be("Weekday");
+        }
+
+        var served = (await GetAsync(client, "/api/v1/treatments")).AsArray()
+            .Single(t => t!["profile"]!.GetValue<string>() == "Sick")!;
+        served[field]!.GetValue<int>().Should().Be(length, "it is served with the length it was sent with");
+    }
+
     [Fact]
     public async Task The_confirmation_is_in_force_and_its_profile_is_read_as_uploaded()
     {
@@ -129,14 +156,14 @@ public class ProfileActivationIntegrationTests : ApiIntegrationTestBase
         await PostV1Async(client, ProfileSwitchV1("6500000000000000000000b1", switchMills));
         await PostV1Async(client, EffectiveSwitchV1("6500000000000000000000b2", switchMills + 30_000));
 
-        var active = await GetAsync(client, "/api/v4/profile/activations/active");
+        var active = (await GetAsync(client, "/api/v4/profile/activations/active"))["activation"]!;
         active["phase"]!.GetValue<string>().Should().Be("Effective");
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var resolved = await WithScopeAsync(async sp => (
             Source: (await sp.GetRequiredService<IProfileActivationResolver>().GetAtAsync(now))!.Source,
             Basal: await sp.GetRequiredService<IBasalRateResolver>().GetBasalRateAsync(now),
-            Sensitivity: await sp.GetRequiredService<ISensitivityResolver>().GetSensitivityAsync(now)));
+            Sensitivity: await sp.GetRequiredService<ISensitivityResolver>().FindSensitivityAsync(now)));
 
         resolved.Source.Should().Be(ProfileScheduleSource.CustomizedSnapshot);
         resolved.Basal.Should().BeApproximately(1.1, 1e-9, "110% is already in the effective profile");
@@ -173,11 +200,11 @@ public class ProfileActivationIntegrationTests : ApiIntegrationTestBase
     }
 
     [Fact]
-    public async Task No_activation_answers_no_content()
+    public async Task No_activation_answers_ok_with_a_null_activation()
     {
-        var response = await CreateAuthenticatedClient().GetAsync("/api/v4/profile/activations/active");
+        var answer = await GetAsync(CreateAuthenticatedClient(), "/api/v4/profile/activations/active");
 
-        response.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        answer["activation"].Should().BeNull();
     }
 
     [Fact]

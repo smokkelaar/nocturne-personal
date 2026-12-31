@@ -5,6 +5,8 @@
 @source "../node_modules/water-ui/src";
 /* The app's alert replay, embedded in the alerts docs. */
 @source "../node_modules/@nocturne/app/src/lib/components/alerts";
+/* The setup wizard's washed radio card, which the docs pickers reuse. */
+@source "../node_modules/@nocturne/app/src/lib/components/wizard/ChoiceCard.svelte";
 @source "../node_modules/@nocturne/charts/src";
 @source "../node_modules/@nocturne/app/node_modules/layerchart/dist";
 @source not "../locales/";
@@ -25,7 +27,6 @@
   --feature-privacy: oklch(0.577 0.245 27.325);
   --feature-realtime: oklch(0.666 0.179 58.318);
   --feature-open-source: oklch(0.488 0.243 264.376);
-
 }
 
 .dark {
@@ -39,7 +40,6 @@
   --feature-privacy: oklch(0.577 0.245 27.325);
   --feature-realtime: oklch(0.769 0.188 70);
   --feature-open-source: oklch(0.488 0.243 264.376);
-
 }
 
 @theme inline {

@@ -14,6 +14,7 @@ using Nocturne.API.Attributes;
 using Nocturne.API.Controllers.V1;
 using Nocturne.Core.Contracts.Health;
 using Nocturne.Core.Contracts.V4;
+using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Authorization;
 using Xunit;
@@ -115,7 +116,7 @@ public class ActivityV1WriteScopeTests
         forbidden.StatusCode.Should().Be(StatusCodes.Status403Forbidden);
         JsonSerializer.Serialize(forbidden.Value).Should().Contain(Scope.TreatmentsReadWrite);
         service.Verify(
-            s => s.UpdateActivityAsync(It.IsAny<string>(), It.IsAny<Activity>(), It.IsAny<CancellationToken>()),
+            s => s.UpdateActivityAsync(It.IsAny<string>(), It.IsAny<Activity>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -140,9 +141,9 @@ public class ActivityV1WriteScopeTests
         service.Setup(s => s.GetStoredActivitiesAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
         service.Setup(s => s.CreateActivitiesAsync(It.IsAny<IEnumerable<Activity>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((IEnumerable<Activity> a, WriteOrigin _, CancellationToken _) => a.ToList());
-        service.Setup(s => s.UpdateActivityAsync(It.IsAny<string>(), It.IsAny<Activity>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((string _, Activity a, CancellationToken _) => a);
+            .ReturnsAsync((IEnumerable<Activity> a, WriteOrigin _, CancellationToken _) => new BulkWrite<Activity>(a.ToList(), 0));
+        service.Setup(s => s.UpdateActivityAsync(It.IsAny<string>(), It.IsAny<Activity>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, Activity a, WriteOrigin _, CancellationToken _) => a);
         var decomposer = new Mock<IActivityDecomposer>();
         decomposer.Setup(d => d.RequiredWriteScope(It.IsAny<Activity>()))
             .Returns((Activity a) => a.Type == "heartrate" ? Scope.HeartRateReadWrite

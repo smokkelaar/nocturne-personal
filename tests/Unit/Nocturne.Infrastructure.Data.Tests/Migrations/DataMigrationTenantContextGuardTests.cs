@@ -30,6 +30,7 @@ namespace Nocturne.Infrastructure.Data.Tests.Migrations;
 /// </para>
 /// </summary>
 [Trait("Category", "Unit")]
+[Trait("Category", "Guard")]
 public class DataMigrationTenantContextGuardTests
 {
     /// <summary>
@@ -107,7 +108,8 @@ public class DataMigrationTenantContextGuardTests
     {
         Offenders(ContextlessScopedDml).Should().BeEmpty(
             "DML on a tenant-scoped table under FORCE RLS matches no row until "
-            + "app.current_tenant_id is set, so the migration records as applied having done nothing");
+            + "app.current_tenant_id is set, so the migration records as applied having done nothing; loop over "
+            + "tenants and set_config('app.current_tenant_id', <id>, ...) in each iteration");
     }
 
     [Fact]

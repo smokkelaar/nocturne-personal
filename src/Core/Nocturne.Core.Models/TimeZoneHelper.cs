@@ -125,21 +125,15 @@ public static class TimeZoneHelper
     }
 
     /// <summary>
-    /// Attempts an exact <see cref="TimeZoneInfo.FindSystemTimeZoneById(string)"/> lookup, returning
-    /// <see langword="false"/> instead of throwing when the ID is unknown or the zone data is invalid.
+    /// An exact lookup that answers <see langword="false"/> for every id that names no readable zone. On Linux
+    /// <see cref="TimeZoneInfo.FindSystemTimeZoneById(string)"/> throws a <see cref="System.Security.SecurityException"/>
+    /// for a region alone (<c>America</c>), which is a directory of the zone database.
     /// </summary>
     private static bool TryFindSystemTimeZone(string id, out TimeZoneInfo timeZone)
     {
-        try
-        {
-            timeZone = TimeZoneInfo.FindSystemTimeZoneById(id);
-            return true;
-        }
-        catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
-        {
-            timeZone = TimeZoneInfo.Utc;
-            return false;
-        }
+        var known = TimeZoneInfo.TryFindSystemTimeZoneById(id, out var found);
+        timeZone = found ?? TimeZoneInfo.Utc;
+        return known;
     }
 
     /// <summary>
@@ -211,6 +205,38 @@ public static class TimeZoneHelper
         return timeZone.IsInvalidTime(wall)
             ? DateTime.SpecifyKind(GapEnd(wall, timeZone), DateTimeKind.Utc)
             : TimeZoneInfo.ConvertTimeToUtc(wall, timeZone);
+    }
+
+    /// <summary>The UTC offset of <paramref name="zone"/> at <paramref name="mills"/>, in milliseconds.</summary>
+    public static long OffsetMills(TimeZoneInfo zone, long mills) =>
+        (long)zone.GetUtcOffset(DateTimeOffset.FromUnixTimeMilliseconds(mills)).TotalMilliseconds;
+
+    /// <summary>The first millisecond after <paramref name="fromMills"/> at another UTC offset, or <paramref name="untilMills"/>.</summary>
+    public static long OffsetHoldsUntil(TimeZoneInfo zone, long fromMills, long untilMills)
+    {
+        var offset = OffsetMills(zone, fromMills);
+        var same = fromMills;
+        while (same < untilMills)
+        {
+            var probe = Math.Min(same + TimeSpan.MillisecondsPerHour, untilMills);
+            if (OffsetMills(zone, probe) == offset)
+            {
+                same = probe;
+                continue;
+            }
+
+            while (probe - same > 1)
+            {
+                var middle = same + (probe - same) / 2;
+                if (OffsetMills(zone, middle) == offset)
+                    same = middle;
+                else
+                    probe = middle;
+            }
+            return probe;
+        }
+
+        return untilMills;
     }
 
     private static DateTime GapEnd(DateTime wall, TimeZoneInfo timeZone)

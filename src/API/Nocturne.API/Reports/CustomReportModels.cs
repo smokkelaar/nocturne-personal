@@ -1,8 +1,14 @@
 using System.Text.Json;
+using Nocturne.Core.Models;
+using Nocturne.Core.Models.Configuration;
 
 namespace Nocturne.API.Reports;
 
 /// <summary>A saved custom report as the list shows it.</summary>
+/// <param name="Id">Names the report in every request about it.</param>
+/// <param name="Name">The name it was saved under.</param>
+/// <param name="UpdatedAt">When its name or spec last changed.</param>
+/// <param name="PanelCount">How many panels the stored spec lists; 0 when it lists none.</param>
 /// <param name="CanEdit">Whether the caller may rename and delete it (<see cref="CustomReportEditor"/>).</param>
 public sealed record CustomReportSummary(Guid Id, string Name, DateTime UpdatedAt, int PanelCount, bool CanEdit);
 
@@ -20,10 +26,15 @@ public sealed record CustomReportEditor(Guid? SubjectId, bool EditsAll)
 public sealed record CustomReportSpecError(string Path, string Message);
 
 /// <summary>A saved custom report.</summary>
+/// <param name="Id">Names the report in every request about it.</param>
+/// <param name="Name">The name it was saved under.</param>
+/// <param name="CreatedAt">When it was first saved.</param>
+/// <param name="UpdatedAt">When its name or spec last changed. A write can send it back, to be refused when the report changed since.</param>
 /// <param name="Spec">
 /// The spec rewritten to the current version and normalised; as stored when it is no longer valid,
 /// and then <paramref name="Errors"/> says why.
 /// </param>
+/// <param name="Errors">What is wrong with the stored spec now; empty when it is valid.</param>
 /// <param name="CanEdit">Whether the caller may rename and delete it.</param>
 public sealed record CustomReport(
     Guid Id,
@@ -38,6 +49,9 @@ public sealed record CustomReport(
 /// A run of one of the server's templates (<see cref="ReportTemplates"/>) over a range in place of its own: the last
 /// <paramref name="Hours"/>, or <paramref name="From"/> to <paramref name="To"/>; neither keeps the template's.
 /// </summary>
+/// <param name="Hours">The length of a range that ends now, in hours; null with no such range.</param>
+/// <param name="From">The start of the range; null with no fixed range.</param>
+/// <param name="To">The end of the range; null with no fixed range.</param>
 /// <param name="Units">The glucose unit to write values in, <c>mg/dl</c> or <c>mmol</c>: the viewer's; the tenant's when null.</param>
 public sealed record CustomReportTemplateRun(int? Hours, DateTimeOffset? From, DateTimeOffset? To, string? Units)
 {
@@ -48,13 +62,13 @@ public sealed record CustomReportTemplateRun(int? Hours, DateTimeOffset? From, D
     public CustomReportTemplatePeriods? Periods { get; init; }
 
     /// <summary>The units a template run may be asked for, as the web app names them.</summary>
-    public static readonly IReadOnlyList<string> UnitNames = ["mg/dl", "mmol"];
+    public static readonly IReadOnlyList<string> UnitNames = EnumWireNames.Names(typeof(GlucoseUnitsPreference)).ToArray();
 
     /// <summary>Whether the run is in mmol/L, false for mg/dL, null for the tenant's unit or a unit not known.</summary>
-    internal bool? UseMmol => Units switch
+    internal bool? UseMmol => EnumWireNames<GlucoseUnitsPreference>.Parse(Units) switch
     {
-        "mmol" => true,
-        "mg/dl" => false,
+        GlucoseUnitsPreference.Mmol => true,
+        GlucoseUnitsPreference.MgDl => false,
         _ => null,
     };
 }
@@ -86,6 +100,7 @@ public sealed record CustomReportRunRequest
 /// </summary>
 /// <param name="Result">The report result, panel by panel.</param>
 /// <param name="Spec">The spec that ran, normalised; or, when it did not, the spec as sent.</param>
+/// <param name="Errors">What is wrong with the spec; empty when it ran.</param>
 public sealed record CustomReportRunResponse(
     JsonElement? Result,
     JsonElement? Spec,

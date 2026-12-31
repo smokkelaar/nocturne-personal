@@ -396,9 +396,10 @@ public class TenantControllerLoginCodeTests : IDisposable
         var contexts = _db.ContextFactory.AsNocturneFactory();
         return _controller.IssueRecoveryCode(
             _tenantId, subjectId ?? _memberSubjectId, contexts, _loginCodeService,
-            new SubjectRepository(contexts, linkRoute),
+            new SubjectRepository(contexts, linkRoute, time: TimeProvider.System),
             new MemberRecoveryEligibility(
-                new TenantMemberService(new TenantMembershipRepository(contexts, linkRoute), TimeProvider.System), linkRoute),
+                new TenantMemberService(new TenantMembershipRepository(contexts, linkRoute), TimeProvider.System),
+                new TeamRepository(contexts), linkRoute),
             CancellationToken.None);
     }
 
@@ -413,7 +414,7 @@ public class TenantControllerLoginCodeTests : IDisposable
     private async Task<IActionResult> InvokeAsync(Guid tenantId, Guid subjectId) =>
         await _controller.IssueLoginCode(
             tenantId, subjectId, _db.ContextFactory.AsNocturneFactory(), _loginCodeService,
-            new SubjectRepository(_db.ContextFactory.AsNocturneFactory(), AccountLinkRoutes.Off),
+            new SubjectRepository(_db.ContextFactory.AsNocturneFactory(), AccountLinkRoutes.Off, time: TimeProvider.System),
             new TenantMemberService(
                 new TenantMembershipRepository(_db.ContextFactory.AsNocturneFactory(), AccountLinkRoutes.Off), TimeProvider.System),
             CancellationToken.None);

@@ -61,13 +61,10 @@ public class ConnectorEnabledFlagValidationTests
             .Setup(s => s.GetBoundKeysAsync(ConnectorName, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Dictionary<string, Type> { ["enabled"] = typeof(bool) });
         service
-            .Setup(s => s.GetUnreadableAddressesAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync([]);
-        service
-            .Setup(s => s.SaveConfigurationAsync(
-                ConnectorName, It.IsAny<JsonDocument>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .Callback<string, JsonDocument, string?, CancellationToken>((_, document, _, _) => calls.Add(document))
-            .ReturnsAsync(new ConnectorConfigurationResponse { ConnectorName = ConnectorName });
+            .Setup(s => s.SaveConfigurationUnchangedAsync(
+                ConnectorName, It.IsAny<JsonDocument>(), It.IsAny<StoredConnectorConfiguration?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<UnreadableAddress>?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<CancellationToken>()))
+            .Callback<string, JsonDocument, StoredConnectorConfiguration?, string?, IReadOnlyCollection<UnreadableAddress>?, IReadOnlyCollection<string>?, CancellationToken>((_, document, _, _, _, _, _) => calls.Add(document))
+            .ReturnsAsync(new StoredConnectorConfiguration(new ConnectorConfigurationResponse { ConnectorName = ConnectorName }, [], false));
         return service.Object;
     }
 
@@ -75,11 +72,11 @@ public class ConnectorEnabledFlagValidationTests
         IConnectorConfigurationService service, string body)
     {
         var controller = new ConfigurationController(
-            service, NullLogger<ConfigurationController>.Instance)
+            service, service as IConnectorConfigurationGuard ?? Mock.Of<IConnectorConfigurationGuard>(), NullLogger<ConfigurationController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() },
         };
 
-        return await controller.SaveConfiguration(ConnectorName, JsonDocument.Parse(body), CancellationToken.None);
+        return await controller.SaveConfiguration(ConnectorName, JsonDocument.Parse(body), approvedOrigins: null, CancellationToken.None);
     }
 }

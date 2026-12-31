@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Nocturne.Connectors.Core.Utilities;
 using Nocturne.Connectors.Tandem.Configurations;
 using Nocturne.Connectors.Tandem.EventParser;
+using Nocturne.Connectors.Tandem.Models;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Timezones;
 using Nocturne.Core.Models.V4;
@@ -19,7 +20,7 @@ namespace Nocturne.Connectors.Tandem.Mappers;
 /// believed (<see cref="ReadingAt"/>): the pump cannot store a reading before it was taken, and the
 /// store time is what bounds a published record by now.
 /// </remarks>
-public sealed class TandemCgmMapper(ILogger logger, TandemPumpClock clock)
+public sealed class TandemCgmMapper(ILogger logger, TandemPumpClock clock, TandemPumpKey pump)
 {
     private static readonly ConnectorLegacyIds LegacyIds = ConnectorLegacyIds.For<TandemConnectorConfiguration>();
 
@@ -39,8 +40,7 @@ public sealed class TandemCgmMapper(ILogger logger, TandemPumpClock clock)
 
         foreach (var ev in events)
         {
-            var mgdl = ResolveGlucoseValue(ev);
-            if (mgdl == null)
+            if (ResolveGlucoseValue(ev) is not { } glucose)
                 continue;
 
             var (timestamp, utcOffset) = ReadingAt(ev, _clock).At;
@@ -50,9 +50,10 @@ public sealed class TandemCgmMapper(ILogger logger, TandemPumpClock clock)
                 Timestamp = timestamp,
                 UtcOffset = utcOffset,
                 Device = TandemMapHelpers.Source,
-                SyncIdentifier = LegacyIds.Of("cgm", TandemMapHelpers.EventKey(ev)),
-                LegacyId = LegacyIds.Of("cgm", TandemMapHelpers.EventKey(ev)),
-                Mgdl = mgdl.Value,
+                SyncIdentifier = LegacyIds.Of("cgm", TandemMapHelpers.EventKey(pump, ev)),
+                LegacyId = LegacyIds.Of("cgm", TandemMapHelpers.EventKey(pump, ev)),
+                Mgdl = glucose.Mgdl,
+                OutsideSensorRange = glucose.Outside,
                 TrendRate = ev.Num("Rate"),
             });
         }
@@ -77,23 +78,25 @@ public sealed class TandemCgmMapper(ILogger logger, TandemPumpClock clock)
 
     /// <summary>
     /// The value to publish for a reading: the LOW (39) / HIGH (401) sentinel for special or
-    /// out-of-range statuses, the raw display value otherwise, or null to skip. The raw
+    /// out-of-range statuses, the raw display value otherwise, or null to skip. The side
+    /// of the sensor's range comes only from the pump's own special-high or special-low status: a precise
+    /// status does not say it, whatever the value. The raw
     /// glucoseValueStatus values (0 precise, 1 special-high, 2 special-low) are consistent across
     /// the G6/G7/FSL2/FSL3 schemas even though each names its enum members differently.
     /// </summary>
-    private static double? ResolveGlucoseValue(TandemPumpEvent ev)
+    private static (double Mgdl, SensorRangeSide? Outside)? ResolveGlucoseValue(TandemPumpEvent ev)
     {
         var display = ev.Num("currentGlucoseDisplayValue") ?? 0;
         return ev.Raw("glucoseValueStatus") switch
         {
-            1 => GlucoseValueHigh,
-            2 => GlucoseValueLow,
-            0 when display < GlucoseLimitLow => GlucoseValueLow,
-            0 when display > GlucoseLimitHigh => GlucoseValueHigh,
+            1 => (GlucoseValueHigh, SensorRangeSide.Above),
+            2 => (GlucoseValueLow, SensorRangeSide.Below),
+            0 when display < GlucoseLimitLow => (GlucoseValueLow, null),
+            0 when display > GlucoseLimitHigh => (GlucoseValueHigh, null),
             // Other/absent status with no usable display value (e.g. G7's "Do Not Show"): skip
             // rather than publish a 0 reading.
             _ when display <= 0 => null,
-            _ => display,
+            _ => (display, null),
         };
     }
 }

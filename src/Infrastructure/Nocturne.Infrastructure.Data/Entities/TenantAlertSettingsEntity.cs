@@ -37,6 +37,15 @@ public class TenantAlertSettingsEntity : ITenantScoped
     [Column("dnd_schedule_end")]
     public TimeOnly? DndScheduleEnd { get; set; }
 
+    // ---- Fallback ----
+
+    /// <summary>
+    /// The channels an alert goes to when a chat channel cannot deliver it, as a JSON
+    /// array of <c>{ "channelType", "destination" }</c>. Empty means the owners' in-app notifications.
+    /// </summary>
+    [Column("fallback_channels", TypeName = "jsonb")]
+    public string FallbackChannels { get; set; } = "[]";
+
     /// <summary>When the row was created.</summary>
     [Column("created_at")]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

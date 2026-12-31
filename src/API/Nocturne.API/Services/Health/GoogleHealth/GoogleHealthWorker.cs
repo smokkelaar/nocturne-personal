@@ -1,11 +1,12 @@
 using Nocturne.API.Multitenancy;
 using Nocturne.API.Services.Connectors;
-using Nocturne.Connectors.GoogleHealth.Configurations;
 using Nocturne.Connectors.Core.Models;
+using Nocturne.Connectors.GoogleHealth.Configurations;
 using Nocturne.Connectors.GoogleHealth.Models;
 using Nocturne.Connectors.GoogleHealth.Services;
 using Nocturne.Core.Contracts.Connectors;
 using Nocturne.Core.Contracts.Multitenancy;
+using Nocturne.Core.Models.Connectors;
 using Nocturne.Infrastructure.Data.Services;
 
 namespace Nocturne.API.Services.Health.GoogleHealth;
@@ -82,7 +83,7 @@ public sealed class GoogleHealthWorker(
                     var error = ex as GoogleHealthException;
                     logger.LogError(ex,
                         "Queued Google Health sync failed for tenant {TenantId} with code {Code} at stage {Stage}. Exception: {Message}",
-                        tenantId, error?.Message ?? "internal_sync", error?.Stage ?? "worker", ex.Message);
+                        tenantId, error?.Code ?? "internal_sync", error?.Stage ?? "worker", ex.Message);
                 }
                 finally
                 {
@@ -126,6 +127,7 @@ public sealed class GoogleHealthWorker(
                 lastSyncAttempt: now,
                 lastSuccessfulSync: now,
                 lastErrorMessage: result.Message,
+                lastErrorReason: result.Reason,
                 lastErrorAt: string.IsNullOrWhiteSpace(result.Message) ? DateTime.MinValue : now,
                 isHealthy: true,
                 ct: ct);
@@ -140,6 +142,7 @@ public sealed class GoogleHealthWorker(
             GoogleHealthConnectorService.ConnectorName,
             lastSyncAttempt: now,
             lastErrorMessage: result.Message,
+            lastErrorReason: result.Reason ?? ConnectorSyncReason.Failed,
             lastErrorAt: now,
             isHealthy: false,
             ct: ct);

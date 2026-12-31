@@ -15,7 +15,5 @@
   class="w-(--example-width) bg-background text-foreground p-4"
   style:--example-width="{width}px"
 >
-  {#if path}<HelpReadingAid
-      article={articleFor(path, [])}
-    />{:else}<HelpChartExample {kind} />{/if}
+  {#if path}<HelpReadingAid article={articleFor(path, [])} />{:else}<HelpChartExample {kind} />{/if}
 </div>

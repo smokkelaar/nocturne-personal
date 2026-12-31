@@ -1,3 +1,4 @@
+using Nocturne.API.Services.Audit;
 using Nocturne.API.Tests.TestDoubles;
 using Nocturne.API.Tests.Infrastructure;
 using System.Text.Json;
@@ -56,7 +57,7 @@ public class TreatmentDecomposerTests : IDisposable
             .ReturnsAsync((Guid?)null);
 
         _decomposer = TreatmentDecomposerDoubles.Stored(
-            _context.AsFactory(), Mock.Of<IDuplicateLinker>(), Mock.Of<IAuditContext>(),
+            _context.AsFactory(), Mock.Of<IDuplicateLinker>(), new AuditContext(),
             tempBasal: _tempBasalRepoMock.Object,
             stateSpans: _stateSpanServiceMock.Object,
             foods: _treatmentFoodServiceMock.Object,
@@ -656,7 +657,11 @@ public class TreatmentDecomposerTests : IDisposable
         GivenScheduledBasal(0.8);
         var stored = await DecomposeTempBasalAsync(new Treatment
         {
-            Id = "careportal-percent-temp", EventType = "Temp Basal", Mills = 1700000000000, Duration = 30, Percent = -50,
+            Id = "careportal-percent-temp",
+            EventType = "Temp Basal",
+            Mills = 1700000000000,
+            Duration = 30,
+            Percent = -50,
         });
 
         var written = await EditStoredTempBasalAsync(stored, -20);
@@ -696,6 +701,47 @@ public class TreatmentDecomposerTests : IDisposable
         TreatmentDecomposer.UpstreamFingerprint(upload).Should().Be(TreatmentDecomposer.UpstreamFingerprint(asBefore));
     }
 
+    private static Treatment TrioCarbs(Dictionary<string, object>? clientIds = null) => new()
+    {
+        EventType = "Carb Correction",
+        Mills = 1767268800000,
+        EnteredBy = "Trio",
+        Carbs = 30,
+        AdditionalProperties = clientIds,
+    };
+
+    /// <summary>The id a treatment with no client id was stored under before client ids were hashed.</summary>
+    private const string StoredCarbsId = "syn-abda182dc104c0307b5dcb22850414106e08ab8d913e4c3da025a69be511";
+
+    [Fact]
+    public void SyntheticId_OfATreatmentWithNoClientId_IsTheIdItIsStoredUnder()
+    {
+        TreatmentDecomposer.ComputeSyntheticId(TrioCarbs()).Should().Be(StoredCarbsId);
+        TreatmentDecomposer.ContentId(TrioCarbs()).Should().Be(StoredCarbsId);
+    }
+
+    [Theory]
+    [InlineData(TreatmentClientId.Field, "syn-f21fd90ababb0b7c5216f230125764508692c6b7a19006ddafc4cf5c6870")]
+    [InlineData(TreatmentClientId.NsClientIdField, "syn-79380881eb4dabf1e2717f6b8d3208bfe22fa3ef5b486cdd430a3fd16060")]
+    [InlineData(TreatmentClientId.UuidField, "syn-7344f849eba3436c7b84d0318c1b0687b158534e5777bcc927b6626551f9")]
+    public void SyntheticId_HashesEachClientIdAfterTheContent(string field, string expected) =>
+        TreatmentDecomposer.ComputeSyntheticId(TrioCarbs(new() { [field] = "a" })).Should().Be(expected);
+
+    [Theory]
+    [InlineData(TreatmentClientId.Field)]
+    [InlineData(TreatmentClientId.NsClientIdField)]
+    [InlineData(TreatmentClientId.UuidField)]
+    public void SyntheticId_TellsSameContentWithAnotherClientIdApart(string field)
+    {
+        Treatment With(string id) => TrioCarbs(new() { [field] = id });
+
+        var first = TreatmentDecomposer.ComputeSyntheticId(With("a"));
+
+        first.Should().NotBe(StoredCarbsId).And.NotBe(TreatmentDecomposer.ComputeSyntheticId(With("b")));
+        first.Should().Be(TreatmentDecomposer.ComputeSyntheticId(With("a")));
+        TreatmentDecomposer.ContentId(With("a")).Should().Be(StoredCarbsId);
+    }
+
     #endregion
 
     #region Profile Switch → Delegates to IStateSpanService
@@ -722,7 +768,7 @@ public class TreatmentDecomposerTests : IDisposable
         activation.Phase.Should().Be(V4Models.ProfileActivationPhase.Requested);
         activation.Mills.Should().Be(1700000000000);
         _stateSpanServiceMock.Verify(
-            s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<CancellationToken>()), Times.Never);
+            s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -763,7 +809,8 @@ public class TreatmentDecomposerTests : IDisposable
             BloodGlucoseInput = 180,
             BloodGlucoseInputSource = "Sensor",
             InsulinOnBoard = 1.5,
-            InsulinRecommendationForCorrection = 2.0,
+            InsulinRecommendationForCarbs = 3.0,
+            InsulinRecommendationForCorrection = 0.5,
             CR = 10.0,
             CalculationType = Nocturne.Core.Models.CalculationType.Suggested
         };
@@ -782,9 +829,31 @@ public class TreatmentDecomposerTests : IDisposable
         calc.BloodGlucoseInputSource.Should().Be("Sensor");
         calc.CarbInput.Should().Be(30);
         calc.InsulinOnBoard.Should().Be(1.5);
-        calc.InsulinRecommendation.Should().Be(2.0);
+        calc.InsulinRecommendation.Should().Be(3.5);
+        calc.InsulinRecommendationForCarbs.Should().Be(3.0);
+        calc.InsulinRecommendationForCorrection.Should().Be(0.5);
         calc.CarbRatio.Should().Be(10.0);
         calc.CalculationType.Should().Be(V4Models.CalculationType.Suggested);
+    }
+
+    [Theory]
+    [InlineData(3.0, null)]
+    [InlineData(null, 0.5)]
+    public void AnUploadThatNamesOnePartOfTheRecommendation_LeavesTheWholeUnknown(double? forCarbs, double? forCorrection)
+    {
+        var calculation = TreatmentDecomposer.MapToBolusCalculation(
+            new Treatment
+            {
+                Id = "one-part",
+                EventType = "Bolus Wizard",
+                Mills = 1700000000000,
+                InsulinRecommendationForCarbs = forCarbs,
+                InsulinRecommendationForCorrection = forCorrection,
+            },
+            correlationId: null);
+
+        (calculation.InsulinRecommendation, calculation.InsulinRecommendationForCarbs, calculation.InsulinRecommendationForCorrection)
+            .Should().Be((null, forCarbs, forCorrection));
     }
 
     [Fact]
@@ -1021,13 +1090,19 @@ public class TreatmentDecomposerTests : IDisposable
         // apart with no id are real and must both survive (IOB correctness).
         var first = new Treatment
         {
-            Id = null, EventType = "Correction Bolus",
-            EventTime = "2026-06-13T10:45:00.000Z", Insulin = 1.0, EnteredBy = "xDrip4iOS"
+            Id = null,
+            EventType = "Correction Bolus",
+            EventTime = "2026-06-13T10:45:00.000Z",
+            Insulin = 1.0,
+            EnteredBy = "xDrip4iOS"
         };
         var second = new Treatment
         {
-            Id = null, EventType = "Correction Bolus",
-            EventTime = "2026-06-13T10:45:05.000Z", Insulin = 1.0, EnteredBy = "xDrip4iOS"
+            Id = null,
+            EventType = "Correction Bolus",
+            EventTime = "2026-06-13T10:45:05.000Z",
+            Insulin = 1.0,
+            EnteredBy = "xDrip4iOS"
         };
 
         var r1 = await _decomposer.DecomposeOneAsync(first, WriteOrigin.Live);
@@ -1526,16 +1601,16 @@ public class TreatmentDecomposerTests : IDisposable
 
     private static V4Models.TempBasal StoredTempBasal(
         V4Models.TempBasalOrigin origin, V4Models.TempBasalOriginEvidence evidence) => new()
-    {
-        Id = Guid.CreateVersion7(),
-        LegacyId = "tb-put-origin",
-        StartTimestamp = new DateTime(2026, 9, 20, 12, 0, 0, DateTimeKind.Utc),
-        EndTimestamp = new DateTime(2026, 9, 20, 12, 30, 0, DateTimeKind.Utc),
-        Rate = 0.4,
-        Origin = origin,
-        OriginEvidence = evidence,
-        App = "Trio",
-    };
+        {
+            Id = Guid.CreateVersion7(),
+            LegacyId = "tb-put-origin",
+            StartTimestamp = new DateTime(2026, 9, 20, 12, 0, 0, DateTimeKind.Utc),
+            EndTimestamp = new DateTime(2026, 9, 20, 12, 30, 0, DateTimeKind.Utc),
+            Rate = 0.4,
+            Origin = origin,
+            OriginEvidence = evidence,
+            App = "Trio",
+        };
 
     [Theory]
     [InlineData(V4Models.TempBasalOriginEvidence.Snapshot)]
@@ -1642,6 +1717,21 @@ public class TreatmentDecomposerTests : IDisposable
 
         written.OriginEvidence.Should().Be(V4Models.TempBasalOriginEvidence.Snapshot);
         written.ApsSnapshotId.Should().Be(stored.ApsSnapshotId);
+    }
+
+    [Theory]
+    [InlineData(0, 0.8)]
+    [InlineData(1, null)]
+    public async Task DecomposeAsync_AnAbsoluteTempSentAgain_KeepsItsScheduledRateOnlyAtTheSameStart(int movedMinutes, double? expected)
+    {
+        var stored = StoredTempBasal(V4Models.TempBasalOrigin.Algorithm, V4Models.TempBasalOriginEvidence.Uploader);
+        stored.ScheduledRate = 0.8;
+
+        var written = await PutStoredTempBasalAsync(
+            stored, V4Models.TempBasalOrigin.Algorithm, V4Models.TempBasalOriginEvidence.Uploader,
+            put => put.Mills += movedMinutes * 60_000);
+
+        written.ScheduledRate.Should().Be(expected);
     }
 
     [Fact]
@@ -1763,19 +1853,19 @@ public class TreatmentDecomposerTests : IDisposable
 
     private static Treatment TempBasalForOrigin(
         string? reason, bool? automatic, object? basalOrigin, string? enteredBy) => new()
-    {
-        Id = "tb-origin-2",
-        EventType = "Temp Basal",
-        Mills = 1789905600000,
-        Absolute = 0.4,
-        Duration = 30,
-        Reason = reason,
-        Automatic = automatic,
-        EnteredBy = enteredBy,
-        AdditionalProperties = basalOrigin is null
+        {
+            Id = "tb-origin-2",
+            EventType = "Temp Basal",
+            Mills = 1789905600000,
+            Absolute = 0.4,
+            Duration = 30,
+            Reason = reason,
+            Automatic = automatic,
+            EnteredBy = enteredBy,
+            AdditionalProperties = basalOrigin is null
             ? null
             : new Dictionary<string, object> { ["basalOrigin"] = basalOrigin },
-    };
+        };
 
     [Theory]
     [InlineData(V4Models.TempBasalOrigin.Algorithm, "openaps://AndroidAPS")]
@@ -1974,7 +2064,7 @@ public class TreatmentDecomposerTests : IDisposable
         };
 
         _stateSpanServiceMock
-            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<CancellationToken>()))
+            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(expectedStateSpan);
 
         // Act
@@ -1999,6 +2089,7 @@ public class TreatmentDecomposerTests : IDisposable
                     && ss.Metadata.ContainsKey("enteredBy")
                     && ss.Metadata.TryReadString(StateSpanMetadataExtensions.CollectionKey)
                         == StateSpanMetadataExtensions.TreatmentsCollection),
+                It.IsAny<WriteOrigin>(),
                 It.IsAny<CancellationToken>()),
             Times.Once);
     }
@@ -2117,6 +2208,17 @@ public class TreatmentDecomposerTests : IDisposable
 
         // Assert
         bgCheck.SyncIdentifier.Should().Be("loop-sync-bg789");
+    }
+
+    [Fact]
+    public void MapToNote_KeepsAnImportedAnnouncementDurationInWholeMinutes()
+    {
+        var treatment = new Treatment { EventType = "Announcement", DurationOnWire = 30.25 };
+        treatment.DisownDuration();
+
+        var note = TreatmentDecomposer.MapToNote(treatment, null, true);
+
+        KeptField.Double(note.AdditionalProperties, "duration").Should().Be(30);
     }
 
     [Fact]
@@ -2276,7 +2378,9 @@ public class TreatmentDecomposerTests : IDisposable
 
     [Theory]
     [InlineData("SMB")]
+    [InlineData("SMB ")]
     [InlineData("Automatic Bolus")]
+    [InlineData(" automatic bolus ")]
     public async Task DecomposeAsync_AlgorithmBolusEventTypes_ProducesAlgorithmBolus(string eventType)
     {
         var treatment = new Treatment
@@ -2308,6 +2412,33 @@ public class TreatmentDecomposerTests : IDisposable
             Insulin = 0.35,
             Automatic = true,
             EnteredBy = "loop://iPhone"
+        };
+
+        var result = await _decomposer.DecomposeOneAsync(treatment, WriteOrigin.Live);
+
+        var bolus = result.CreatedRecords.Should().ContainSingle()
+            .Which.Should().BeOfType<V4Models.Bolus>().Subject;
+        bolus.Kind.Should().Be(V4Models.BolusKind.Algorithm);
+        bolus.Automatic.Should().BeTrue();
+    }
+
+    /// <summary>
+    /// AAPS marks an SMB by <c>type: "SMB"</c> (and, over the v1 API, <c>isSMB: true</c>) on a
+    /// <c>Correction Bolus</c>. Only its v3 client sends <c>app</c>, so an SMB from the v1 client, an
+    /// older release or a Nightscout import names no app.
+    /// </summary>
+    [Fact]
+    public async Task DecomposeAsync_AapsSmbWithoutApp_ProducesAlgorithmBolus()
+    {
+        var treatment = new Treatment
+        {
+            Id = "aaps-v1-smb",
+            EventType = "Correction Bolus",
+            Mills = 1700000000000,
+            Insulin = 0.3,
+            BolusType = "SMB",
+            EnteredBy = "openaps://AndroidAPS",
+            AdditionalProperties = new Dictionary<string, object> { ["isSMB"] = true },
         };
 
         var result = await _decomposer.DecomposeOneAsync(treatment, WriteOrigin.Live);
@@ -2473,9 +2604,9 @@ public class TreatmentDecomposerTests : IDisposable
         var factory = new TestNocturneDbContextFactory(_context);
         var group = Guid.CreateVersion7();
         var at = DateTimeOffset.FromUnixTimeMilliseconds(1700000000000).UtcDateTime;
-        await new BolusRepository(factory, Mock.Of<IDuplicateLinker>(), Mock.Of<IAuditContext>(), NullLogger<BolusRepository>.Instance)
+        await new BolusRepository(factory, Mock.Of<IDuplicateLinker>(), new AuditContext(), NullLogger<BolusRepository>.Instance)
             .CreateAsync(new V4Models.Bolus { LegacyId = "native-meal", Timestamp = at, Insulin = 2, CorrelationId = group }, WriteOrigin.Live);
-        var stored = await new CarbIntakeRepository(factory, Mock.Of<IDuplicateLinker>(), Mock.Of<IAuditContext>(), NullLogger<CarbIntakeRepository>.Instance)
+        var stored = await new CarbIntakeRepository(factory, Mock.Of<IDuplicateLinker>(), new AuditContext(), NullLogger<CarbIntakeRepository>.Instance)
             .CreateAsync(new V4Models.CarbIntake { Timestamp = at, Carbs = 20, CorrelationId = group }, WriteOrigin.Live);
 
         await _decomposer.DecomposeOneAsync(
@@ -2496,7 +2627,11 @@ public class TreatmentDecomposerTests : IDisposable
             .ReturnsAsync(new V4Models.TempBasal { Id = Guid.CreateVersion7(), LegacyId = "syn-temp-basal", Rate = 1.25 });
         var phantom = new Treatment
         {
-            Id = "syn-temp-basal", EventType = "Meal Bolus", Mills = 1700000000000, Insulin = 0.0014756944, BolusType = "NORMAL",
+            Id = "syn-temp-basal",
+            EventType = "Meal Bolus",
+            Mills = 1700000000000,
+            Insulin = 0.0014756944,
+            BolusType = "NORMAL",
         };
 
         var result = await _decomposer.DecomposeOneAsync(phantom, WriteOrigin.Live);
@@ -2737,7 +2872,7 @@ public class TreatmentDecomposerTests : IDisposable
             EventType = "Profile Switch",
             Mills = 1700000000000,
             Profile = "Night",
-            Duration = 120, // 120 minutes
+            DurationOnWire = 120, // 120 minutes
             EnteredBy = "AAPS"
         };
 
@@ -2770,21 +2905,24 @@ public class TreatmentDecomposerTests : IDisposable
 
     #region Override EndMills Calculation
 
-    [Fact]
-    public async Task DecomposeAsync_OverrideWithDuration_CalculatesEndMills()
+    [Theory]
+    [InlineData(60, null)]
+    [InlineData(null, 3_600_000L)]
+    public async Task DecomposeAsync_OverrideWithDuration_CalculatesEndMills(int? minutes, long? milliseconds)
     {
         var treatment = new Treatment
         {
             Id = "override-duration",
             EventType = "Temporary Override",
             Mills = 1700000000000,
-            Duration = 60,
+            Duration = minutes,
+            DurationInMilliseconds = milliseconds,
             Reason = "Eating Soon"
         };
 
         var expectedStateSpan = new StateSpan { Id = "ss-3", Category = StateSpanCategory.Override };
         _stateSpanServiceMock
-            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<CancellationToken>()))
+            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(expectedStateSpan);
 
         await _decomposer.DecomposeOneAsync(treatment, WriteOrigin.Live);
@@ -2793,6 +2931,7 @@ public class TreatmentDecomposerTests : IDisposable
             s => s.UpsertStateSpanAsync(
                 It.Is<StateSpan>(ss =>
                     ss.EndMills == 1700000000000 + (60 * 60 * 1000)),
+                It.IsAny<WriteOrigin>(),
                 It.IsAny<CancellationToken>()),
             Times.Once);
     }
@@ -2819,9 +2958,9 @@ public class TreatmentDecomposerTests : IDisposable
         };
         StateSpan? written = null;
         _stateSpanServiceMock
-            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<CancellationToken>()))
-            .Callback<StateSpan, CancellationToken>((span, _) => written = span)
-            .ReturnsAsync((StateSpan span, CancellationToken _) => span);
+            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .Callback<StateSpan, WriteOrigin, CancellationToken>((span, _, _) => written = span)
+            .ReturnsAsync((StateSpan span, WriteOrigin _, CancellationToken _) => span);
 
         var result = await _decomposer.DecomposeOneAsync(treatment, WriteOrigin.Live);
 
@@ -2865,9 +3004,9 @@ public class TreatmentDecomposerTests : IDisposable
             """)!;
         StateSpan? written = null;
         _stateSpanServiceMock
-            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<CancellationToken>()))
-            .Callback<StateSpan, CancellationToken>((span, _) => written = span)
-            .ReturnsAsync((StateSpan span, CancellationToken _) => span);
+            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .Callback<StateSpan, WriteOrigin, CancellationToken>((span, _, _) => written = span)
+            .ReturnsAsync((StateSpan span, WriteOrigin _, CancellationToken _) => span);
 
         await _decomposer.DecomposeOneAsync(treatment, WriteOrigin.Live);
 
@@ -3259,7 +3398,7 @@ public class TreatmentDecomposerTests : IDisposable
         };
 
         _stateSpanServiceMock
-            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<CancellationToken>()))
+            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(expectedStateSpan);
 
         var treatment = new Treatment
@@ -3289,6 +3428,7 @@ public class TreatmentDecomposerTests : IDisposable
                     && ss.State == "Suspended"
                     && ss.EndTimestamp == null
                     && ss.OriginalId == "pump-suspended-tx:pump-suspend-1"),
+                It.IsAny<WriteOrigin>(),
                 It.IsAny<CancellationToken>()),
             Times.Once);
     }
@@ -3314,8 +3454,8 @@ public class TreatmentDecomposerTests : IDisposable
             .ReturnsAsync(new[] { openSpan });
 
         _stateSpanServiceMock
-            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((StateSpan ss, CancellationToken _) => ss);
+            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((StateSpan ss, WriteOrigin _, CancellationToken _) => ss);
 
         var treatment = new Treatment
         {
@@ -3338,6 +3478,7 @@ public class TreatmentDecomposerTests : IDisposable
                 It.Is<StateSpan>(ss =>
                     ss.Id == "ss-open-suspend"
                     && ss.EndTimestamp == DateTimeOffset.FromUnixTimeMilliseconds(1700000000000).UtcDateTime),
+                It.IsAny<WriteOrigin>(),
                 It.IsAny<CancellationToken>()),
             Times.Once);
 
@@ -3369,7 +3510,7 @@ public class TreatmentDecomposerTests : IDisposable
         result.CreatedRecords.OfType<V4Models.DeviceEvent>().Should().HaveCount(1);
 
         _stateSpanServiceMock.Verify(
-            s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<CancellationToken>()),
+            s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -3402,7 +3543,7 @@ public class TreatmentDecomposerTests : IDisposable
         };
 
         _stateSpanServiceMock
-            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<CancellationToken>()))
+            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(expectedStateSpan);
 
         // Act
@@ -3426,12 +3567,43 @@ public class TreatmentDecomposerTests : IDisposable
                     && ss.Metadata.ContainsKey("reason")
                     && ss.Metadata.ContainsKey("units")
                     && ss.Metadata.ContainsKey("enteredBy")),
+                It.IsAny<WriteOrigin>(),
                 It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
-    [Fact]
-    public async Task DecomposeAsync_TemporaryTargetCancel_CreatesSpanWithCancelledState()
+    [Theory]
+    [InlineData(60.0, true)]
+    [InlineData(null, false)]
+    public async Task DecomposeAsync_TemporaryTarget_KeepsOnlyADurationTheUploadSent(double? sent, bool kept)
+    {
+        var treatment = new Treatment
+        {
+            Id = "temptarget-duration",
+            EventType = "Temporary Target",
+            Mills = 1700000000000,
+            DurationOnWire = sent,
+            TargetTop = 80,
+            TargetBottom = 80,
+            EnteredBy = "AAPS"
+        };
+        StateSpan? written = null;
+        _stateSpanServiceMock
+            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .Callback<StateSpan, WriteOrigin, CancellationToken>((span, _, _) => written = span)
+            .ReturnsAsync(new StateSpan { Id = "state-span-tt-2", Category = StateSpanCategory.TemporaryTarget });
+
+        await _decomposer.DecomposeOneAsync(treatment, WriteOrigin.Live);
+
+        written!.Metadata!.ContainsKey(StateSpanMetadataExtensions.UploadedDurationKey).Should().Be(kept);
+        if (kept)
+            written.Metadata![StateSpanMetadataExtensions.UploadedDurationKey].Should().Be(60.0);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(30.0)]
+    public async Task DecomposeAsync_TemporaryTargetCancel_CreatesSpanWithCancelledState(double? duration)
     {
         // Arrange
         var treatment = new Treatment
@@ -3439,6 +3611,7 @@ public class TreatmentDecomposerTests : IDisposable
             Id = "temptarget-cancel-1",
             EventType = "Temporary Target Cancel",
             Mills = 1700000000000,
+            Duration = duration,
             EnteredBy = "AAPS"
         };
 
@@ -3449,7 +3622,7 @@ public class TreatmentDecomposerTests : IDisposable
         };
 
         _stateSpanServiceMock
-            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<CancellationToken>()))
+            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(expectedStateSpan);
 
         // Act
@@ -3464,6 +3637,7 @@ public class TreatmentDecomposerTests : IDisposable
                     ss.Category == StateSpanCategory.TemporaryTarget
                     && ss.State == "Cancelled"
                     && ss.EndTimestamp == null),
+                It.IsAny<WriteOrigin>(),
                 It.IsAny<CancellationToken>()),
             Times.Once);
     }
@@ -3488,7 +3662,7 @@ public class TreatmentDecomposerTests : IDisposable
         };
 
         _stateSpanServiceMock
-            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<CancellationToken>()))
+            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(expectedStateSpan);
 
         // Act
@@ -3500,8 +3674,54 @@ public class TreatmentDecomposerTests : IDisposable
                 It.Is<StateSpan>(ss =>
                     ss.State == "Cancelled"
                     && ss.EndTimestamp == null),
+                It.IsAny<WriteOrigin>(),
                 It.IsAny<CancellationToken>()),
             Times.Once);
+    }
+
+    [Theory]
+    [InlineData("Temporary Target", -5.0, null)]
+    [InlineData("Temporary Target", null, -300_000L)]
+    [InlineData("Temporary Target Cancel ", 30.0, null)]
+    public async Task DecomposeAsync_TemporaryTargetThatNeverRuns_IsCancelled(string eventType, double? minutes, long? milliseconds)
+    {
+        (await DecomposedSpanAsync(eventType, minutes, milliseconds)).State.Should().Be("Cancelled");
+    }
+
+    [Theory]
+    [InlineData(-5.0, null, 0)]
+    [InlineData(null, -300_000L, 0)]
+    [InlineData(5.0, -1L, 5)]
+    [InlineData(-5.0, 300_000L, 5)]
+    [InlineData(0.0, null, null)]
+    [InlineData(null, null, null)]
+    public async Task DecomposeAsync_TemporaryOverride_EndsByItsLengthAndRunsOnWithNone(double? minutes, long? milliseconds, int? endsAfter)
+    {
+        var span = await DecomposedSpanAsync("Temporary Override", minutes, milliseconds);
+
+        span.EndTimestamp.Should().Be(endsAfter is { } length ? span.StartTimestamp.AddMinutes(length) : null);
+    }
+
+    private async Task<StateSpan> DecomposedSpanAsync(string eventType, double? minutes, long? milliseconds)
+    {
+        StateSpan? written = null;
+        _stateSpanServiceMock
+            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .Callback((StateSpan span, WriteOrigin _, CancellationToken _) => written = span)
+            .ReturnsAsync((StateSpan span, WriteOrigin _, CancellationToken _) => span);
+
+        await _decomposer.DecomposeOneAsync(
+            new Treatment
+            {
+                Id = "sent-length",
+                EventType = eventType,
+                Mills = 1700000000000,
+                Duration = minutes,
+                DurationInMilliseconds = milliseconds,
+            },
+            WriteOrigin.Live);
+
+        return written!;
     }
 
     #endregion
@@ -3694,10 +3914,10 @@ public class TreatmentDecomposerTests : IDisposable
 
     #endregion
 
-    #region ExtractAapsIcfg
+    #region ReadAapsInsulin
 
     [Fact]
-    public void ExtractAapsIcfg_ValidIcfg_ReturnsContext()
+    public void ReadAapsInsulin_ValidIcfg_ReturnsContext()
     {
         // Arrange — Lyumjev U200 with 8.8h DIA, 45min peak
         var icfgJson = JsonSerializer.SerializeToElement(new
@@ -3719,7 +3939,7 @@ public class TreatmentDecomposerTests : IDisposable
         };
 
         // Act
-        var ctx = TreatmentDecomposer.ExtractAapsIcfg(treatment);
+        var ctx = AapsInsulin.Read(treatment);
 
         // Assert
         ctx.Should().NotBeNull();
@@ -3727,12 +3947,12 @@ public class TreatmentDecomposerTests : IDisposable
         ctx.Dia.Should().BeApproximately(8.8, 0.01);
         ctx.Peak.Should().Be(45);
         ctx.Concentration.Should().Be(200);
-        ctx.Curve.Should().Be("rapid-acting");
+        ctx.Curve.Should().BeNull("AAPS sends no curve");
         ctx.PatientInsulinId.Should().Be(Guid.Empty);
     }
 
     [Fact]
-    public void ExtractAapsIcfg_NoAdditionalProperties_ReturnsNull()
+    public void ReadAapsInsulin_NoAdditionalProperties_ReturnsNull()
     {
         var treatment = new Treatment
         {
@@ -3741,11 +3961,11 @@ public class TreatmentDecomposerTests : IDisposable
             AdditionalProperties = null
         };
 
-        TreatmentDecomposer.ExtractAapsIcfg(treatment).Should().BeNull();
+        AapsInsulin.Read(treatment).Should().BeNull();
     }
 
     [Fact]
-    public void ExtractAapsIcfg_MalformedIcfg_ReturnsNull()
+    public void ReadAapsInsulin_MalformedIcfg_ReturnsNull()
     {
         // icfg is a string instead of an object
         var icfgElement = JsonSerializer.SerializeToElement("not-json");
@@ -3760,11 +3980,50 @@ public class TreatmentDecomposerTests : IDisposable
             }
         };
 
-        TreatmentDecomposer.ExtractAapsIcfg(treatment).Should().BeNull();
+        AapsInsulin.Read(treatment).Should().BeNull();
     }
 
     [Fact]
-    public void ExtractAapsIcfg_U40Concentration_ConvertsCorrectly()
+    public void ReadAapsInsulin_NoConcentration_LeavesItUnset()
+    {
+        var icfgJson = JsonSerializer.SerializeToElement(new
+        {
+            insulinLabel = "NovoRapid",
+            insulinEndTime = 12600000L,
+            insulinPeakTime = 3300000L
+        });
+
+        var treatment = new Treatment
+        {
+            Id = "icfg-no-concentration",
+            Mills = 1700000000000,
+            AdditionalProperties = new Dictionary<string, object> { ["icfg"] = icfgJson }
+        };
+
+        AapsInsulin.Read(treatment)!.Concentration.Should().BeNull();
+    }
+
+    [Fact]
+    public void ReadAapsInsulin_NullConcentration_KeepsTheCurveAndLeavesItUnset()
+    {
+        var icfgJson = JsonSerializer.Deserialize<JsonElement>(
+            """{"insulinLabel":"NovoRapid","insulinEndTime":12600000,"insulinPeakTime":3300000,"concentration":null}""");
+
+        var treatment = new Treatment
+        {
+            Id = "icfg-null-concentration",
+            Mills = 1700000000000,
+            AdditionalProperties = new Dictionary<string, object> { ["icfg"] = icfgJson }
+        };
+
+        var ctx = AapsInsulin.Read(treatment);
+
+        ctx.Should().NotBeNull();
+        (ctx!.Dia, ctx.Peak, ctx.Concentration).Should().Be((3.5, 55, (int?)null));
+    }
+
+    [Fact]
+    public void ReadAapsInsulin_U40Concentration_ConvertsCorrectly()
     {
         var icfgJson = JsonSerializer.SerializeToElement(new
         {
@@ -3784,7 +4043,7 @@ public class TreatmentDecomposerTests : IDisposable
             }
         };
 
-        var ctx = TreatmentDecomposer.ExtractAapsIcfg(treatment);
+        var ctx = AapsInsulin.Read(treatment);
 
         ctx.Should().NotBeNull();
         ctx!.Concentration.Should().Be(40);
@@ -3823,7 +4082,34 @@ public class TreatmentDecomposerTests : IDisposable
         insulin.Dia.Should().Be(3.5);
         insulin.Peak.Should().Be(55);
         insulin.Concentration.Should().Be(100);
-        insulin.Curve.Should().Be("rapid-acting");
+        insulin.Curve.Should().BeNull("AAPS sends no curve");
+    }
+
+    [Fact]
+    public async Task DecomposeProfileSwitch_WithAapsIcfgSendingNoConcentration_KeepsNoConcentrationOnTheSnapshot()
+    {
+        var treatment = new Treatment
+        {
+            Id = "profile-switch-icfg-no-concentration",
+            EventType = "Profile Switch",
+            Mills = 1700000000000,
+            Profile = "Default",
+            EnteredBy = "AAPS",
+            AdditionalProperties = new Dictionary<string, object>
+            {
+                ["icfg"] = JsonSerializer.SerializeToElement(new
+                {
+                    insulinLabel = "NovoRapid",
+                    insulinEndTime = 12600000L,
+                    insulinPeakTime = 3300000L
+                })
+            }
+        };
+
+        var result = await _decomposer.DecomposeOneAsync(treatment, WriteOrigin.Live);
+
+        result.CreatedRecords.OfType<V4Models.ProfileActivation>().Single().Snapshot!.Insulin!
+            .Concentration.Should().BeNull();
     }
 
     #endregion
@@ -3857,6 +4143,153 @@ public class TreatmentDecomposerTests : IDisposable
 
     #region MapToBolus InsulinContext
 
+    private static Treatment AapsBolus(string id, string label) => new()
+    {
+        Id = id,
+        EventType = "Correction Bolus",
+        Mills = 1700000000000,
+        Insulin = 1.5,
+        EnteredBy = "openaps://AndroidAPS",
+        AdditionalProperties = new Dictionary<string, object>
+        {
+            ["app"] = "AAPS",
+            ["icfg"] = JsonSerializer.SerializeToElement(new
+            {
+                insulinLabel = label,
+                insulinEndTime = 18000000L,
+                insulinPeakTime = 3000000L,
+                concentration = 1.0,
+            }),
+        },
+    };
+
+    [Fact]
+    public async Task DecomposeAsync_AnAapsBolusWhoseIcfgNamesAnInsulinThePersonHasIsStoredLinkedToIt()
+    {
+        var insulinId = Guid.NewGuid();
+        _insulinRepoMock
+            .Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new V4Models.PatientInsulin { Id = insulinId, Name = "Fiasp", Role = V4Models.InsulinRole.Bolus, Dia = 5, Peak = 55 }]);
+
+        var result = await _decomposer.DecomposeOneAsync(AapsBolus("aaps-linked", "Fiasp"), WriteOrigin.Live);
+
+        var context = result.CreatedRecords.OfType<V4Models.Bolus>().Single().InsulinContext!;
+        context.PatientInsulinId.Should().Be(insulinId);
+        context.InsulinName.Should().Be("Fiasp");
+        context.Dia.Should().Be(5.0);
+        context.Peak.Should().Be(50);
+        context.Curve.Should().BeNull();
+        _insulinRepoMock.Verify(r => r.GetAllAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task DecomposeAsync_AnAapsBolusWhoseIcfgNamesNoInsulinThePersonHasStaysUnlinkedAndCreatesNone()
+    {
+        _insulinRepoMock
+            .Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new V4Models.PatientInsulin { Id = Guid.NewGuid(), Name = "Lantus", Role = V4Models.InsulinRole.Basal }]);
+
+        var result = await _decomposer.DecomposeOneAsync(AapsBolus("aaps-unlinked", "Fiasp"), WriteOrigin.Live);
+
+        var context = result.CreatedRecords.OfType<V4Models.Bolus>().Single().InsulinContext!;
+        context.PatientInsulinId.Should().Be(Guid.Empty);
+        context.InsulinName.Should().Be("Fiasp");
+        _insulinRepoMock.Verify(
+            r => r.CreateAsync(It.IsAny<V4Models.PatientInsulin>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task DecomposeBatch_ReadsThePersonsInsulinsOnceForEveryAapsBolus()
+    {
+        _insulinRepoMock
+            .Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new V4Models.PatientInsulin { Id = Guid.NewGuid(), Name = "Fiasp", Role = V4Models.InsulinRole.Bolus }]);
+
+        await _decomposer.DecomposeBatchAsync(
+            [AapsBolus("aaps-batch-1", "Fiasp"), AapsBolus("aaps-batch-2", "Fiasp")], WriteOrigin.Live);
+
+        _insulinRepoMock.Verify(r => r.GetAllAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task DecomposeAsync_ABolusWithNoIcfgReadsNoInsulins()
+    {
+        await _decomposer.DecomposeOneAsync(
+            new Treatment { Id = "plain-bolus", EventType = "Correction Bolus", Mills = 1700000000000, Insulin = 1 }, WriteOrigin.Live);
+
+        _insulinRepoMock.Verify(r => r.GetAllAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private static Treatment AapsProfileSwitch(string id, string label, long mills = 1700000000000) => new()
+    {
+        Id = id,
+        EventType = "Profile Switch",
+        Mills = mills,
+        Profile = "Default",
+        EnteredBy = "openaps://AndroidAPS",
+        AdditionalProperties = new Dictionary<string, object>
+        {
+            ["app"] = "AAPS",
+            ["icfg"] = JsonSerializer.SerializeToElement(new
+            {
+                insulinLabel = label,
+                insulinEndTime = 18000000L,
+                insulinPeakTime = 3000000L,
+                concentration = 1.0,
+            }),
+        },
+    };
+
+    [Fact]
+    public async Task DecomposeAsync_AnAapsProfileSwitchWhoseIcfgNamesABasalInsulinThePersonHasIsStoredLinkedToIt()
+    {
+        var insulinId = Guid.NewGuid();
+        _insulinRepoMock
+            .Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new V4Models.PatientInsulin { Id = insulinId, Name = "Fiasp", Role = V4Models.InsulinRole.Both, Dia = 5, Peak = 55 }]);
+
+        var result = await _decomposer.DecomposeOneAsync(AapsProfileSwitch("aaps-ps-linked", "Fiasp"), WriteOrigin.Live);
+
+        var context = result.CreatedRecords.OfType<V4Models.ProfileActivation>().Single().Snapshot!.Insulin!;
+        context.PatientInsulinId.Should().Be(insulinId);
+        context.InsulinName.Should().Be("Fiasp");
+        context.Curve.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task DecomposeAsync_AnAapsProfileSwitchWhoseIcfgNamesNoBasalInsulinThePersonHasStaysUnlinkedAndCreatesNone()
+    {
+        _insulinRepoMock
+            .Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([
+                new V4Models.PatientInsulin { Id = Guid.NewGuid(), Name = "Lantus", Role = V4Models.InsulinRole.Basal },
+                new V4Models.PatientInsulin { Id = Guid.NewGuid(), Name = "Fiasp", Role = V4Models.InsulinRole.Bolus },
+            ]);
+
+        var result = await _decomposer.DecomposeOneAsync(AapsProfileSwitch("aaps-ps-unlinked", "Fiasp"), WriteOrigin.Live);
+
+        var context = result.CreatedRecords.OfType<V4Models.ProfileActivation>().Single().Snapshot!.Insulin!;
+        context.PatientInsulinId.Should().Be(Guid.Empty);
+        context.InsulinName.Should().Be("Fiasp");
+        _insulinRepoMock.Verify(
+            r => r.CreateAsync(It.IsAny<V4Models.PatientInsulin>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task DecomposeBatch_ReadsThePersonsInsulinsOnceForAnAapsBolusAndAnAapsProfileSwitch()
+    {
+        _insulinRepoMock
+            .Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new V4Models.PatientInsulin { Id = Guid.NewGuid(), Name = "Fiasp", Role = V4Models.InsulinRole.Both }]);
+
+        await _decomposer.DecomposeBatchAsync(
+            [AapsBolus("aaps-mixed-bolus", "Fiasp"), AapsProfileSwitch("aaps-mixed-ps", "Fiasp")], WriteOrigin.Live);
+
+        _insulinRepoMock.Verify(r => r.GetAllAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     [Fact]
     public void MapToBolus_WithAapsIcfg_ExtractsInsulinContext()
     {
@@ -3889,7 +4322,7 @@ public class TreatmentDecomposerTests : IDisposable
         bolus.InsulinContext.Dia.Should().BeApproximately(8.8, 0.01);
         bolus.InsulinContext.Peak.Should().Be(45);
         bolus.InsulinContext.Concentration.Should().Be(200);
-        bolus.InsulinContext.Curve.Should().Be("rapid-acting");
+        bolus.InsulinContext.Curve.Should().BeNull("AAPS sends no curve");
     }
 
     [Fact]
@@ -4077,8 +4510,8 @@ public class TreatmentDecomposerTests : IDisposable
         };
 
         _stateSpanServiceMock
-            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((StateSpan ss, CancellationToken _) => ss);
+            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((StateSpan ss, WriteOrigin _, CancellationToken _) => ss);
 
         _tempBasalRepoMock
             .Setup(r => r.BulkUpsertAsync(It.IsAny<IEnumerable<V4Models.TempBasal>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
@@ -4103,7 +4536,41 @@ public class TreatmentDecomposerTests : IDisposable
         tempBasal.InsulinContext.Dia.Should().BeApproximately(8.8, 0.01);
         tempBasal.InsulinContext.Peak.Should().Be(45);
         tempBasal.InsulinContext.Concentration.Should().Be(200);
-        tempBasal.InsulinContext.Curve.Should().Be("rapid-acting");
+        tempBasal.InsulinContext.Curve.Should().BeNull("AAPS sends no curve");
+    }
+
+    [Fact]
+    public async Task DecomposeBatch_TempBasalAfterAnAapsProfileSwitchWhoseIcfgMatchesAnInsulin_CarriesThatInsulinsId()
+    {
+        var insulinId = Guid.NewGuid();
+        _insulinRepoMock
+            .Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new V4Models.PatientInsulin { Id = insulinId, Name = "Fiasp", Role = V4Models.InsulinRole.Both, Dia = 5, Peak = 55 }]);
+        _stateSpanServiceMock
+            .Setup(s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((StateSpan ss, WriteOrigin _, CancellationToken _) => ss);
+        _tempBasalRepoMock
+            .Setup(r => r.BulkUpsertAsync(It.IsAny<IEnumerable<V4Models.TempBasal>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IEnumerable<V4Models.TempBasal> list, WriteOrigin origin, CancellationToken _) => [.. list]);
+        var activations = ProfileActivationTestDeps.Repository(_context);
+        _activeProfileResolverMock.AnswersInsulinContexts(mills =>
+        {
+            var at = DateTimeOffset.FromUnixTimeMilliseconds(mills).UtcDateTime;
+            return activations.GetOverlappingAsync(at, at, 10).GetAwaiter().GetResult().LastOrDefault()?.Snapshot?.Insulin;
+        });
+        var tempBasal = new Treatment
+        {
+            Id = "tb-linked-1",
+            EventType = "Temp Basal",
+            Mills = 1700000000000 + (5 * 60 * 1000),
+            Rate = 1.5,
+            Duration = 30,
+        };
+
+        var result = await _decomposer.DecomposeBatchAsync(
+            [AapsProfileSwitch("ps-linked-1", "Fiasp"), tempBasal], WriteOrigin.Live);
+
+        result.CreatedRecords.OfType<V4Models.TempBasal>().Single().InsulinContext!.PatientInsulinId.Should().Be(insulinId);
     }
 
     #endregion
@@ -4146,7 +4613,7 @@ public class TreatmentDecomposerTests : IDisposable
     public void UpstreamFingerprint_OfATreatmentThatIsNotAProfileSwitch_IsThatItWasStoredUnder(
         string kind, Treatment treatment, string stored)
     {
-        TreatmentDecomposer.UpstreamFingerprint(treatment).Should().Be(stored, kind);
+        KeptFieldsFingerprint.Without(TreatmentDecomposer.UpstreamFingerprint(treatment)).Should().Be(stored, kind);
     }
 
     [Theory]
@@ -4158,9 +4625,15 @@ public class TreatmentDecomposerTests : IDisposable
     {
         Treatment Of(double? percentage, double? timeshift, string? profileJson) => new()
         {
-            EventType = eventType, Created_at = "2026-03-01T12:00:00.000Z", EnteredBy = "AndroidAPS",
-            Duration = 30, Rate = 0.8, Absolute = 0.8,
-            Percentage = percentage, Timeshift = timeshift, ProfileJson = profileJson,
+            EventType = eventType,
+            Created_at = "2026-03-01T12:00:00.000Z",
+            EnteredBy = "AndroidAPS",
+            Duration = 30,
+            Rate = 0.8,
+            Absolute = 0.8,
+            Percentage = percentage,
+            Timeshift = timeshift,
+            ProfileJson = profileJson,
         };
 
         TreatmentDecomposer.UpstreamFingerprint(Of(120, 2, "{\"dia\":5}"))
@@ -4172,8 +4645,11 @@ public class TreatmentDecomposerTests : IDisposable
     {
         Treatment Of(double? percentage) => new()
         {
-            EventType = "Note", Created_at = "2026-03-01T12:00:00.000Z", EnteredBy = "AndroidAPS",
-            OriginalProfileName = "Day", Percentage = percentage,
+            EventType = "Note",
+            Created_at = "2026-03-01T12:00:00.000Z",
+            EnteredBy = "AndroidAPS",
+            OriginalProfileName = "Day",
+            Percentage = percentage,
         };
 
         TreatmentDecomposer.UpstreamFingerprint(Of(120))

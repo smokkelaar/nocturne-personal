@@ -6,6 +6,7 @@ using Nocturne.API.Services.Jobs;
 using Nocturne.API.Tests.Services.Jobs;
 using Nocturne.Connectors.Tandem.Configurations;
 using Nocturne.Connectors.Tandem.EventParser;
+using Nocturne.Connectors.Tandem.Models;
 using Nocturne.Core.Contracts.Jobs;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Models.Identity;
@@ -68,6 +69,7 @@ public class TandemRedateCommandTests
         var report = new TandemRedateReport(
             Applied: false, Stopped: false, Rezone: false, ZoneSkipped: 0, ZoneLeftDeleted: 0, "<serial>", "<assignment>", "America/New_York (TenantZone)",
             [(new DateOnly(2026, 10, 25), new DateOnly(2026, 12, 4)), (new DateOnly(2026, 12, 30), new DateOnly(2027, 1, 5))],
+            [],
             [
                 new TandemClockChange(0, 251212, "LID_DATE_CHANGED", TimeSpan.FromDays(64), new DateTime(2026, 10, 28, 21, 53, 10),
                     new DateOnly(2026, 10, 28), new DateOnly(2026, 12, 31), null, null),
@@ -95,12 +97,16 @@ public class TandemRedateCommandTests
                     0, 0, 0, 0, 0, 0, 1, 0, 0, 0),
                 new TandemRedateTable("boluses", 0, 0, TandemRedateMoves.None, TandemRedateMoves.None,
                     0, 0, 0, 0, 0, null, null, null, 0, 0),
+                new TandemRedateTable("temp_basals", 11, 12, TandemRedateMoves.None, TandemRedateMoves.None,
+                    14, 0, 0, 0, 0, null, null, null, 0, 0, Ended: 13),
             ],
             0, 0);
         var output = new StringWriter();
 
         TandemRedateCommand.Write(report, "site", output);
 
+        output.ToString().Split(Environment.NewLine).Single(line => line.StartsWith("temp_basals", StringComparison.Ordinal))
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries).Should().StartWith(["temp_basals", "11", "12", "0", "0", "13", "14"]);
         output.ToString().Split(Environment.NewLine).Should().ContainInOrder(
             "Tandem re-date of tenant 'site': DRY RUN, nothing written",
             "Pump dates read: 2026-10-25 to 2026-12-04",
@@ -128,7 +134,7 @@ public class TandemRedateCommandTests
     {
         var report = new TandemRedateReport(
             Applied: false, Stopped: false, Rezone: true, ZoneSkipped: 0, ZoneLeftDeleted: 0, "<serial>", "<assignment>", "America/New_York (TenantZone)",
-            [], [], [], [], [], new Dictionary<TandemClockReading, int>(), 0, [], 0, 0);
+            [], [], [], [], [], [], new Dictionary<TandemClockReading, int>(), 0, [], 0, 0);
         var output = new StringWriter();
 
         TandemRedateCommand.Write(report, "site", output);
@@ -137,8 +143,8 @@ public class TandemRedateCommandTests
         lines.Should().Contain("Tandem re-date of tenant 'site': DRY RUN, nothing written, zone moves included");
         lines.Single(line => line.StartsWith("table", StringComparison.Ordinal))
             .Split(' ', StringSplitOptions.RemoveEmptyEntries).Should().Equal(
-                "table", "mapped", "stored", "clock", "zone", "restorable", "zone-restorable", "user-deleted", "unattributed",
-                "not-stored", "unmatched", "ahead-before", "ahead-after", "written", "skipped");
+                "table", "mapped", "stored", "clock", "zone", "ended", "restorable", "zone-restorable", "user-deleted", "unattributed",
+                "not-stored", "held-elsewhere", "unmatched", "ahead-before", "ahead-after", "written", "skipped");
     }
 
     [Fact]
@@ -150,7 +156,7 @@ public class TandemRedateCommandTests
             null, null, new TimeOnly(12, 0, 10), new TimeOnly(12, 59, 10));
         var report = new TandemRedateReport(
             Applied: false, Stopped: false, Rezone: false, ZoneSkipped: 0, ZoneLeftDeleted: 0, "<serial>", "<assignment>", "America/New_York (TenantZone)",
-            [], [missing, later], [missing], [later], [], new Dictionary<TandemClockReading, int>(), 0, [], 0, 0);
+            [], [], [missing, later], [missing], [later], [], new Dictionary<TandemClockReading, int>(), 0, [], 0, 0);
         var output = new StringWriter();
 
         TandemRedateCommand.Write(report, "site", output);
@@ -163,11 +169,26 @@ public class TandemRedateCommandTests
     }
 
     [Fact]
+    public void A_run_warns_of_the_pump_dates_that_were_not_answered()
+    {
+        var report = new TandemRedateReport(
+            Applied: false, Stopped: false, Rezone: false, ZoneSkipped: 0, ZoneLeftDeleted: 0, "<serial>", "<assignment>", "America/New_York (TenantZone)",
+            [], [new TandemUnansweredWindow(new DateTime(2026, 3, 29), new DateTime(2026, 4, 25))], [], [], [], [],
+            new Dictionary<TandemClockReading, int>(), 0, [], 0, 0);
+        var output = new StringWriter();
+
+        TandemRedateCommand.Write(report, "site", output);
+
+        output.ToString().Split(Environment.NewLine).Should().Contain(
+            "Warning: Tandem Source did not answer for 2026-03-29 to 2026-04-25. An apply is refused.");
+    }
+
+    [Fact]
     public void An_apply_without_rezone_says_how_many_zone_moves_it_did_not_write_and_how_many_rows_it_left_deleted()
     {
         var report = new TandemRedateReport(
             Applied: true, Stopped: false, Rezone: false, ZoneSkipped: 3, ZoneLeftDeleted: 2, "<serial>", "<assignment>", "America/New_York (TenantZone)",
-            [], [], [], [], [], new Dictionary<TandemClockReading, int>(), 0, [], 0, 0);
+            [], [], [], [], [], [], new Dictionary<TandemClockReading, int>(), 0, [], 0, 0);
         var output = new StringWriter();
 
         TandemRedateCommand.Write(report, "site", output);
@@ -325,7 +346,10 @@ public class TandemRedateCommandTests
             .And.Contain("The step could not stop.").And.NotContain("One or more errors occurred");
     }
 
-    /// <summary>Holds the sync lease, moves the clock by each of <paramref name="steps"/>, and waits for the hold to be lost.</summary>
+    /// <summary>
+    /// Holds the sync lease, moves the clock by each of <paramref name="steps"/>, and waits for the hold to be lost.
+    /// Each step but the last must make the renewal report a line, which the next step waits for.
+    /// </summary>
     private static async Task<(string[] Lines, int Extensions)> LoseTheSyncLeaseAsync(
         Action<Moq.Language.Flow.ISetup<IJobLedger, Task<bool>>> answer, params TimeSpan[] steps)
     {
@@ -333,12 +357,9 @@ public class TandemRedateCommandTests
         var lease = new JobLease(Guid.CreateVersion7(), Job, null, null, 0, DateTimeOffset.UnixEpoch, "me:1");
         var ledger = new Mock<IJobLedger>();
         ledger.Setup(l => l.TryHoldAsync("me", Job, tenant, It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())).ReturnsAsync(lease);
-        using var extended = new SemaphoreSlim(0);
-        var renewal = ledger.Setup(l => l.ExtendLeaseAsync(lease, It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()));
-        renewal.Callback(() => extended.Release());
-        answer(renewal);
+        answer(ledger.Setup(l => l.ExtendLeaseAsync(lease, It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>())));
         var time = new FakeTimeProvider();
-        var output = new StringWriter();
+        var output = new ReportedLines();
 
         var (hold, busy) = await TandemRedateCommand.HoldSyncAsync(ledger.Object, tenant, "me", time, output, CancellationToken.None);
         busy.Should().BeFalse();
@@ -350,14 +371,43 @@ public class TandemRedateCommandTests
             {
                 time.Advance(steps[step]);
                 if (step < steps.Length - 1)
-                    (await extended.WaitAsync(TimeSpan.FromSeconds(30))).Should().BeTrue();
+                    await output.ReportAsync(step + 1);
             }
 
             await lost.Task.WaitAsync(TimeSpan.FromSeconds(30));
         }
 
-        return (output.ToString().Split(Environment.NewLine),
-            ledger.Invocations.Count(i => i.Method.Name == nameof(IJobLedger.ExtendLeaseAsync)));
+        return (output.Lines, ledger.Invocations.Count(i => i.Method.Name == nameof(IJobLedger.ExtendLeaseAsync)));
+    }
+
+    /// <summary>Output that can be waited on for the number of lines written to it.</summary>
+    private sealed class ReportedLines : StringWriter
+    {
+        private readonly object _gate = new();
+        private readonly SemaphoreSlim _written = new(0);
+        private int _waitedFor;
+
+        public string[] Lines
+        {
+            get
+            {
+                lock (_gate)
+                    return ToString().Split(NewLine);
+            }
+        }
+
+        public override void WriteLine(string? value)
+        {
+            lock (_gate)
+                base.WriteLine(value);
+            _written.Release();
+        }
+
+        public async Task ReportAsync(int count)
+        {
+            for (; _waitedFor < count; _waitedFor++)
+                (await _written.WaitAsync(TimeSpan.FromSeconds(30))).Should().BeTrue("the renewal reports each step before the clock moves again");
+        }
     }
 
     private static ServiceProvider Services(ITenantRepository tenants, IJobLedger ledger, TimeProvider time) =>

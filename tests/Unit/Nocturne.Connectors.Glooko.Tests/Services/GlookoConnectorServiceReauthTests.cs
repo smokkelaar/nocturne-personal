@@ -10,6 +10,7 @@ using Nocturne.Connectors.Core.Services;
 using Nocturne.Connectors.Glooko.Configurations;
 using Nocturne.Connectors.Glooko.Services;
 using Nocturne.Core.Constants;
+using Nocturne.Core.Models.Connectors;
 using Nocturne.Tests.Shared.Connectors;
 using Xunit;
 
@@ -64,6 +65,29 @@ public class GlookoConnectorServiceReauthTests
 
         result.Success.Should().BeFalse();
         tokenProvider.AcquireCount.Should().Be(2, "it should re-auth exactly once before giving up");
+    }
+
+    /// <summary>
+    /// A re-authentication the source refuses ends the sync with that refusal's reason, so the
+    /// person sees why rather than a generic failure.
+    /// </summary>
+    [Theory]
+    [InlineData(ConnectorSyncReason.SignInAccountLocked)]
+    [InlineData(ConnectorSyncReason.GlookoOtherPatient)]
+    public async Task SyncDataAsync_WhenTheReauthenticationIsRefused_FailsWithTheSignInReason(ConnectorSyncReason refusal)
+    {
+        var tokenProvider = new SwitchingGlookoTokenProvider([OldCode], reauthRefusal: refusal);
+        var handler = new PatientCodeAwareHandler(forbiddenCode: OldCode);
+        var service = BuildService(handler, tokenProvider);
+
+        var result = await service.SyncDataAsync(
+            new SyncRequest { DataTypes = [SyncDataType.Glucose], From = DateTime.UtcNow.AddDays(-3) },
+            BuildConfig(),
+            CancellationToken.None);
+
+        result.Success.Should().BeFalse();
+        result.Reason.Should().Be(refusal);
+        tokenProvider.AcquireCount.Should().Be(2);
     }
 
     /// <summary>
@@ -166,6 +190,8 @@ public class GlookoConnectorServiceReauthTests
     /// </summary>
     [Theory]
     [InlineData(true, ExpiredSessionAnswer.SignInPage)]
+    [InlineData(true, ExpiredSessionAnswer.SignInPageWithMark)]
+    [InlineData(true, ExpiredSessionAnswer.SignInPageWithoutType)]
     [InlineData(true, ExpiredSessionAnswer.Unauthorized)]
     [InlineData(false, ExpiredSessionAnswer.SignInPage)]
     [InlineData(false, ExpiredSessionAnswer.Unauthorized)]
@@ -212,7 +238,7 @@ public class GlookoConnectorServiceReauthTests
             NullLogger<GlookoConnectorService>.Instance,
             Mock.Of<IRetryDelayStrategy>(),
             tokenProvider,
-            endpointPause: TimeSpan.Zero);
+            endpointPause: TimeSpan.Zero, timeProvider: TimeProvider.System);
 
     /// <summary>
     /// Token provider that returns a session cookie plus a <c>UserData</c> metadata blob whose
@@ -221,26 +247,36 @@ public class GlookoConnectorServiceReauthTests
     private sealed class SwitchingGlookoTokenProvider : GlookoAuthTokenProvider
     {
         private readonly Queue<string> _codes;
+        private readonly ConnectorSyncReason? _reauthRefusal;
         private string _lastCode = string.Empty;
 
         public int AcquireCount { get; private set; }
 
-        public SwitchingGlookoTokenProvider(IEnumerable<string> codes)
+        /// <param name="reauthRefusal">The refusal every login after the first records, or null when each succeeds.</param>
+        public SwitchingGlookoTokenProvider(IEnumerable<string> codes, ConnectorSyncReason? reauthRefusal = null)
             : base(
                 new HttpClient(),
-                new ConnectorTokenCache(),
+                new ConnectorTokenCache(TimeProvider.System),
                 new ConnectorServerResolver<GlookoConnectorConfiguration>(null, null, null),
                 ResolvedTenant.Accessor(),
                 NullLogger<GlookoAuthTokenProvider>.Instance,
-                Mock.Of<IRetryDelayStrategy>())
+                Mock.Of<IRetryDelayStrategy>(), timeProvider: TimeProvider.System)
         {
             _codes = new Queue<string>(codes);
+            _reauthRefusal = reauthRefusal;
         }
 
         protected override Task<(string? Token, DateTime ExpiresAt, IReadOnlyDictionary<string, string>? Metadata)> AcquireTokenAsync(
             GlookoConnectorConfiguration config, CancellationToken cancellationToken)
         {
             AcquireCount++;
+            if (AcquireCount > 1 && _reauthRefusal is { } refusal)
+            {
+                RecordSignInRefused(refusal);
+                return Task.FromResult<(string?, DateTime, IReadOnlyDictionary<string, string>?)>(
+                    (null, DateTime.MinValue, null));
+            }
+
             _lastCode = _codes.Count > 0 ? _codes.Dequeue() : _lastCode;
 
             var userData = JsonSerializer.Serialize(

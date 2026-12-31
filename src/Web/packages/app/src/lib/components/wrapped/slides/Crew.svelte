@@ -1,13 +1,20 @@
 <!-- The crew who followed along, and the setup that did the work. -->
 <script lang="ts">
   import { WrappedSlideKind, type WrappedSlide, type WrappedStory } from "@nocturne/api-client";
-  import { AvatarWash } from "water-ui";
+  import { CREW_WASHES } from "../engine/paintings.js";
   import type { SlideEntry } from "../engine/story.js";
   import { plural } from "#lib/utils/plural.js";
+  import { incidentalWatercolour } from "#lib/watercolour-deferral.svelte.js";
   import SlideBody from "./SlideBody.svelte";
   import { crewCount } from "./headlines.svelte.js";
   import { deviceKindLabel } from "./names.svelte.js";
-  import { dayMonthText, dayMonthYearText, numberText, parseIsoDate, storyView } from "./story-format.js";
+  import {
+    dayMonthText,
+    dayMonthYearText,
+    numberText,
+    parseIsoDate,
+    storyView,
+  } from "./story-format.js";
 
   interface Props {
     entry: SlideEntry<WrappedSlide>;
@@ -16,6 +23,7 @@
 
   let { entry, story }: Props = $props();
 
+  const art = incidentalWatercolour();
   const slide = $derived(entry.slide);
   const view = $derived(storyView(story));
 </script>
@@ -25,13 +33,22 @@
   {@const people = crew.people ?? []}
   {@const total = crewCount(crew)}
   <SlideBody>
-    <p class="font-brand text-wrapped-lead font-wrapped-lead text-balance wrapped-rise"><em>{plural(total, ["# person", "# people"])}</em> followed along this year.</p>
+    <p class="font-brand text-wrapped-lead font-wrapped-lead text-balance wrapped-rise">
+      <em>{plural(total, ["# person", "# people"])}</em> followed along this year.
+    </p>
     {#if people.length > 0}
       <ul class="people" class:many={people.length > 4}>
         {#each people as person, i (i)}
           <li class="wrapped-bloom" style:--d="{400 + i * 200}ms">
             <span class="face" aria-hidden="true">
-              <span class="disc"><AvatarWash name={person.name ?? ""} size={72} palette="ember" surface="dark" /></span>
+              {#if art.shown}
+                <img
+                  class="disc"
+                  src={CREW_WASHES[i % CREW_WASHES.length]}
+                  alt=""
+                  decoding="async"
+                />
+              {/if}
               <span class="initial">{(person.name ?? "").slice(0, 1)}</span>
             </span>
             <span class="who">{person.name}</span>
@@ -40,17 +57,31 @@
       </ul>
     {/if}
     {#if crew.hero?.name}
-      <p class="max-w-[24em] text-wrapped-body text-pretty text-(--story-ink)/82 wrapped-rise" style:--d="1800ms">
-        <strong>{crew.hero.name}</strong> answered {numberText(crew.hero.times ?? 0)} of your alerts, typically
-        in {plural(crew.hero.medianSeconds ?? 0, ["# second", "# seconds"])}.
+      <p
+        class="max-w-[24em] text-wrapped-body text-pretty text-(--story-ink)/82 wrapped-rise"
+        style:--d="1800ms"
+      >
+        <strong>{crew.hero.name}</strong> answered {numberText(crew.hero.times ?? 0)} of your
+        alerts, typically in {plural(crew.hero.medianSeconds ?? 0, ["# second", "# seconds"])}.
       </p>
     {/if}
     {#if (crew.alerts ?? 0) > 0}
-      <p data-card-note class="max-w-[24em] text-wrapped-body text-pretty text-(--story-ink)/82 wrapped-rise follow" style:--d="2200ms">
-        Your alerts got an answer {plural(crew.alerts ?? 0, ["# time", "# times"])}. You did not do this alone.
+      <p
+        data-card-note
+        class="max-w-[24em] text-wrapped-body text-pretty text-(--story-ink)/82 wrapped-rise follow"
+        style:--d="2200ms"
+      >
+        Your alerts got an answer {plural(crew.alerts ?? 0, ["# time", "# times"])}. You did not do
+        this alone.
       </p>
     {:else}
-      <p data-card-note class="max-w-[24em] text-wrapped-body text-pretty text-(--story-ink)/82 wrapped-rise follow" style:--d="2200ms">You did not do this alone.</p>
+      <p
+        data-card-note
+        class="max-w-[24em] text-wrapped-body text-pretty text-(--story-ink)/82 wrapped-rise follow"
+        style:--d="2200ms"
+      >
+        You did not do this alone.
+      </p>
     {/if}
   </SlideBody>
 {:else if slide.kind === WrappedSlideKind.Lineup && slide.lineup}
@@ -61,21 +92,33 @@
     <p class="presents wrapped-rise">Your setup, {view.year}</p>
     {#if headliner}
       <h2 class="headliner wrapped-bloom" style:--d="300ms">{headliner.name}</h2>
-      <p class="kind text-wrapped-caption font-medium text-(--story-ink)/64 wrapped-rise" style:--d="500ms">{deviceKindLabel(headliner.kind)}</p>
+      <p
+        class="kind text-wrapped-caption font-medium text-(--story-ink)/64 wrapped-rise"
+        style:--d="500ms"
+      >
+        {deviceKindLabel(headliner.kind)}
+      </p>
     {/if}
     <ul class="acts">
       {#each devices.slice(1) as device, i (i)}
         <li class="wrapped-rise" style:--d="{900 + i * 180}ms">
           <span>{device.name}</span>
-          <span class="text-wrapped-caption font-medium text-(--story-ink)/64">{deviceKindLabel(device.kind)}</span>
+          <span class="text-wrapped-caption font-medium text-(--story-ink)/64">
+            {deviceKindLabel(device.kind)}
+          </span>
         </li>
       {/each}
     </ul>
     {#if lineup.since}
       {@const since = parseIsoDate(lineup.since)}
-      <p data-card-note class="max-w-[24em] text-wrapped-body text-pretty text-(--story-ink)/82 wrapped-rise since" style:--d="1900ms">
-        With Nocturne since {since.getFullYear() === view.year ? dayMonthText(since) : dayMonthYearText(since)}. Every reading
-        and every dose in one place.
+      <p
+        data-card-note
+        class="max-w-[24em] text-wrapped-body text-pretty text-(--story-ink)/82 wrapped-rise since"
+        style:--d="1900ms"
+      >
+        With Nocturne since
+        {since.getFullYear() === view.year ? dayMonthText(since) : dayMonthYearText(since)}. Every
+        reading and every dose in one place.
       </p>
     {/if}
   </SlideBody>
@@ -117,6 +160,8 @@
   .disc {
     position: absolute;
     inset: 0;
+    width: 100%;
+    height: 100%;
   }
   .initial {
     position: relative;

@@ -1,34 +1,25 @@
 <script lang="ts">
   import * as Tooltip from "#lib/components/ui/tooltip/index.js";
   import { WidgetId, GlucoseStatus, GlucoseTrend } from "#lib/api/index.js";
-  import {
-    RealtimeStore,
-    provideRealtimeStore,
-  } from "#lib/stores/realtime-store.svelte.js";
+  import { RealtimeStore, provideRealtimeStore } from "#lib/stores/realtime-store.svelte.js";
   import {
     provideDashboardExamples,
     type DashboardExamples,
   } from "#lib/components/dashboard/demo-context.js";
-  import {
-    loadTopWidget,
-    isTopWidgetId,
-  } from "#lib/components/dashboard/widget-registry.js";
+  import { loadTopWidget, isTopWidgetId } from "#lib/components/dashboard/widget-registry.js";
   import { Card, CardContent } from "#lib/components/ui/card/index.js";
   import { Button } from "#lib/components/ui/button/index.js";
   import { GlucoseValueIndicator } from "#lib/components/shared/index.js";
   import StatusPill from "#lib/components/status-pills/StatusPill.svelte";
-  import TrendArrow from "#lib/components/clock/TrendArrow.svelte";
+  import TrendArrow from "@nocturne/ui/ui/trend-arrow.svelte";
   import GlucoseChartCard from "#lib/components/dashboard/glucose-chart/GlucoseChartCard.svelte";
   import RecentEntriesCard from "#lib/components/dashboard/RecentEntriesCard.svelte";
   import RecentTreatmentsCard from "#lib/components/dashboard/RecentTreatmentsCard.svelte";
   import { glucoseUnits } from "#lib/stores/appearance-store.svelte.js";
-  import {
-    formatGlucoseValue,
-    formatGlucoseDelta,
-    getUnitLabel,
-  } from "#lib/utils/formatting.js";
+  import { formatGlucoseDelta, getUnitLabel } from "#lib/utils/formatting.js";
+  import { staleAfterMs } from "@nocturne/ui/glucose";
+  import { bgText } from "#lib/utils/formatting.js";
   import { getGlucoseTileVariant } from "#lib/utils/glucose-status.js";
-  import { STALE_THRESHOLD_MS } from "@nocturne/charts/core";
   import {
     exampleRealtimeStore,
     exampleStatistics,
@@ -46,6 +37,7 @@
   import DashboardExplanation from "./DashboardExplanation.svelte";
 
   let { allowedSettings }: { allowedSettings: string[] } = $props();
+  const staleThresholdMs = staleAfterMs();
   const help = getHelpContext();
   const store: RealtimeStore = exampleRealtimeStore();
   provideRealtimeStore(store);
@@ -64,12 +56,14 @@
   provideDashboardExamples(examples);
   const topics = $derived(dashboardTopics());
   const chartParts = $derived(chartTopics());
-  const widgetTopics = $derived(
-    topics.filter((topic) => isTopWidgetId(topic.id))
-  );
+  const widgetTopics = $derived(topics.filter((topic) => isTopWidgetId(topic.id)));
   let exampleWidth = $state(0);
   const columns = $derived(exampleWidth >= 840 ? 3 : exampleWidth >= 560 ? 2 : 1);
-  const widgetRows = $derived(Array.from({ length: Math.ceil(widgetTopics.length / columns) }, (_, row) => widgetTopics.slice(row * columns, row * columns + columns)));
+  const widgetRows = $derived(
+    Array.from({ length: Math.ceil(widgetTopics.length / columns) }, (_, row) =>
+      widgetTopics.slice(row * columns, row * columns + columns)
+    )
+  );
   let selected = $state<string | null>(null);
   let focusedDetail = $state<number | null>(null);
   const glucoseDetails = $derived([
@@ -87,7 +81,7 @@
     },
     {
       title: "Reading age",
-      text: `This measures elapsed time since the newest sensor reading timestamp. It is not the last connector sync or the time since opening the dashboard. The shared display freshness limit is ${STALE_THRESHOLD_MS / 60000} minutes. Older readings have a neutral tile and no active arrow.`,
+      text: `This measures elapsed time since the newest sensor reading timestamp. It is not the last connector sync or the time since opening the dashboard. The shared display freshness limit is ${staleThresholdMs / 60000} minutes. Older readings have a neutral tile and no active arrow.`,
     },
   ]);
   let scenario = $state(0);
@@ -161,10 +155,8 @@
     },
   ]);
   const reading = $derived(readingExamples[glucoseExample]);
-  const isStale = $derived(reading.age * 60000 > STALE_THRESHOLD_MS);
-  const activeTopic = $derived(
-    [...topics, ...chartParts].find((t) => t.id === selected)
-  );
+  const isStale = $derived(reading.age * 60000 > staleThresholdMs);
+  const activeTopic = $derived([...topics, ...chartParts].find((t) => t.id === selected));
   const range = $derived({
     from: new Date(EXAMPLE_NOW - hours * 3600000),
     to: new Date(EXAMPLE_NOW),
@@ -241,33 +233,31 @@
 </script>
 
 <Tooltip.Provider>
-  <section class="space-y-5" aria-label="Interactive dashboard examples"
-    bind:clientWidth={exampleWidth}>
+  <section
+    class="space-y-5"
+    aria-label="Interactive dashboard examples"
+    bind:clientWidth={exampleWidth}
+  >
     <div class="space-y-2">
       <h2 class="text-xl font-semibold">Explore the dashboard</h2>
       <p class="text-sm text-muted-foreground">
-        All available widgets are shown with fictional data, including ones
-        hidden on your own dashboard. Open one explanation at a time. Controls
-        only change this demo.
+        All available widgets are shown with fictional data, including ones hidden on your own
+        dashboard. Open one explanation at a time. Controls only change this demo.
       </p>
     </div>
     <Card>
       <CardContent class="space-y-4">
         <div class="flex flex-wrap items-center gap-3">
           <GlucoseValueIndicator
-            displayValue={formatGlucoseValue(
-              reading.value,
-              glucoseUnits.current
-            )}
+            displayValue={bgText(reading.value, glucoseUnits.current)}
             variant={getGlucoseTileVariant(reading.status)}
             {isStale}
             statusText={`${reading.age} min ago`}
             size="lg"
           />
-          {#if !isStale && reading.direction}<TrendArrow
-              direction={reading.direction}
-              size={24}
-            />{/if}
+          {#if !isStale && reading.direction}
+            <TrendArrow direction={reading.direction} size={24} />
+          {/if}
           <span class="tabular-nums">
             {formatGlucoseDelta(reading.delta, glucoseUnits.current)}
             {getUnitLabel(glucoseUnits.current)}
@@ -297,9 +287,7 @@
       <DashboardExplanation
         topic={activeTopic}
         close={closeExplanation}
-        focus={focusedDetail === null
-          ? undefined
-          : glucoseDetails[focusedDetail]}
+        focus={focusedDetail === null ? undefined : glucoseDetails[focusedDetail]}
         {scenario}
         {chooseScenario}
         {scenarioLabels}
@@ -312,13 +300,18 @@
     <Card>
       <CardContent class="space-y-3">
         <div class="flex flex-wrap gap-2">
-          {#each [{ label: "IOB", value: "1.2 U" }, { label: "COB", value: "12 g" }, { label: "Basal", value: "0.8 U/h" }, { label: "Loop", value: "1 min" }, { label: "Reservoir", value: "120 U" }, { label: "Sensor", value: "2 d" }, { label: "Infusion site", value: "18 h" }] as pill (pill.label)}
-            <StatusPill
-              label={pill.label}
-              value={pill.value}
-              info={[]}
-              level="none"
-            />
+          {#each
+            [
+              { label: "IOB", value: "1.2 U" },
+              { label: "COB", value: "12 g" },
+              { label: "Basal", value: "0.8 U/h" },
+              { label: "Loop", value: "1 min" },
+              { label: "Reservoir", value: "120 U" },
+              { label: "Sensor", value: "2 d" },
+              { label: "Infusion site", value: "18 h" },
+            ] as pill (pill.label)
+          }
+            <StatusPill label={pill.label} value={pill.value} info={[]} level="none" />
           {/each}
         </div>
         <Button
@@ -330,25 +323,32 @@
         </Button>
       </CardContent>
     </Card>
-    {#if selected === "pills" && activeTopic}<DashboardExplanation
+    {#if selected === "pills" && activeTopic}
+      <DashboardExplanation
         topic={activeTopic}
         close={closeExplanation}
         {allowedSettings}
         {ranges}
-      />{/if}
+      />
+    {/if}
 
     {#each widgetRows as row, rowIndex (rowIndex)}
-      <div class="grid gap-3" class:grid-cols-1={columns === 1} class:grid-cols-2={columns === 2} class:grid-cols-3={columns === 3}>
+      <div
+        class="grid gap-3"
+        class:grid-cols-1={columns === 1}
+        class:grid-cols-2={columns === 2}
+        class:grid-cols-3={columns === 3}
+      >
         {#each row as topic (topic.id)}
           <Card size="flush" class="flex flex-col">
             {#if isTopWidgetId(topic.id)}
               {#await loadTopWidget(topic.id)}
-                <p class="p-5 text-sm text-muted-foreground">
-                  Loading example…
-                </p>
-              {:then Widget}<Widget />{:catch}<p class="p-5 text-sm">
-                  Reload to load this example.
-                </p>{/await}
+                <p class="p-5 text-sm text-muted-foreground">Loading example…</p>
+              {:then Widget}
+                <Widget />
+              {:catch}
+                <p class="p-5 text-sm">Reload to load this example.</p>
+              {/await}
             {/if}
             <div class="px-5 pb-4">
               <Button
@@ -373,29 +373,30 @@
           {allowedSettings}
           {ranges}
         />
-        {#if selected === WidgetId.Tdd}<p
-            class="text-sm text-muted-foreground"
-            role="status"
-          >
-            Example window: 12 October 12:00 UTC to 13 October 12:00 UTC. The
-            90-day button shows a daily average over the longer rolling window. {scenario ===
-            0
+        {#if selected === WidgetId.Tdd}
+          <p class="text-sm text-muted-foreground" role="status">
+            Example window: 12 October 12:00 UTC to 13 October 12:00 UTC. The 90-day button shows a
+            daily average over the longer rolling window.
+            {scenario === 0
               ? "Auto contributes 4 U to the 42 U total."
               : "Auto is absent because this example has no algorithm bolus insulin. The total is 38 U."}
-          </p>{/if}
+          </p>
+        {/if}
       {/if}
     {/each}
 
     <section class="space-y-3" aria-label="Demo glucose chart">
       <div class="flex flex-wrap items-center gap-2">
         <h2 class="mr-auto text-xl font-semibold">Try the glucose chart</h2>
-        {#each [3, 6] as period (period)}<Button
+        {#each [3, 6] as period (period)}
+          <Button
             variant={hours === period ? "default" : "outline"}
             size="sm"
             onclick={() => (hours = period)}
           >
             {period} hours
-          </Button>{/each}
+          </Button>
+        {/each}
       </div>
       <GlucoseChartCard
         dateRange={range}
@@ -406,51 +407,53 @@
         staticData
       />
       <p class="text-sm text-muted-foreground">
-        Use the overview to zoom and the legend to show or hide tracks. To read
-        help, choose a part below. Practice controls do not open explanations.
+        Use the overview to zoom and the legend to show or hide tracks. To read help, choose a part
+        below. Practice controls do not open explanations.
       </p>
       <div class="flex flex-wrap gap-2">
-        {#each chartParts as topic (topic.id)}<Button
+        {#each chartParts as topic (topic.id)}
+          <Button
             variant={selected === topic.id ? "default" : "outline"}
             size="sm"
             onclick={() => choose(topic)}
           >
             {topic.title}
-          </Button>{/each}
+          </Button>
+        {/each}
       </div>
-      {#if activeTopic && selected?.startsWith("chart-")}<DashboardExplanation
+      {#if activeTopic && selected?.startsWith("chart-")}
+        <DashboardExplanation
           topic={activeTopic}
           close={closeExplanation}
           {allowedSettings}
           {ranges}
-        />{/if}
+        />
+      {/if}
     </section>
 
     <RecentEntriesCard entries={store.entries} maxEntries={3} />
-    <Button
-      variant="outline"
-      onclick={() => choose(topics.find((t) => t.id === "readings")!)}
-    >
+    <Button variant="outline" onclick={() => choose(topics.find((t) => t.id === "readings")!)}>
       View explanation: recent readings
     </Button>
-    {#if selected === "readings" && activeTopic}<DashboardExplanation
+    {#if selected === "readings" && activeTopic}
+      <DashboardExplanation
         topic={activeTopic}
         close={closeExplanation}
         {allowedSettings}
         {ranges}
-      />{/if}
-    <RecentTreatmentsCard preview />
-    <Button
-      variant="outline"
-      onclick={() => choose(topics.find((t) => t.id === "treatments")!)}
-    >
+      />
+    {/if}
+    <RecentTreatmentsCard entries={store.recentEntries} />
+    <Button variant="outline" onclick={() => choose(topics.find((t) => t.id === "treatments")!)}>
       View explanation: recent treatments
     </Button>
-    {#if selected === "treatments" && activeTopic}<DashboardExplanation
+    {#if selected === "treatments" && activeTopic}
+      <DashboardExplanation
         topic={activeTopic}
         close={closeExplanation}
         {allowedSettings}
         {ranges}
-      />{/if}
+      />
+    {/if}
   </section>
 </Tooltip.Provider>

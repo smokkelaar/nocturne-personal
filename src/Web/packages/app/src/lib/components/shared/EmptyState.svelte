@@ -50,24 +50,27 @@
   });
 
   export type EmptyStateSize = VariantProps<typeof emptyStateVariants>["size"];
+
+  /** The `art` slot's edge in CSS px, which picks the still file the server names. */
+  const ART_EDGE_PX: Record<NonNullable<EmptyStateSize>, number> = { default: 160, compact: 64 };
 </script>
 
 <script lang="ts">
-  import { onMount, type Snippet } from "svelte";
+  import type { Snippet } from "svelte";
   import type { ArtworkId, IconArtworkSource, PaletteId } from "water-ui";
-  import { stillArtwork } from "#lib/watercolour-deferral.svelte.js";
-  import { watercolourWanted } from "#lib/stores/illustrations.svelte.js";
+  import { incidentalWatercolour } from "#lib/watercolour-deferral.svelte.js";
+  import EmptyStateArtwork from "./EmptyStateArtwork.svelte";
   import EmptyStatePlainIcon, { hasPlainGlyph } from "./EmptyStatePlainIcon.svelte";
   import * as Card from "#lib/components/ui/card/index.js";
   import { cn } from "#lib/utils/index.js";
 
   interface Props {
     /**
-     * A catalogue artwork id, or a Lucide icon source from `#lib/watercolour-icons.js`.
-     * Without a GPU a catalogue artwork plays its baked reveal (its final frame under
-     * reduced motion); an icon source draws its baked final, else the plain Lucide icon.
-     * With illustrations off or the browser saving data, either shows the Lucide glyph it
-     * stands for (see `EmptyStatePlainIcon`), and art with none shows nothing.
+     * A catalogue artwork id, or a Lucide icon source from `#lib/watercolour-icons.js`. Without a
+     * GPU a catalogue artwork plays its baked reveal (its final frame under reduced motion); an
+     * icon source draws its baked final, else the plain Lucide icon. With illustrations off or the
+     * browser saving data, either shows the Lucide glyph it stands for (see `EmptyStatePlainIcon`),
+     * and art with none shows nothing.
      */
     art: ArtworkId | IconArtworkSource;
     /** Defaults to the palette the artwork is baked in, so the fallback matches the live paint. */
@@ -83,9 +86,9 @@
     footnote?: Snippet;
     size?: EmptyStateSize;
     /**
-     * `plain` sits inside the caller's own card or panel; `card` is a standalone card;
-     * `dashed` is a standalone dashed card, the design system's mark for content yet to be
-     * added; `outline` is that dashed mark inside a card that is already there.
+     * `plain` sits inside the caller's own card or panel; `card` is a standalone card; `dashed` is
+     * a standalone dashed card, the design system's mark for content yet to be added; `outline` is
+     * that dashed mark inside a card that is already there.
      */
     variant?: "plain" | "card" | "dashed" | "outline";
     class?: string;
@@ -107,15 +110,9 @@
     "data-testid": testId,
   }: Props = $props();
 
-  // Most cards that can be empty are not, so their pages never load the watercolour. The art slot
-  // keeps its size until the painting arrives.
-  const painting = stillArtwork(() => import("./EmptyStateArtwork.svelte"));
-  // After hydration: the server renders the held slot whatever the device's preference.
-  let hydrated = $state(false);
-  onMount(() => {
-    hydrated = true;
-  });
-  const glyphOnly = $derived(hydrated && !watercolourWanted());
+  // The server renders the painting whatever the device's preference, so its still is in the HTML.
+  const painting = incidentalWatercolour();
+  const glyphOnly = $derived(!painting.shown);
   const inCard = $derived(variant === "card" || variant === "dashed");
   const styles = $derived(
     emptyStateVariants({
@@ -132,10 +129,13 @@
       {#if hasPlainGlyph(art)}
         <EmptyStatePlainIcon {art} class={styles.art()} />
       {/if}
-    {:else if painting.component}
-      <painting.component {art} {palette} class={styles.art()} />
     {:else}
-      <div class={styles.art()} aria-hidden="true"></div>
+      <EmptyStateArtwork
+        {art}
+        {palette}
+        sizeHint={ART_EDGE_PX[size ?? "default"]}
+        class={cn(styles.art(), "watercolour-incidental")}
+      />
     {/if}
     <svelte:element this={headingLevel ? `h${headingLevel}` : "p"} class={styles.title()}>
       {title}
@@ -156,7 +156,11 @@
 {/snippet}
 
 {#if inCard}
-  <Card.Root variant={variant === "dashed" ? "dashed" : "default"} class={className} data-testid={testId}>
+  <Card.Root
+    variant={variant === "dashed" ? "dashed" : "default"}
+    class={className}
+    data-testid={testId}
+  >
     {@render content()}
   </Card.Root>
 {:else}

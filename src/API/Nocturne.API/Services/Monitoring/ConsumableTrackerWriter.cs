@@ -77,26 +77,16 @@ public sealed class ConsumableTrackerWriter(
             latest.Timestamp,
             completionNotes: null,
             completeTreatmentId: null,
-            (repository, token) => repository.StartInstanceAsync(
+            (repository, _, token) => repository.StartInstanceAsync(
                 definition.Id,
                 createdBy,
                 startTreatmentId: startTreatmentId,
                 startedAt: latest.Timestamp,
                 cancellationToken: token),
             ct,
-            alreadyStarted: running => running.Any(i => i.StartTreatmentId == startTreatmentId));
+            alreadyStarted: (running, _) => running.Any(i => i.StartTreatmentId == startTreatmentId));
         return new CreatedConsumableTracker(definition, spec, succession.Started, latest);
     }
-
-    /// <summary>
-    /// Whether <paramref name="created"/> landed, judged on <paramref name="tx"/> after a commit that
-    /// reported failure: its definition and, when one started, its run exist. Both ids are new, so
-    /// finding them proves the commit.
-    /// </summary>
-    public static async Task<bool> LandedAsync(
-        ITrackerRepository tx, CreatedConsumableTracker created, CancellationToken ct) =>
-        await tx.GetDefinitionByIdAsync(created.Definition.Id, ct) is not null
-        && (created.Run is null || await tx.GetInstanceByIdAsync(created.Run.Id, ct) is not null);
 
     /// <summary>
     /// Announces a committed <paramref name="created"/> tracker and its run, has the managed rules
@@ -131,9 +121,10 @@ public sealed class ConsumableTrackerWriter(
         var eventTypes = ConsumableTrackerSpecs.TriggerEventTypes(spec).ToArray();
         if (eventTypes.Length == 0)
             return null;
-        var latest = await deviceEvents.GetLatestByEventTypesAsync(eventTypes, patientDeviceId: null, ct);
-        return latest is not null
-            && !LegacyFallbackRules.IsStale(spec, latest.Timestamp, timeProvider.GetUtcNow().UtcDateTime)
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var latest = await deviceEvents.GetLatestByEventTypesAsync(
+            eventTypes, patientDeviceId: null, DeviceClockSkew.LatestCredible(now), ct);
+        return latest is not null && !LegacyFallbackRules.IsStale(spec, latest.Timestamp, now)
             ? latest
             : null;
     }

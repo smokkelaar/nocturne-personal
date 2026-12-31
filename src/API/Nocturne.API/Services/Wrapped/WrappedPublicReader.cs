@@ -12,9 +12,10 @@ using Nocturne.Infrastructure.Data.Services;
 
 namespace Nocturne.API.Services.Wrapped;
 
-/// <summary>One image of a public link: its tag and type, and its bytes unless the caller already holds that tag.</summary>
-/// <param name="Sha256">Lowercase hex SHA-256 of the bytes, the image's ETag.</param>
-/// <param name="Data">Null when the caller's <c>If-None-Match</c> named <paramref name="Sha256"/>.</param>
+/// <summary>
+/// One image of a public link. <paramref name="Sha256"/> is the lowercase hex SHA-256 of the bytes, the image's ETag;
+/// <paramref name="Data"/> is null when the caller's <c>If-None-Match</c> named it.
+/// </summary>
 public sealed record WrappedPublicImage(string Sha256, string ContentType, byte[]? Data);
 
 /// <summary>
@@ -53,7 +54,7 @@ public sealed class WrappedPublicReader(
         await using var db = await OpenLinkContextAsync(route, ct);
         var row = await db.WrappedLinks.AsNoTracking()
             .Where(l => l.Id == route.LinkId && l.RevokedAt == null && l.ExpiresAt > now && l.Payload != null)
-            .Select(l => new { l.Kind, l.FormatVersion, l.Year, l.Final, l.ExpiresAt, l.Payload, l.ReferralLink })
+            .Select(l => new { l.Kind, l.FormatVersion, l.Year, l.Final, l.Payload, l.ReferralLink })
             .FirstOrDefaultAsync(ct);
         if (row is null)
             return null;
@@ -66,7 +67,6 @@ public sealed class WrappedPublicReader(
             FormatVersion = row.FormatVersion,
             Year = row.Year,
             Final = row.Final,
-            ExpiresAt = new DateTimeOffset(DateTime.SpecifyKind(row.ExpiresAt, DateTimeKind.Utc)),
             Story = readable && kind == WrappedLinkKind.Story ? WrappedLinkPayload.Read<WrappedStory>(row.Payload!) : null,
             Card = readable && kind == WrappedLinkKind.Card ? WrappedLinkPayload.Read<WrappedPublicCard>(row.Payload!) : null,
             ReferralLink = row.ReferralLink,

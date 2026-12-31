@@ -7,6 +7,7 @@ using Moq;
 using Nocturne.API.Services.Alerts;
 using Nocturne.API.Services.Seeding;
 using Nocturne.API.Tests.TestDoubles;
+using Nocturne.Core.Contracts.Alerts;
 using Nocturne.Core.Contracts.Audit;
 using Nocturne.Core.Contracts.Entries;
 using Nocturne.Core.Contracts.Glucose;
@@ -81,21 +82,23 @@ internal sealed class SampleDataSeederHarness : IDisposable
         return new SampleDataSeeder(
             tenant,
             contexts,
-            new SubjectRepository(contexts, AccountLinkRoutes.Off),
+            new SubjectRepository(contexts, AccountLinkRoutes.Off, time: TimeProvider.System),
             entries.Object,
             treatments.Object,
             sleep.Object,
             Mock.Of<ITrackerRepository>(),
             new AlertRuleRepository(contexts, Time),
+            Mock.Of<IAlertReferenceService>(),
+            new AlertRuleRetirement(Mock.Of<IExcursionTracker>(), Mock.Of<IExcursionResolutionHandler>(), Mock.Of<IUnevaluableRuleNotice>(), Mock.Of<IAlertSupersessionCheck>()),
             Mock.Of<IRuleScopeClassifier>(),
             Mock.Of<IProfileWriteService>(),
             History,
             Mock.Of<ICompressionLowDetectionService>(),
             Mock.Of<ICompressionLowService>(),
             Mock.Of<ICompressionLowRepository>(),
-            new TreatmentFoodRepository(contexts, Written),
+            new TreatmentFoodRepository(contexts, Written.AsRecordChanges()),
             new StateSpanRepository(
-                contexts, Mock.Of<IDuplicateLinker>(), audit, NullLogger<StateSpanRepository>.Instance, Written),
+                contexts, Mock.Of<IDuplicateLinker>(), audit, NullLogger<StateSpanRepository>.Instance, Written.AsRecordChanges()),
             new ProfileActivationRepository(
                 contexts, audit, NullLogger<ProfileActivationRepository>.Instance, changes: Written.AsRecordChanges()),
             new TempBasalRepository(

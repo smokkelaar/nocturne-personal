@@ -6,6 +6,8 @@ using Nocturne.Connectors.Core.Interfaces;
 using Nocturne.Connectors.Core.Services;
 using Nocturne.Connectors.Glooko.Configurations;
 using Nocturne.Connectors.Glooko.Services;
+using Nocturne.Core.Models.Connectors;
+using Nocturne.Infrastructure.Outbound;
 using Xunit;
 using Nocturne.Tests.Shared.Connectors;
 
@@ -43,6 +45,39 @@ public class GlookoAuthTokenProviderV3CodeTests
         handler.SignInCount.Should().Be(1);
     }
 
+    [Theory]
+    [InlineData("""{"id":"1","glookoCode":"parent-1"}""", """{"id":"2","glookoCode":"child-2"}""")]
+    [InlineData("""{"glookoCode":"parent-1"}""", """{"glookoCode":"child-2"}""")]
+    [InlineData("""{"id":"1","glookoCode":"parent-1"}""", """{"id":"2"}""")]
+    [InlineData("""{"id":"1"}""", """{"id":"2","glookoCode":"child-2"}""")]
+    [InlineData("""{"id":"1","glookoCode":"parent-1"}""", """{"id":"1","glookoCode":"child-2"}""")]
+    public async Task GetValidTokenAsync_V3PatientIsAnotherPerson_FailsWithoutSigningInAgainAndSaysSo(
+        string user, string patient)
+    {
+        var handler = new V3Handler(ProfileOf(user, patient));
+
+        var (token, reason) = await AuthenticateAsync(handler, maxRetryAttempts: 3);
+
+        token.Should().BeNull();
+        handler.SignInCount.Should().Be(1);
+        reason.Should().Be(ConnectorSyncReason.GlookoOtherPatient);
+    }
+
+    [Theory]
+    [InlineData("""{"id":"1","glookoCode":"blue-duke-4165"}""", """{"id":"1","glookoCode":"blue-duke-4165"}""")]
+    [InlineData("""{"id":"1","glookoCode":"blue-duke-4165"}""", """{"id":"9","glookoCode":" Blue-Duke-4165 "}""")]
+    [InlineData("""{"id":"1","glookoCode":"blue-duke-4165"}""", """{"id":"1"}""")]
+    [InlineData("""{"id":"1","glookoCode":"blue-duke-4165"}""", """{"glookoCode":""}""")]
+    [InlineData("""{"glookoCode":"blue-duke-4165"}""", """{"id":"1"}""")]
+    [InlineData("""{"glookoCode":"blue-duke-4165"}""", "null")]
+    [InlineData("null", """{"glookoCode":"blue-duke-4165"}""")]
+    public async Task GetValidTokenAsync_V3AnswerDoesNotShowTwoPeople_ReturnsTheSession(string user, string patient)
+    {
+        var (token, _) = await AuthenticateAsync(new V3Handler(ProfileOf(user, patient)), maxRetryAttempts: 1);
+
+        token.Should().Be($"{GlookoConstants.SessionCookieName}=session-abc");
+    }
+
     /// <summary>
     /// On a client with no retry handler, which is how credential verification is registered, a
     /// profile fetch that hit a transport failure or a retryable status is the loop's to retry.
@@ -75,6 +110,21 @@ public class GlookoAuthTokenProviderV3CodeTests
     }
 
     [Fact]
+    public async Task GetValidTokenAsync_V3ProfileFinallyRefused_IsNotSentAgainAndNamesTheRefusal()
+    {
+        var handler = new V3Handler(
+            () => throw new OutboundRefusedException("Nocturne will not send requests to that address.", isFinal: true),
+            CodeProfile);
+
+        var (token, failure) = await AuthenticateAsync(handler, maxRetryAttempts: 3);
+
+        token.Should().BeNull();
+        handler.SignInCount.Should().Be(1);
+        handler.ProfileCount.Should().Be(1);
+        failure.Should().Be(ConnectorSyncReason.RequestRefused);
+    }
+
+    [Fact]
     public async Task GetValidTokenAsync_NoHandler_V3ProfileUnavailableEveryTime_SpendsTheBudgetAndSaysNothingAboutTheCredentials()
     {
         var handler = new V3Handler(() => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
@@ -83,7 +133,7 @@ public class GlookoAuthTokenProviderV3CodeTests
 
         token.Should().BeNull();
         handler.SignInCount.Should().Be(3);
-        reason.Should().Contain("usually temporary").And.NotContain("did not accept this sign-in");
+        reason.Should().Be(ConnectorSyncReason.SignInUnavailable);
     }
 
     /// <summary>
@@ -102,10 +152,10 @@ public class GlookoAuthTokenProviderV3CodeTests
         token.Should().BeNull();
         handler.SignInCount.Should().Be(1);
         handler.ProfileCount.Should().Be(1);
-        reason.Should().Contain("usually temporary").And.NotContain("did not accept this sign-in");
+        reason.Should().Be(ConnectorSyncReason.SignInUnavailable);
     }
 
-    private static async Task<(string? Token, string Reason)> AuthenticateAsync(
+    private static async Task<(string? Token, ConnectorSyncReason Reason)> AuthenticateAsync(
         V3Handler handler, int maxRetryAttempts)
     {
         using var httpClient = new HttpClient(handler);
@@ -117,11 +167,11 @@ public class GlookoAuthTokenProviderV3CodeTests
 
         var provider = new GlookoAuthTokenProvider(
             httpClient,
-            new ConnectorTokenCache(),
+            new ConnectorTokenCache(TimeProvider.System),
             new ConnectorServerResolver<GlookoConnectorConfiguration>(null, null, null),
             tenantAccessor,
             NullLogger<GlookoAuthTokenProvider>.Instance,
-            retryDelay.Object);
+            retryDelay.Object, timeProvider: TimeProvider.System);
 
         var config = new GlookoConnectorConfiguration
         {
@@ -146,6 +196,11 @@ public class GlookoAuthTokenProviderV3CodeTests
             "Set-Cookie", $"{GlookoConstants.SessionCookieName}=session-abc; Path=/; HttpOnly");
         return response;
     }
+
+    private static Func<HttpResponseMessage> ProfileOf(string user, string patient) => () => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent($"{{\"currentUser\":{user},\"currentPatient\":{patient}}}"),
+    };
 
     private static HttpResponseMessage CodeProfile() => new(HttpStatusCode.OK)
     {

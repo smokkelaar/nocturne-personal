@@ -1,18 +1,18 @@
 /**
  * Title and Favicon Service
  *
- * Manages dynamic browser title and favicon updates based on current glucose values.
- * Integrates with the existing alarm system for flashing behavior.
+ * Manages dynamic browser title and favicon updates based on current glucose values. Integrates
+ * with the existing alarm system for flashing behavior.
  */
 
 import { browser } from "$app/env";
-import type { TitleFaviconSettings } from "#lib/stores/serverSettings.js";
-import type { AlarmVisualSettings } from "#lib/types/alarm-profile.js";
+import type { TitleFaviconSettings } from "#lib/components/settings/title-favicon-settings.js";
 import { bg as formatBg, bgDelta as formatBgDelta } from "#lib/utils/formatting.js";
-import { directionGlyph, type GlucoseTileVariant } from "@nocturne/ui/glucose";
+import { shownGlucose } from "#lib/utils/shown-glucose.svelte.js";
+import { directionGlyph, shownDirection, type GlucoseTileVariant } from "@nocturne/ui/glucose";
 import { renderGlucoseIcon } from "@nocturne/ui/glucose-icon";
-import type { GlucoseStatus } from "@nocturne/api-client";
-import { getGlucoseTileVariant } from "#lib/utils/glucose-status.js";
+import type { AlarmVisualSettings, GlucoseStatus, SensorRangeSide } from "@nocturne/api-client";
+import { getGlucoseTileVariant, getGlucoseVariantProperty } from "#lib/utils/glucose-status.js";
 import { getEngineHost } from "water-ui";
 
 /** Resolve CSS variable to its computed value */
@@ -21,15 +21,9 @@ function resolveCssVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-/** Color palette for different glucose statuses - resolves from CSS variables */
-const STATUS_COLORS: Record<GlucoseTileVariant, () => string> = {
-  "very-high": () => resolveCssVar("--glucose-very-high"),
-  "high": () => resolveCssVar("--glucose-high"),
-  "in-range": () => resolveCssVar("--glucose-in-range"),
-  "low": () => resolveCssVar("--glucose-low"),
-  "very-low": () => resolveCssVar("--glucose-very-low"),
-  "neutral": () => resolveCssVar("--muted-foreground"),
-};
+/** The resolved colour of a status variant; neutral takes the muted colour. */
+const statusColor = (variant: GlucoseTileVariant) =>
+  resolveCssVar(getGlucoseVariantProperty(variant) ?? "--muted-foreground");
 
 /** Disconnected/stale state color - resolves from CSS variable */
 const DISCONNECTED_COLOR = () => resolveCssVar("--muted-foreground");
@@ -37,16 +31,14 @@ const DISCONNECTED_COLOR = () => resolveCssVar("--muted-foreground");
 /** Status labels for alarm display */
 const STATUS_LABELS: Record<GlucoseTileVariant, string> = {
   "very-high": "⚠️ HIGH",
-  "high": "HIGH",
+  high: "HIGH",
   "in-range": "",
-  "low": "LOW",
+  low: "LOW",
   "very-low": "⚠️ VERY LOW",
-  "neutral": "",
+  neutral: "",
 };
 
-/**
- * Service for managing dynamic browser title and favicon
- */
+/** Service for managing dynamic browser title and favicon */
 export class TitleFaviconService {
   // State
   private initialized = false;
@@ -62,18 +54,18 @@ export class TitleFaviconService {
   private currentAlarmVisual: AlarmVisualSettings | null = null;
 
   // Current values for flashing
-  private currentBg = 0;
+  private currentBg: number | null = null;
+  private currentSide: SensorRangeSide | undefined;
   private currentStatus: GlucoseTileVariant = "neutral";
   private currentTitle = "";
 
-  private lastFavicon: { bg: number | null; variant: GlucoseTileVariant; muted: boolean } | null = null;
+  private lastFavicon: { bg: number | null; variant: GlucoseTileVariant; muted: boolean } | null =
+    null;
   private classObserver: MutationObserver | null = null;
   /** The favicon to draw once the engine boot in progress is over; see {@link paintFavicon}. */
   private pendingFavicon: (() => string) | null = null;
 
-  /**
-   * Initialize the service - call once on app startup
-   */
+  /** Initialize the service - call once on app startup */
   initialize(): void {
     if (!browser || this.initialized) return;
 
@@ -99,31 +91,39 @@ export class TitleFaviconService {
     }
 
     this.classObserver = new MutationObserver(() => this.redrawFavicon());
-    this.classObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    this.classObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class"],
+    });
 
     this.initialized = true;
   }
 
   /**
    * Update the browser title and favicon based on current glucose data
-   * @param bg - Current blood glucose value
+   *
+   * @param bg - Current blood glucose value, null when the newest reading has none. The title and
+   *   the favicon then drop a value they show, and else stay the page's own
    * @param direction - Trend direction
-   * @param delta - Change since last reading
+   * @param delta - Change over 5 minutes in mg/dL, null when the server has none
    * @param settings - Title/favicon settings
    * @param variant - The server's status for this reading, through `getGlucoseTileVariant`
    * @param isDisconnected - Whether the client is disconnected from server
    * @param isStale - Whether the data is stale (old)
    * @param timeSinceReading - Human-readable time since last reading (e.g., "5m ago")
+   * @param side - The side of the sensor's range the reading was past. The favicon then has no
+   *   value, since the word does not fit in it and the number is a stand-in
    */
   update(
-    bg: number,
+    bg: number | null,
     direction: string,
     delta: number | null,
     settings: TitleFaviconSettings,
     variant: GlucoseTileVariant,
     isDisconnected: boolean = false,
     isStale: boolean = false,
-    timeSinceReading: string = ""
+    timeSinceReading: string = "",
+    side?: SensorRangeSide
   ): void {
     if (!browser || !this.initialized) return;
     if (!settings.enabled) {
@@ -131,13 +131,23 @@ export class TitleFaviconService {
       return;
     }
 
+    if (bg === null && !this.currentTitle && !this.lastFavicon) return;
+
     // Store current values for flashing
     this.currentBg = bg;
+    this.currentSide = side;
     this.currentStatus = variant;
 
     // Update title
     if (settings.showBgValue || settings.showDirection || settings.showDelta) {
-      this.currentTitle = this.buildTitle(bg, direction, delta, settings, isDisconnected, isStale, timeSinceReading);
+      this.currentTitle = this.buildTitle(
+        direction,
+        delta,
+        settings,
+        isDisconnected,
+        isStale,
+        timeSinceReading
+      );
       // Only update if not currently flashing (flash handles its own updates)
       if (!this.flashInterval) {
         document.title = this.currentTitle;
@@ -149,7 +159,7 @@ export class TitleFaviconService {
       this.lastFavicon = null;
     } else if (this.canvas && this.ctx && this.linkElement) {
       this.lastFavicon = {
-        bg: settings.faviconShowBg ? bg : null,
+        bg: settings.faviconShowBg && !side ? bg : null,
         variant,
         muted: isDisconnected || isStale || !settings.faviconColorCoded,
       };
@@ -157,20 +167,15 @@ export class TitleFaviconService {
     }
   }
 
-  /**
-   * Repaints the favicon from the last reading, resolving the CSS variables again.
-   */
+  /** Repaints the favicon from the last reading, resolving the CSS variables again. */
   private redrawFavicon(): void {
     if (!this.lastFavicon || this.flashInterval || !this.linkElement) return;
     const { bg, variant, muted } = this.lastFavicon;
-    const color = muted ? DISCONNECTED_COLOR() : STATUS_COLORS[variant]();
+    const color = muted ? DISCONNECTED_COLOR() : statusColor(variant);
     this.paintFavicon(() => this.generateFaviconDataUrl(bg, color));
   }
 
-  /**
-   * Start flashing animation for alarms
-   * Uses AlarmVisualSettings for color and interval
-   */
+  /** Start flashing animation for alarms Uses AlarmVisualSettings for color and interval */
   startFlashing(visualSettings: AlarmVisualSettings): void {
     if (!browser || this.flashInterval) return;
 
@@ -187,9 +192,9 @@ export class TitleFaviconService {
   }
 
   /**
-   * Flashes while the server's status for the newest reading is urgent. An undefined status
-   * (the newest reading's status has not loaded yet) leaves the flash as it is, so an urgent
-   * alarm does not blink off for every new reading.
+   * Flashes while the server's status for the newest reading is urgent. An undefined status (the
+   * newest reading's status has not loaded yet) leaves the flash as it is, so an urgent alarm does
+   * not blink off for every new reading.
    */
   syncAlarmFlash(status: GlucoseStatus | undefined, visualSettings: AlarmVisualSettings): void {
     if (status === undefined) return;
@@ -201,15 +206,11 @@ export class TitleFaviconService {
     }
   }
 
-  /**
-   * Stop flashing animation
-   */
+  /** Stop flashing animation */
   stopFlashing(): void {
-    if (!browser) return;
-    if (this.flashInterval) {
-      clearInterval(this.flashInterval);
-      this.flashInterval = null;
-    }
+    if (!browser || !this.flashInterval) return;
+    clearInterval(this.flashInterval);
+    this.flashInterval = null;
     this.isFlashOn = false;
     this.currentAlarmVisual = null;
 
@@ -217,12 +218,15 @@ export class TitleFaviconService {
     if (this.currentTitle) {
       document.title = this.currentTitle;
     }
-    // Favicon will be updated on next update() call
+    if (this.lastFavicon) {
+      this.redrawFavicon();
+    } else if (this.linkElement && this.originalFavicon) {
+      this.pendingFavicon = null;
+      this.linkElement.href = this.originalFavicon;
+    }
   }
 
-  /**
-   * Apply the current flash state to title and favicon
-   */
+  /** Apply the current flash state to title and favicon */
   private applyFlashState(): void {
     if (!browser) return;
 
@@ -230,13 +234,13 @@ export class TitleFaviconService {
       // Flash ON - show warning state
       const statusLabel = STATUS_LABELS[this.currentStatus];
       if (statusLabel) {
-        document.title = `${statusLabel} - ${formatBg(this.currentBg)}`;
+        document.title = this.currentSide ? statusLabel : `${statusLabel} - ${this.titleValue()}`;
       }
 
       // Update favicon with alarm color
       if (this.canvas && this.ctx && this.linkElement && this.currentAlarmVisual) {
-        const bg = this.currentBg;
-        const color = this.currentAlarmVisual.flashColor || STATUS_COLORS[this.currentStatus]();
+        const bg = this.currentSide ? null : this.currentBg;
+        const color = this.currentAlarmVisual.flashColor || statusColor(this.currentStatus);
         this.paintFavicon(() => this.generateFaviconDataUrl(bg, color));
       }
     } else {
@@ -250,7 +254,7 @@ export class TitleFaviconService {
           this.linkElement.href = this.originalFavicon;
         } else if (this.canvas && this.ctx) {
           // Generate dim favicon
-          const bg = this.currentBg;
+          const bg = this.currentSide ? null : this.currentBg;
           const color = resolveCssVar("--muted-foreground");
           this.paintFavicon(() => this.generateFaviconDataUrl(bg, color));
         }
@@ -258,11 +262,15 @@ export class TitleFaviconService {
     }
   }
 
-  /**
-   * Build the browser title string
-   */
+  private titleValue(): string {
+    if (this.currentBg === null) return "--";
+    return this.currentSide
+      ? shownGlucose(this.currentBg, this.currentSide)
+      : String(formatBg(this.currentBg));
+  }
+
+  /** Build the browser title string */
   private buildTitle(
-    bg: number,
     direction: string,
     delta: number | null,
     settings: TitleFaviconSettings,
@@ -286,14 +294,16 @@ export class TitleFaviconService {
     const bgParts: string[] = [];
 
     if (settings.showBgValue) {
-      bgParts.push(String(formatBg(bg)));
+      bgParts.push(this.titleValue());
     }
 
-    if (settings.showDirection && !isDisconnected && direction) {
-      bgParts.push(directionGlyph(direction));
+    const hasTrend = this.currentBg !== null && !isDisconnected && !isStale;
+    const shown = shownDirection(direction, this.currentSide);
+    if (settings.showDirection && hasTrend && shown) {
+      bgParts.push(directionGlyph(shown));
     }
 
-    if (settings.showDelta && delta != null && !isDisconnected) {
+    if (settings.showDelta && delta != null && hasTrend) {
       bgParts.push(formatBgDelta(delta));
     }
 
@@ -311,9 +321,9 @@ export class TitleFaviconService {
 
   /**
    * Sets the favicon to what `draw` returns, waiting out an engine boot first: drawing reads the
-   * canvas back from the GPU, and a readback issued during device and pipeline creation stalls
-   * with it, measured at 400 ms against 50 ms. A newer request made while waiting replaces the
-   * older one, so only the latest is drawn.
+   * canvas back from the GPU, and a readback issued during device and pipeline creation stalls with
+   * it, measured at 400 ms against 50 ms. A newer request made while waiting replaces the older
+   * one, so only the latest is drawn.
    */
   private paintFavicon(draw: () => string): void {
     const engine = getEngineHost();
@@ -331,9 +341,7 @@ export class TitleFaviconService {
     });
   }
 
-  /**
-   * Generate a favicon data URL using canvas
-   */
+  /** Generate a favicon data URL using canvas */
   private generateFaviconDataUrl(bg: number | null, backgroundColor: string): string {
     if (!this.canvas || !this.ctx) return "";
 
@@ -347,9 +355,7 @@ export class TitleFaviconService {
     });
   }
 
-  /**
-   * Reset to original favicon and title
-   */
+  /** Reset to original favicon and title */
   reset(): void {
     if (!browser) return;
 
@@ -366,24 +372,21 @@ export class TitleFaviconService {
     }
   }
 
-  /**
-   * Cleanup resources
-   */
+  /** Cleanup resources */
   destroy(): void {
     if (!browser) return;
     this.stopFlashing();
     this.classObserver?.disconnect();
     this.classObserver = null;
     this.lastFavicon = null;
+    this.currentTitle = "";
     this.pendingFavicon = null;
     this.canvas = null;
     this.ctx = null;
     this.initialized = false;
   }
 
-  /**
-   * Check if flashing is active
-   */
+  /** Check if flashing is active */
   get isFlashing(): boolean {
     return this.flashInterval !== null;
   }
@@ -392,17 +395,14 @@ export class TitleFaviconService {
 /**
  * Singleton instance for global access.
  *
- * On the server this is one object shared by every concurrent request. That is
- * only safe because it holds nothing but DOM handles and the last values it
- * painted, and every method that writes them returns early when `browser` is
- * false. Keep that guard on anything new here: a server-side write would leak
- * one tenant's glucose value into another's title.
+ * On the server this is one object shared by every concurrent request. That is only safe because it
+ * holds nothing but DOM handles and the last values it painted, and every method that writes them
+ * returns early when `browser` is false. Keep that guard on anything new here: a server-side write
+ * would leak one tenant's glucose value into another's title.
  */
 let instance: TitleFaviconService | null = null;
 
-/**
- * Get the singleton TitleFaviconService instance
- */
+/** Get the singleton TitleFaviconService instance */
 export function getTitleFaviconService(): TitleFaviconService {
   if (!instance) {
     instance = new TitleFaviconService();

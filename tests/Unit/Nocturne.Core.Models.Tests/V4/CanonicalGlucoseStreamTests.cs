@@ -22,10 +22,11 @@ public class CanonicalGlucoseStreamTests
         CreatedAt = created ?? T0.AddDays(-30),
     };
 
-    private static SensorGlucose Reading(double minutes, Guid? deviceId = null, string? source = null, string? device = null) => new()
+    private static SensorGlucose Reading(double minutes, Guid? deviceId = null, string? source = null, string? device = null, SensorGlucoseQuality? quality = null, double mgdl = 120) => new()
     {
         Id = Guid.NewGuid(),
-        Mgdl = 120,
+        Mgdl = mgdl,
+        Quality = quality,
         Timestamp = T0.AddMinutes(minutes),
         PatientDeviceId = deviceId,
         DataSource = source,
@@ -190,6 +191,46 @@ public class CanonicalGlucoseStreamTests
         result.Should().HaveCount(2);
     }
 
+    [Theory]
+    [InlineData("glooko-connector")]
+    [InlineData("nightscout-connector")]
+    [InlineData("nocturne-remote-connector")]
+    [InlineData("tidepool-connector")]
+    public void ARelayPseudoDevice_LosesEveryBucketToTheDevicesOwnStream(string relay)
+    {
+        var readings = new List<SensorGlucose>
+        {
+            Reading(0, source: relay, device: "a-relayed-cgm"),
+            Reading(1, source: "libre-connector", device: "linkup"),
+            Reading(5, source: relay, device: "a-relayed-cgm"),
+        };
+
+        var result = CanonicalGlucoseStream.Select(readings, []);
+
+        result.Should().HaveCount(2);
+        result.Should().ContainSingle(r => r.DataSource == "libre-connector", "the device's own stream wins the bucket both reported");
+        result.Should().ContainSingle(r => r.DataSource == relay, "the relay still fills a bucket the device missed");
+    }
+
+    [Theory]
+    [InlineData("dexcom-connector")]
+    [InlineData("xdrip")]
+    public void TheTwiistPseudoDevice_LosesEveryBucketToTheCgmsOwnStream_WhicheverKeySortsFirst(string cgm)
+    {
+        var readings = new List<SensorGlucose>
+        {
+            Reading(0, source: DataSources.TwiistConnector, device: "relayed-cgm"),
+            Reading(1, source: cgm, device: "own"),
+            Reading(5, source: DataSources.TwiistConnector, device: "relayed-cgm"),
+        };
+
+        var result = CanonicalGlucoseStream.Select(readings, []);
+
+        result.Should().HaveCount(2);
+        result.Should().ContainSingle(r => r.DataSource == cgm);
+        result.Should().ContainSingle(r => r.DataSource == DataSources.TwiistConnector);
+    }
+
     [Fact]
     public void TwoPseudoDevices_StitchDeterministically_NotBlended()
     {
@@ -269,5 +310,87 @@ public class CanonicalGlucoseStreamTests
 
         result.Should().HaveCount(2);
         result.Select(r => r.PatientDeviceId).Should().Equal(primary.Id, secondary.Id);
+    }
+
+    [Fact]
+    public void InvalidReadingOnly_LowerRankedUsableStreamWinsTheBucket()
+    {
+        var primary = Cgm(rank: 1);
+        var secondary = Cgm(rank: 2);
+        var invalid = Reading(1, primary.Id, quality: SensorGlucoseQuality.Invalid);
+        var usable = Reading(2, secondary.Id);
+
+        var result = CanonicalGlucoseStream.Select([invalid, usable], [primary, secondary]);
+
+        result.Should().ContainSingle().Which.Should().BeSameAs(usable);
+    }
+
+    [Fact]
+    public void ZeroValueReadingOnly_LowerRankedUsableStreamWinsTheBucket()
+    {
+        var primary = Cgm(rank: 1);
+        var secondary = Cgm(rank: 2);
+        var empty = Reading(1, primary.Id, mgdl: 0);
+        var usable = Reading(2, secondary.Id);
+
+        var result = CanonicalGlucoseStream.Select([empty, usable], [primary, secondary]);
+
+        result.Should().ContainSingle().Which.Should().BeSameAs(usable);
+    }
+
+    [Fact]
+    public void UncertainReading_CountsAsUsable()
+    {
+        var primary = Cgm(rank: 1);
+        var secondary = Cgm(rank: 2);
+        var uncertain = Reading(1, primary.Id, quality: SensorGlucoseQuality.Uncertain);
+        var valid = Reading(2, secondary.Id, quality: SensorGlucoseQuality.Valid);
+
+        var result = CanonicalGlucoseStream.Select([valid, uncertain], [primary, secondary]);
+
+        result.Should().ContainSingle().Which.Should().BeSameAs(uncertain);
+    }
+
+    [Fact]
+    public void NoUsableReadingInBucket_HigherRankedStreamStillWins()
+    {
+        var primary = Cgm(rank: 1);
+        var secondary = Cgm(rank: 2);
+        var first = Reading(1, primary.Id, quality: SensorGlucoseQuality.Invalid);
+        var second = Reading(2, secondary.Id, quality: SensorGlucoseQuality.Invalid);
+
+        var result = CanonicalGlucoseStream.Select([second, first], [primary, secondary]);
+
+        result.Should().ContainSingle().Which.Should().BeSameAs(first);
+    }
+
+    [Fact]
+    public void WinnerWithUsableAndInvalidReadings_KeepsBoth()
+    {
+        var primary = Cgm(rank: 1);
+        var secondary = Cgm(rank: 2);
+        var invalid = Reading(1, secondary.Id, quality: SensorGlucoseQuality.Invalid);
+        var usable = Reading(2, secondary.Id);
+        var other = Reading(3, primary.Id, quality: SensorGlucoseQuality.Invalid);
+
+        var result = CanonicalGlucoseStream.Select([invalid, other, usable], [primary, secondary]);
+
+        result.Should().Equal(invalid, usable);
+    }
+
+    [Fact]
+    public void UsableStreamWins_OnlyInTheBucketWhereTheOtherIsInvalid()
+    {
+        var primary = Cgm(rank: 1);
+        var secondary = Cgm(rank: 2);
+        var readings = new List<SensorGlucose>
+        {
+            Reading(1, primary.Id, quality: SensorGlucoseQuality.Invalid), Reading(2, secondary.Id),
+            Reading(6, primary.Id), Reading(7, secondary.Id),
+        };
+
+        var result = CanonicalGlucoseStream.Select(readings, [primary, secondary]);
+
+        result.Select(r => r.PatientDeviceId).Should().Equal(secondary.Id, primary.Id);
     }
 }

@@ -1,6 +1,7 @@
-import { EventAnchorKind, type EventCohortDefinition } from "#lib/api/index.js";
-import { bg, bgDelta, bgLabel, formatList, time, weekdayLabel } from "#lib/utils/formatting.js";
+import { EventAnchorKind, type EventCohortDefinition, type EventMetrics } from "#lib/api/index.js";
+import { bgDelta, bgLabel, formatList, time, weekdayLabel, bgText } from "#lib/utils/formatting.js";
 import { plural } from "#lib/utils/plural.js";
+import { estimated, shownGlucose } from "#lib/utils/shown-glucose.svelte.js";
 import type { EventMetricKey, MetricKind } from "./event-response-view";
 import { atMinute } from "./daily-profile-view";
 
@@ -31,9 +32,13 @@ export function anchorLabel(kind: EventAnchorKind | undefined): string {
 /**
  * A cohort as the response applied it, told from every other by its number and its filters as well
  * as its colour: "Cohort 1: Meals 05:00–10:00, 30–80 g, Pasta, Mon and Tue".
+ *
  * @param foodName The name of a food by its id, where the catalogue is at hand.
  */
-export function cohortLabel(cohort: EventCohortDefinition, foodName?: (id: string) => string | undefined): string {
+export function cohortLabel(
+  cohort: EventCohortDefinition,
+  foodName?: (id: string) => string | undefined
+): string {
   let head = anchorLabel(cohort.anchor);
   if (cohort.fromMinute != null || cohort.toMinute != null) {
     const range = `${time(atMinute(cohort.fromMinute ?? 0))}–${time(atMinute(cohort.toMinute ?? 0))}`;
@@ -42,7 +47,8 @@ export function cohortLabel(cohort: EventCohortDefinition, foodName?: (id: strin
     head = `${head} ${range}`;
   }
   const filters = [head];
-  if (cohort.minGrams != null && cohort.maxGrams != null) filters.push(`${cohort.minGrams}–${cohort.maxGrams} g`);
+  if (cohort.minGrams != null && cohort.maxGrams != null)
+    filters.push(`${cohort.minGrams}–${cohort.maxGrams} g`);
   else if (cohort.minGrams != null)
     // @wc-include
     filters.push(`at least ${cohort.minGrams} g`);
@@ -51,9 +57,13 @@ export function cohortLabel(cohort: EventCohortDefinition, foodName?: (id: strin
     filters.push(`at most ${cohort.maxGrams} g`);
   const foods = cohort.foodIds ?? [];
   if (foods.length > 0)
-    filters.push((foods.length === 1 ? foodName?.(foods[0]) : undefined) ?? plural(foods.length, ["# food", "# foods"]));
+    filters.push(
+      (foods.length === 1 ? foodName?.(foods[0]) : undefined) ??
+        plural(foods.length, ["# food", "# foods"])
+    );
   if (cohort.foodCategory) filters.push(cohort.foodCategory);
-  if ((cohort.daysOfWeek?.length ?? 0) > 0) filters.push(formatList((cohort.daysOfWeek ?? []).map((day) => weekdayLabel(day))));
+  if ((cohort.daysOfWeek?.length ?? 0) > 0)
+    filters.push(formatList((cohort.daysOfWeek ?? []).map((day) => weekdayLabel(day))));
   const described = formatList(filters, "unit");
   // @wc-include
   return `Cohort ${cohort.cohort}: ${described}`;
@@ -99,27 +109,53 @@ export interface MetricDefinition {
   key: EventMetricKey;
   label: string;
   kind: MetricKind;
+  /** For a reading, the figure that says which side of the sensor's range it was past. */
+  side?:
+    | "startOutsideSensorRange"
+    | "at2HoursOutsideSensorRange"
+    | "at4HoursOutsideSensorRange"
+    | "nadirOutsideSensorRange";
+  /** For a change in glucose, the figure that says it is an estimate. */
+  estimate?: "peakRiseIsEstimate" | "dropIsEstimate";
 }
 
 /**
  * Every figure of an event, in the order the table and the list show them.
+ *
  * @param backToStartMgdl The response's band around the start glucose that counts as back to start.
  */
 export function metricDefinitions(backToStartMgdl?: number): MetricDefinition[] {
   return [
-    { key: "startGlucose", label: "Start glucose", kind: "glucose" },
-    { key: "peakRise", label: "Peak rise", kind: "glucoseChange" },
+    {
+      key: "startGlucose",
+      label: "Start glucose",
+      kind: "glucose",
+      side: "startOutsideSensorRange",
+    },
+    { key: "peakRise", label: "Peak rise", kind: "glucoseChange", estimate: "peakRiseIsEstimate" },
     { key: "minutesToPeak", label: "Time to peak", kind: "minutes" },
-    { key: "glucoseAt2Hours", label: "Glucose at 2 h", kind: "glucose" },
-    { key: "glucoseAt4Hours", label: "Glucose at 4 h", kind: "glucose" },
+    {
+      key: "glucoseAt2Hours",
+      label: "Glucose at 2 h",
+      kind: "glucose",
+      side: "at2HoursOutsideSensorRange",
+    },
+    {
+      key: "glucoseAt4Hours",
+      label: "Glucose at 4 h",
+      kind: "glucose",
+      side: "at4HoursOutsideSensorRange",
+    },
     {
       key: "minutesBackToStart",
       label:
-        backToStartMgdl == null ? "Back to start" : `Back within ${bg(backToStartMgdl)} ${bgLabel()} of start`,
+        backToStartMgdl == null
+          ? "Back to start"
+          : `Back within ${bgText(backToStartMgdl)} ${bgLabel()} of start`,
       kind: "minutes",
     },
-    { key: "drop", label: "Drop to window end", kind: "glucoseDrop" },
-    { key: "nadir", label: "Lowest glucose", kind: "glucose" },
+    { key: "drop", label: "Drop to window end", kind: "glucoseDrop", estimate: "dropIsEstimate" },
+    { key: "nadir", label: "Lowest glucose", kind: "glucose", side: "nadirOutsideSensorRange" },
     { key: "minutesToNadir", label: "Time to lowest glucose", kind: "minutes" },
     { key: "totalInsulin", label: "Total insulin in window", kind: "units" },
     { key: "netInsulin", label: "Net insulin above schedule in window", kind: "units" },
@@ -129,7 +165,12 @@ export function metricDefinitions(backToStartMgdl?: number): MetricDefinition[] 
     { key: "iobAtAnchor", label: "IOB at the event", kind: "units" },
     { key: "iobAtEnd", label: "IOB at window end", kind: "units" },
     { key: "gramsPerUnit", label: "Observed grams per unit", kind: "gramsPerUnit" },
-    { key: "dropPerUnit", label: "Drop per unit above schedule", kind: "glucosePerUnit" },
+    {
+      key: "dropPerUnit",
+      label: "Drop per unit above schedule",
+      kind: "glucosePerUnit",
+      estimate: "dropIsEstimate",
+    },
   ];
 }
 
@@ -144,7 +185,7 @@ export function formatMetric(kind: MetricKind, value: number | null | undefined)
   if (value == null) return "–";
   switch (kind) {
     case "glucose":
-      return `${bg(value)} ${bgLabel()}`;
+      return `${bgText(value)} ${bgLabel()}`;
     case "glucoseChange":
       return `${bgDelta(value)} ${bgLabel()}`;
     case "glucoseDrop":
@@ -158,6 +199,20 @@ export function formatMetric(kind: MetricKind, value: number | null | undefined)
     case "glucosePerUnit":
       return `${bgDelta(value, false)} ${bgLabel()}/U`;
   }
+}
+
+/** One event's figure: LOW or HIGH for a stand-in, and marked when it is a change taken from one. */
+export function eventMetricText(
+  metric: MetricDefinition,
+  metrics: EventMetrics | undefined
+): string {
+  const value = metrics?.[metric.key];
+  const side = metric.side && metrics?.[metric.side];
+  if (value != null && side) return shownGlucose(value, side);
+  return estimated(
+    formatMetric(metric.kind, value),
+    value != null && !!metric.estimate && metrics?.[metric.estimate]
+  );
 }
 
 /** A whole-hour tick of the relative axis. */

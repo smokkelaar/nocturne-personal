@@ -7,14 +7,37 @@ use serde_json::{Map, Value};
 
 use crate::model::{ParseError, Reason};
 
+/// The shortest repeat interval.
+pub const MIN_INTERVAL_MINUTES: u32 = 1;
+
 /// The longest repeat interval, a day.
 pub const MAX_INTERVAL_MINUTES: u32 = 1440;
+
+/// The fewest interval repeats a step can wait for.
+pub const MIN_STEP_AFTER: u32 = 1;
+
+/// The lowest escalation level.
+pub const MIN_LEVEL: u8 = 1;
 
 /// The highest escalation level.
 pub const MAX_LEVEL: u8 = 9;
 
 /// The most escalation steps a rule declares.
 pub const MAX_STEPS: usize = 9;
+
+/// The limits a `renotify` is held to, in the wire shape a host serves to an
+/// editor.
+#[must_use]
+pub fn limits_json() -> Value {
+    serde_json::json!({
+        "min_interval_minutes": MIN_INTERVAL_MINUTES,
+        "max_interval_minutes": MAX_INTERVAL_MINUTES,
+        "max_steps": MAX_STEPS,
+        "min_step_after": MIN_STEP_AFTER,
+        "min_level": MIN_LEVEL,
+        "max_level": MAX_LEVEL,
+    })
+}
 
 /// The path every problem with a `renotify` is reported at.
 pub const RENOTIFY_ROOT: &str = "renotify";
@@ -69,7 +92,10 @@ impl Renotify {
                     ));
                     None
                 }
-                Some(n) if (1..=i64::from(MAX_INTERVAL_MINUTES)).contains(&n) => {
+                Some(n)
+                    if (i64::from(MIN_INTERVAL_MINUTES)..=i64::from(MAX_INTERVAL_MINUTES))
+                        .contains(&n) =>
+                {
                     u32::try_from(n).ok()
                 }
                 Some(_) => {
@@ -168,6 +194,8 @@ fn read_steps(list: &[Value], issues: &mut Vec<ParseError>) -> Vec<EscalationSte
         issues.push(ParseError::new(RENOTIFY_ROOT, Reason::TooMany(STEPS)));
     }
     let mut steps: Vec<EscalationStep> = Vec::with_capacity(list.len());
+    let mut last_after: Option<u32> = None;
+    let mut last_level: Option<u8> = None;
     for (i, item) in list.iter().enumerate() {
         let path = format!("{RENOTIFY_ROOT}.{STEPS}[{i}]");
         let Value::Object(o) = item else {
@@ -177,22 +205,41 @@ fn read_steps(list: &[Value], issues: &mut Vec<ParseError>) -> Vec<EscalationSte
         if o.keys().any(|k| k != AFTER && k != LEVEL) {
             issues.push(ParseError::new(path.clone(), Reason::UnknownField));
         }
-        let after = bounded(o, AFTER, 1, i64::from(u32::MAX), &path, issues)
-            .and_then(|n| u32::try_from(n).ok());
-        let level = bounded(o, LEVEL, 1, i64::from(MAX_LEVEL), &path, issues)
-            .and_then(|n| u8::try_from(n).ok());
-        let (Some(after), Some(level)) = (after, level) else {
-            continue;
-        };
-        if let Some(before) = steps.last() {
-            if after <= before.after {
-                issues.push(ParseError::new(path.clone(), Reason::NotIncreasing(AFTER)));
-            }
-            if level <= before.level {
-                issues.push(ParseError::new(path.clone(), Reason::NotIncreasing(LEVEL)));
-            }
+        let after = bounded(
+            o,
+            AFTER,
+            i64::from(MIN_STEP_AFTER),
+            i64::from(u32::MAX),
+            &path,
+            issues,
+        )
+        .and_then(|n| u32::try_from(n).ok());
+        let level = bounded(
+            o,
+            LEVEL,
+            i64::from(MIN_LEVEL),
+            i64::from(MAX_LEVEL),
+            &path,
+            issues,
+        )
+        .and_then(|n| u8::try_from(n).ok());
+        if let Some(after) = after
+            && last_after
+                .replace(after)
+                .is_some_and(|before| after <= before)
+        {
+            issues.push(ParseError::new(path.clone(), Reason::NotIncreasing(AFTER)));
         }
-        steps.push(EscalationStep { after, level });
+        if let Some(level) = level
+            && last_level
+                .replace(level)
+                .is_some_and(|before| level <= before)
+        {
+            issues.push(ParseError::new(path, Reason::NotIncreasing(LEVEL)));
+        }
+        if let (Some(after), Some(level)) = (after, level) {
+            steps.push(EscalationStep { after, level });
+        }
     }
     steps
 }
@@ -272,6 +319,37 @@ mod tests {
     }
 
     #[test]
+    fn the_served_limits_are_the_ones_validation_enforces() {
+        let limits = limits_json();
+        let n = |k: &str| limits[k].as_i64().unwrap();
+        let interval = |m: i64| codes(&json!({ "interval_minutes": m }));
+        assert!(interval(n("min_interval_minutes")).is_empty());
+        assert!(interval(n("max_interval_minutes")).is_empty());
+        assert!(!interval(n("min_interval_minutes") - 1).is_empty());
+        assert!(!interval(n("max_interval_minutes") + 1).is_empty());
+        let level = |l: i64| {
+            codes(&json!({ "interval_minutes": 5, "steps": [{ "after": 1, "level": l }] }))
+        };
+        assert!(level(n("min_level")).is_empty());
+        assert!(level(n("max_level")).is_empty());
+        assert!(!level(n("min_level") - 1).is_empty());
+        assert!(!level(n("max_level") + 1).is_empty());
+        let steps = |count: i64| {
+            let list: Vec<Value> = (1..=count)
+                .map(|i| json!({ "after": i, "level": i.min(i64::from(MAX_LEVEL)) }))
+                .collect();
+            codes(&json!({ "interval_minutes": 5, "steps": list }))
+        };
+        let after = |a: i64| {
+            codes(&json!({ "interval_minutes": 5, "steps": [{ "after": a, "level": 1 }] }))
+        };
+        assert!(after(n("min_step_after")).is_empty());
+        assert!(!after(n("min_step_after") - 1).is_empty());
+        assert!(steps(n("max_steps")).iter().all(|c| c.1 != "too_many"));
+        assert_eq!(steps(n("max_steps") + 1)[0].1, "too_many");
+    }
+
+    #[test]
     fn steps_increase_strictly_in_after_and_level() {
         assert_eq!(
             codes(&json!({
@@ -286,6 +364,68 @@ mod tests {
     }
 
     #[test]
+    fn a_step_increases_on_the_step_right_before_it() {
+        assert_eq!(
+            codes(&json!({
+                "interval_minutes": 5,
+                "steps": [
+                    { "after": 1, "level": 1 },
+                    { "after": 5, "level": 5 },
+                    { "after": 3, "level": 3 }
+                ]
+            })),
+            [
+                ("renotify.steps[2]".into(), "not_increasing", Some("after")),
+                ("renotify.steps[2]".into(), "not_increasing", Some("level")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_step_with_one_bad_number_still_increases_by_the_other() {
+        let codes = |steps: Value| codes(&json!({ "interval_minutes": 5, "steps": steps }));
+        assert_eq!(
+            codes(json!([{ "after": 2, "level": 1 }, { "after": 2 }])),
+            [
+                ("renotify.steps[1]".into(), "field_missing", Some("level")),
+                ("renotify.steps[1]".into(), "not_increasing", Some("after")),
+            ]
+        );
+        assert_eq!(
+            codes(json!([{ "after": 0, "level": 3 }, { "after": 2, "level": 3 }])),
+            [
+                ("renotify.steps[0]".into(), "out_of_range", Some("after")),
+                ("renotify.steps[1]".into(), "not_increasing", Some("level")),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_problem_with_a_step_is_reported_on_that_step() {
+        let steps = |steps: Value| codes(&json!({ "interval_minutes": 5, "steps": steps }));
+        let first = |code, field| vec![("renotify.steps[0]".to_string(), code, field)];
+        assert_eq!(steps(json!([7])), first("not_an_object", None));
+        assert_eq!(
+            steps(json!([{ "after": 2, "level": 1, "lvl": 3 }])),
+            first("unknown_field", None)
+        );
+        for missing in [
+            json!([{ "after": 2 }]),
+            json!([{ "after": 2, "level": null }]),
+        ] {
+            assert_eq!(steps(missing), first("field_missing", Some("level")));
+        }
+        assert_eq!(
+            steps(json!([{ "after": 1.5, "level": 1 }])),
+            first("invalid_field", Some("after"))
+        );
+        assert_eq!(
+            steps(json!({ "after": 2, "level": 1 })),
+            [("renotify".into(), "invalid_field", Some("steps"))]
+        );
+    }
+
+    #[test]
     fn a_step_is_after_one_or_more_at_a_level_from_one_to_nine() {
         assert_eq!(
             codes(&json!({
@@ -296,6 +436,13 @@ mod tests {
                 ("renotify.steps[0]".into(), "out_of_range", Some("after")),
                 ("renotify.steps[0]".into(), "out_of_range", Some("level")),
             ]
+        );
+        assert_eq!(
+            codes(&json!({
+                "interval_minutes": 5,
+                "steps": [{ "after": 1, "level": 0 }]
+            })),
+            [("renotify.steps[0]".into(), "out_of_range", Some("level"))]
         );
     }
 

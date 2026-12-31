@@ -20,7 +20,7 @@ public class SleepSessionTombstoneTests(RlsCompletenessFixture fx)
     public async Task Replacement_CascadesOldStagesAndSamples(bool update)
     {
         await using var conn = await OpenForNewTenantAsync();
-        var repository = new SleepSessionRepository(new TestNocturneDbContextFactory(Context(conn)));
+        var repository = new SleepSessionRepository(new TestNocturneDbContextFactory(Context(conn)), time: TimeProvider.System);
         var original = Session("sleep-original");
         original.Stages = [new SleepStageInterval
         {
@@ -83,35 +83,23 @@ public class SleepSessionTombstoneTests(RlsCompletenessFixture fx)
     }
 
     [Fact]
-    public async Task Update_OntoAKeyAUserTombstoneHolds_IsRefusedAndChangesNothing()
+    public async Task Update_SendingAKeyAnotherSessionHolds_KeepsItsStoredKeyAndLeavesTheHolderAlone()
     {
         await using var conn = await OpenForNewTenantAsync();
-        var repository = await SeedTombstoneAsync(conn, "sleep-moved-onto-user-deleted", byUser: true);
-        var live = await repository.UpsertSessionAsync(Session("sleep-to-move"));
-
-        var update = () => repository.UpdateSessionAsync(Guid.Parse(live.Id!), Session("sleep-moved-onto-user-deleted"));
-
-        await update.Should().ThrowAsync<RecreationBlockedException>();
-        (await CountRowsAsync(conn, "sleep-to-move")).Should().Be(1);
-        (await CountRowsAsync(conn, "sleep-moved-onto-user-deleted")).Should().Be(1);
-    }
-
-    [Fact]
-    public async Task Update_OntoAKeyALiveSessionHolds_IsRefused()
-    {
-        await using var conn = await OpenForNewTenantAsync();
-        var repository = new SleepSessionRepository(new TestNocturneDbContextFactory(Context(conn)));
+        var repository = new SleepSessionRepository(new TestNocturneDbContextFactory(Context(conn)), time: TimeProvider.System);
         await repository.UpsertSessionAsync(Session("sleep-live-holder"));
         var live = await repository.UpsertSessionAsync(Session("sleep-to-move"));
 
-        var update = () => repository.UpdateSessionAsync(Guid.Parse(live.Id!), Session("sleep-live-holder"));
+        var updated = await repository.UpdateSessionAsync(Guid.Parse(live.Id!), Session("sleep-live-holder"));
 
-        await update.Should().ThrowAsync<RecreationBlockedException>();
+        updated!.OriginalId.Should().Be("sleep-to-move");
         (await repository.CountSessionsAsync()).Should().Be(2);
+        (await CountRowsAsync(conn, "sleep-to-move")).Should().Be(1);
+        (await CountRowsAsync(conn, "sleep-live-holder")).Should().Be(1);
     }
 
     [Fact]
-    public async Task Update_OntoAKeyASystemTombstoneHolds_ReplacesTheTombstone()
+    public async Task Update_SendingAKeyASystemTombstoneHolds_KeepsItsStoredKeyAndLeavesTheTombstone()
     {
         await using var conn = await OpenForNewTenantAsync();
         var repository = await SeedTombstoneAsync(conn, "sleep-moved-onto-swept", byUser: false);
@@ -120,8 +108,9 @@ public class SleepSessionTombstoneTests(RlsCompletenessFixture fx)
         var updated = await repository.UpdateSessionAsync(Guid.Parse(live.Id!), Session("sleep-moved-onto-swept"));
 
         updated!.Id.Should().Be(live.Id);
+        updated.OriginalId.Should().Be("sleep-to-move");
         (await repository.CountSessionsAsync()).Should().Be(1);
-        (await CountRowsAsync(conn, "sleep-to-move")).Should().Be(0);
+        (await CountRowsAsync(conn, "sleep-to-move")).Should().Be(1);
         (await CountRowsAsync(conn, "sleep-moved-onto-swept")).Should().Be(1);
     }
 
@@ -129,7 +118,7 @@ public class SleepSessionTombstoneTests(RlsCompletenessFixture fx)
     public async Task Delete_SoftDeletesTheSession()
     {
         await using var conn = await OpenForNewTenantAsync();
-        var repository = new SleepSessionRepository(new TestNocturneDbContextFactory(Context(conn)));
+        var repository = new SleepSessionRepository(new TestNocturneDbContextFactory(Context(conn)), time: TimeProvider.System);
         var created = await repository.UpsertSessionAsync(Session("sleep-to-delete"));
 
         (await repository.DeleteSessionAsync(Guid.Parse(created.Id!))).Should().BeTrue();
@@ -144,7 +133,7 @@ public class SleepSessionTombstoneTests(RlsCompletenessFixture fx)
     public async Task Replacement_PreservesIdentityAndCreatedAtAndReplacesStages(bool updateById)
     {
         await using var conn = await OpenForNewTenantAsync();
-        var repository = new SleepSessionRepository(new TestNocturneDbContextFactory(Context(conn)));
+        var repository = new SleepSessionRepository(new TestNocturneDbContextFactory(Context(conn)), time: TimeProvider.System);
         var original = Session("sleep-replacement");
         original.CreatedAt = new DateTime(2025, 12, 1, 0, 0, 0, DateTimeKind.Utc);
         original.Stages = [new SleepStageInterval
@@ -187,7 +176,7 @@ public class SleepSessionTombstoneTests(RlsCompletenessFixture fx)
             await ctx.SaveChangesAsync();
         }
 
-        return new SleepSessionRepository(new TestNocturneDbContextFactory(Context(conn)));
+        return new SleepSessionRepository(new TestNocturneDbContextFactory(Context(conn)), time: TimeProvider.System);
     }
 
     private static SleepSession Session(string originalId) => new()
@@ -208,7 +197,7 @@ public class SleepSessionTombstoneTests(RlsCompletenessFixture fx)
     private Guid _tenant;
 
     private NocturneDbContext Context(NpgsqlConnection conn) =>
-        new(new DbContextOptionsBuilder<NocturneDbContext>().UseNpgsql(conn).Options) { TenantId = _tenant };
+        TestContexts.ContextOver(conn, _tenant);
 
     private async Task<NpgsqlConnection> OpenForNewTenantAsync()
     {

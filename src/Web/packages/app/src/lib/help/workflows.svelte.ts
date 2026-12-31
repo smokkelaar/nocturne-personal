@@ -12,12 +12,7 @@ export function workflowArticles(): HelpArticle[] {
         "Open help with the book beside Nocturne. Close it with the close button or Escape to return to your original page and inputs. Appearance controls units, theme, language and help display.",
         "After connecting a source, use Dashboard to check freshness and Reports to review the selected period. Therapy shows imported schedules. Sharing & Privacy manages access.",
         "Available settings depend on your permissions. A connected status or completed setup checklist does not prove that an import has finished. Check actual records and their timestamps.",
-        [
-          "/settings/appearance",
-          "/settings/connectors",
-          "/reports",
-          "/help/troubleshooting",
-        ]
+        ["/settings/appearance", "/settings/connectors", "/reports", "/help/troubleshooting"]
       ),
       helpOnly: true,
       steps: [
@@ -44,11 +39,7 @@ export function workflowArticles(): HelpArticle[] {
         "Check the selected tenant, report dates and applied filters first. In Connectors & Apps, inspect the source configuration and latest sync. Use Support & Community for version and issue-report details.",
         "Distinguish a date or access mismatch from missing source records, an incomplete import or a rejected upload before changing configuration.",
         "Reports require different combinations of glucose, treatments and device status. An empty page is not proof that no event occurred. Clearing diagnostics does not repair or retry an import.",
-        [
-          "/settings/connectors",
-          "/reports/data-quality/rejected-uploads",
-          "/settings/support",
-        ]
+        ["/settings/connectors", "/reports/data-quality/rejected-uploads", "/settings/support"]
       ),
       helpOnly: true,
       steps: [

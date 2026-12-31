@@ -17,6 +17,7 @@ using Nocturne.Tests.Shared.Infrastructure;
 using Xunit;
 using AuthSubject = Nocturne.Core.Models.Authorization.Subject;
 using Nocturne.Infrastructure.Data.Repositories;
+using Npgsql;
 
 namespace Nocturne.API.Tests.Services.Identity;
 
@@ -69,7 +70,7 @@ public class AuthorizationServiceTokenExchangeTests : IDisposable
             new Mock<IDirectGrantService>().Object,
             new OAuthGrantRepository(_dbContext.AsFactory()),
             _mockJwtService.Object,
-            new SubjectRepository(_dbContext.AsFactory(), AccountLinkRoutes.Off),
+            new SubjectRepository(_dbContext.AsFactory(), AccountLinkRoutes.Off, time: TimeProvider.System),
             _categoryReadContext,
             TimeProvider.System
         );
@@ -179,6 +180,22 @@ public class AuthorizationServiceTokenExchangeTests : IDisposable
         Assert.Equal(
             ["api:entries:read", "api:treatments:create", "api:treatments:delete", "api:treatments:read", "api:treatments:update"],
             group);
+    }
+
+    [Theory]
+    [InlineData("token=noc_nightguardtoken", true)]
+    [InlineData("token=token=noc_nightguardtoken", false)]
+    [InlineData("token=", false)]
+    [InlineData("Token=noc_nightguardtoken", false)]
+    public async Task GenerateJwtFromAccessTokenAsync_TakesTheTokenOfATokenLink(string segment, bool found)
+    {
+        SeedGrant("noc_nightguardtoken");
+        SetupActiveSubject();
+        SetupMintedJwt();
+
+        var result = await _authorizationService.GenerateJwtFromAccessTokenAsync(segment);
+
+        Assert.Equal(found ? "minted.jwt.token" : null, result?.Token);
     }
 
     [Theory]
@@ -354,7 +371,7 @@ public class AuthorizationServiceTokenExchangeTests : IDisposable
 
         var exchange = () => service.GenerateJwtFromAccessTokenAsync("noc_uploadertoken123");
 
-        await exchange.Should().ThrowAsync<InvalidOperationException>()
+        await exchange.Should().ThrowAsync<NpgsqlException>()
             .WithMessage(FailingQueryInterceptor.Message);
     }
 
@@ -380,11 +397,11 @@ public class AuthorizationServiceTokenExchangeTests : IDisposable
         SeedGrant(token);
         _mockSubjectService
             .Setup(s => s.GetSubjectByIdAsync(_subjectId))
-            .ThrowsAsync(new InvalidOperationException("subject store unavailable"));
+            .ThrowsAsync(new NpgsqlException("subject store unavailable"));
 
         var exchange = () => _authorizationService.GenerateJwtFromAccessTokenAsync(token);
 
-        await exchange.Should().ThrowAsync<InvalidOperationException>()
+        await exchange.Should().ThrowAsync<NpgsqlException>()
             .WithMessage("subject store unavailable");
     }
 
@@ -404,7 +421,7 @@ public class AuthorizationServiceTokenExchangeTests : IDisposable
             new Mock<IDirectGrantService>().Object,
             new OAuthGrantRepository(context.AsFactory()),
             _mockJwtService.Object,
-            new SubjectRepository(context.AsFactory(), AccountLinkRoutes.Off),
+            new SubjectRepository(context.AsFactory(), AccountLinkRoutes.Off, time: TimeProvider.System),
             _categoryReadContext,
             TimeProvider.System
         );
@@ -417,7 +434,7 @@ public class AuthorizationServiceTokenExchangeTests : IDisposable
             CommandEventData eventData,
             InterceptionResult<int> result,
             CancellationToken cancellationToken = default) =>
-            throw new InvalidOperationException("database unavailable");
+            throw new NpgsqlException("database unavailable");
     }
 
     private sealed class FailingQueryInterceptor : DbCommandInterceptor
@@ -429,6 +446,6 @@ public class AuthorizationServiceTokenExchangeTests : IDisposable
             CommandEventData eventData,
             InterceptionResult<DbDataReader> result,
             CancellationToken cancellationToken = default) =>
-            throw new InvalidOperationException(Message);
+            throw new NpgsqlException(Message);
     }
 }

@@ -8,6 +8,7 @@
   import { ClockSnoozeRefusal, type ClockAlertDto } from "#lib/api/index.js";
   import { severity } from "#lib/components/alerts/severity.js";
   import { severityLabel } from "#lib/components/alerts/severityLabel.svelte.js";
+  import { createMessageTimer } from "#lib/hooks/message-timer.svelte.js";
   import { minutesText } from "#lib/utils/count-phrases.svelte.js";
   import { formatDateTimeCompact, relativeAge, toDate } from "#lib/utils/formatting.js";
 
@@ -30,7 +31,7 @@
   let recording = $state<string | null>(null);
   let acting = $state<string | null>(null);
   let notice = $state<{ id: string; text: string } | null>(null);
-  let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  const noticeTimer = createMessageTimer(8000, () => (notice = null));
 
   async function act(id: string, action: () => Promise<boolean>, done: string) {
     acting = id;
@@ -59,14 +60,9 @@
   }
 
   function show(id: string, text: string) {
-    if (noticeTimer) clearTimeout(noticeTimer);
     notice = { id, text };
-    noticeTimer = setTimeout(() => (notice = null), 8000);
+    noticeTimer.restart();
   }
-
-  $effect(() => () => {
-    if (noticeTimer) clearTimeout(noticeTimer);
-  });
 
   async function seen(id: string) {
     if (!onSeen) return;
@@ -80,7 +76,7 @@
 </script>
 
 {#if alerts.length > 0}
-  <div class="fixed inset-x-0 top-0 z-40 space-y-1 p-3" role="alert">
+  <div class="fixed inset-x-0 top-0 z-40 space-y-1 p-3">
     {#each alerts as alert (alert.id)}
       <div
         class="mx-auto flex max-w-3xl flex-wrap items-center gap-3 rounded-lg border bg-black/80 px-4 py-3 {severity(
@@ -90,11 +86,14 @@
       >
         <AlertTriangle class="size-6 shrink-0" />
         <div class="min-w-0 flex-1">
-          <div class="text-xs font-semibold uppercase tracking-wider">
-            {severityLabel(alert.severity)}
-          </div>
-          <div class="truncate text-xl font-medium">
-            {alert.ruleName || "Alert"}
+          <!-- The age stays outside: a change of text in here is announced again. -->
+          <div role="alert">
+            <div class="text-xs font-semibold uppercase tracking-wider">
+              {severityLabel(alert.severity)}
+            </div>
+            <div class="truncate text-xl font-medium">
+              {alert.ruleName || "Alert"}
+            </div>
           </div>
           <div
             class="text-sm text-white/70"
@@ -154,7 +153,10 @@
             Snoozed
           </span>
         {:else if alert.silencedAt}
-          <span class="inline-flex items-center gap-1 text-sm text-white/70" data-testid="clock-alert-silent">
+          <span
+            class="inline-flex items-center gap-1 text-sm text-white/70"
+            data-testid="clock-alert-silent"
+          >
             <BellOff class="size-4" />
             Silent
           </span>

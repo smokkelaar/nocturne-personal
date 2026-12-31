@@ -88,6 +88,7 @@ public class V3ArgumentRefusalTests
         {
             ControllerContext = Context(),
         };
+        controller.Request.Body = new MemoryStream("{}"u8.ToArray());
 
         var context = await ThrownBy(() => controller.CreateEntry(new Entry { Type = "sgv", Sgv = 120 }));
 
@@ -113,8 +114,10 @@ public class V3ArgumentRefusalTests
         foods
             .Setup(s => s.UpdateFoodAsync(It.IsAny<string>(), It.IsAny<Food>(), It.IsAny<FoodWriteMode>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(defect);
+        var stored = new Mock<IFoodRepository>();
+        stored.Setup(s => s.GetFoodByIdAsync("abc", It.IsAny<CancellationToken>())).ReturnsAsync(new Food { Id = "abc", Name = "Apple" });
         var controller = new FoodController(
-            Mock.Of<IFoodRepository>(),
+            stored.Object,
             foods.Object,
             Mock.Of<IDocumentProcessingService>(),
             NullLogger<FoodController>.Instance)

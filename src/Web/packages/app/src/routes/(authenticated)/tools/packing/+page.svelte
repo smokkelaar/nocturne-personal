@@ -14,14 +14,20 @@
   import Info from "@lucide/svelte/icons/info";
   import ListChecks from "@lucide/svelte/icons/list-checks";
   import SupplyCategory from "#lib/components/tools/packing/supply-category.svelte";
+  import TimeZoneNote from "#lib/components/reports/TimeZoneNote.svelte";
   import { categories } from "#lib/components/tools/packing/packing-config.js";
   import { getPackingHints } from "./packing.remote";
-  import { encodeBase64Utf8 } from "#lib/utils/index.js";
+  import { encodePackingEntries, type PackingEntry } from "./packing-link.js";
   import { plural } from "#lib/utils/plural.js";
 
   const hintsQuery = getPackingHints();
   const hints = $derived(hintsQuery.current);
   let tripDays = $state(7);
+  let enteredTdd = $state<number | null>(null);
+
+  const avgTdd = $derived(enteredTdd && enteredTdd > 0 ? enteredTdd : (hints?.avgTdd ?? null));
+  const doseHistoryFailed = $derived(hints?.doseHistoryFailed || hintsQuery.error != null);
+  const doseHistoryRead = $derived(hints !== undefined || doseHistoryFailed);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const iconMap: Record<string, any> = {
@@ -43,18 +49,18 @@
   );
 
   function generateList() {
-    const items: Array<{ c: string; l: string; q: number }> = [];
+    const items: PackingEntry[] = [];
 
     categories.forEach((cat, ci) => {
       cat.items.forEach((item, ii) => {
         const state = categoryStates[ci]?.[ii];
         if (state?.enabled && state.quantity > 0) {
-          items.push({ c: cat.label, l: item.label, q: state.quantity });
+          items.push({ c: cat.id, i: item.id, q: state.quantity });
         }
       });
     });
 
-    const encoded = encodeBase64Utf8(JSON.stringify(items));
+    const encoded = encodePackingEntries(items);
     goto(resolve(`tools/packing/list?d=${encodeURIComponent(encoded)}`));
   }
 
@@ -80,26 +86,55 @@
     </div>
     <div class="flex items-center gap-2">
       <Label class="whitespace-nowrap">Trip</Label>
-      <Input
-        type="number"
-        bind:value={tripDays}
-        min={1}
-        max={365}
-        step={1}
-        class="w-20"
-      />
+      <Input type="number" bind:value={tripDays} min={1} max={365} step={1} class="w-20" />
       <span class="text-sm text-muted-foreground">days</span>
     </div>
   </div>
 
-  <!-- TDD Hint -->
-  {#if hints?.avgTdd}
+  {#if doseHistoryRead}
     <div class="flex items-start gap-2 rounded-lg border border-border bg-muted/50 p-3 text-sm">
       <Info class="h-4 w-4 mt-0.5 text-muted-foreground shrink-0" />
-      <p class="text-muted-foreground">
-        Your 14-day average insulin use is
-        <span class="font-semibold text-foreground">~{hints.avgTdd}u/day</span>.
-      </p>
+      <div class="space-y-2 text-muted-foreground">
+        {#if hints?.avgTdd}
+          <p>
+            Your average insulin use is
+            <span class="font-semibold text-foreground">~{hints.avgTdd}u/day</span>.
+            {plural(hints.completeDays, [
+              "This average uses # complete day from the 14 days before today.",
+              "This average uses # complete days from the 14 days before today.",
+            ])}
+          </p>
+          <p>To use a different number, enter your average total daily dose.</p>
+        {:else}
+          <p>
+            {#if doseHistoryFailed}
+              Could not read your dose history.
+            {:else if hints?.timeZoneUnavailableReason}
+              <TimeZoneNote reason={hints.timeZoneUnavailableReason}>
+                This tool cannot calculate your average total daily dose.
+              </TimeZoneNote>
+            {:else}
+              There is no dose history for a complete day in the 14 days before today.
+            {/if}
+          </p>
+          <p>
+            Enter your average total daily dose. Without it, the list does not include insulin pens
+            or vials.
+          </p>
+        {/if}
+        <div class="flex items-center gap-2">
+          <Label for="average-tdd">Average total daily dose</Label>
+          <Input
+            id="average-tdd"
+            type="number"
+            bind:value={enteredTdd}
+            min={1}
+            step="any"
+            class="w-24"
+          />
+          <span>u/day</span>
+        </div>
+      </div>
     </div>
   {/if}
 
@@ -108,9 +143,9 @@
     <SupplyCategory
       config={category}
       icon={iconMap[category.icon]}
-      tripDays={tripDays}
-      avgTdd={hints?.avgTdd ?? null}
-      eventIntervals={hints?.eventIntervals ?? {}}
+      {tripDays}
+      {avgTdd}
+      renewalIntervals={hints?.renewalIntervals ?? []}
       bind:itemStates={categoryStates[ci]}
     />
   {/each}
@@ -119,7 +154,9 @@
   <Card variant="primary">
     <CardContent class="pt-6 flex flex-col items-center gap-3 text-center">
       <p class="text-sm text-muted-foreground">
-        {#if totalItems > 0}
+        {#if !doseHistoryRead}
+          Wait until your dose history loads.
+        {:else if totalItems > 0}
           {plural(totalItems, [
             "# item across your selected supplies",
             "# items across your selected supplies",
@@ -128,7 +165,7 @@
           Enable some supplies above to generate your list
         {/if}
       </p>
-      <Button size="lg" disabled={totalItems === 0} onclick={generateList}>
+      <Button size="lg" disabled={!doseHistoryRead || totalItems === 0} onclick={generateList}>
         <ListChecks class="h-4 w-4" />
         Generate packing list
       </Button>

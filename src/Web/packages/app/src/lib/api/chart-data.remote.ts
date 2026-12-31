@@ -1,12 +1,11 @@
 /**
- * Remote function for chart data with server-side calculations. All
- * categorization, color mapping, and treatment classification is done
- * server-side. Single call replaces 7+ separate API calls.
+ * Remote function for chart data with server-side calculations. All categorization, color mapping,
+ * and treatment classification is done server-side. Single call replaces 7+ separate API calls.
  */
 import { query } from "$app/server";
 import { z } from "zod";
 import { getDashboardChartData } from "#lib/api/generated/chartDatas.generated.remote.js";
-import { transformChartData } from "@nocturne/charts/core";
+import { readChart } from "#lib/utils/chart-read.js";
 
 const chartDataSchema = z.object({
   startTime: z.number(),
@@ -14,8 +13,6 @@ const chartDataSchema = z.object({
   intervalMinutes: z.number().optional().default(5),
 });
 
-export const getChartData = query(
-  chartDataSchema,
-  async (input) =>
-    transformChartData(await getDashboardChartData({ ...input, includeHealthSeries: false }))
+export const getChartData = query(chartDataSchema, (input) =>
+  readChart(() => getDashboardChartData({ ...input, includeHealthSeries: false }))
 );

@@ -1,12 +1,11 @@
 import { SyncPhase, TrackerRealtimeAction, type InAppNotificationDto } from "@nocturne/api-client";
-import { isOneOf, isRecord, nonEmptyString } from "#lib/utils/type-guards.js";
+import { isOneOf, isRecord, isStringEnumMember, nonEmptyString } from "#lib/utils/type-guards.js";
 import { isoNow } from "#lib/utils/now.js";
 import { toIsoString } from "#lib/utils/api-date.js";
 import type {
   AlarmEvent,
   AnnouncementEvent,
   Entry,
-  StatusEvent,
   StorageEvent,
   SyncMessageType,
   SyncProgressEvent,
@@ -18,11 +17,12 @@ import type {
 // bridge payload is trusted with a type; each tolerates the same missing
 // fields the listeners always defaulted.
 
-const fieldsOf = (data: unknown): Record<string, unknown> =>
-  isRecord(data) ? data : {};
+const fieldsOf = (data: unknown): Record<string, unknown> => (isRecord(data) ? data : {});
 
-/** An entry-shaped document: the fields the realtime store keys and sorts on,
- *  where present, carry their declared primitive types. */
+/**
+ * An entry-shaped document: the fields the realtime store keys and sorts on, where present, carry
+ * their declared primitive types.
+ */
 export function isEntryDocument(value: unknown): value is Entry {
   return (
     isRecord(value) &&
@@ -32,8 +32,10 @@ export function isEntryDocument(value: unknown): value is Entry {
   );
 }
 
-/** A native record document: the id the realtime store keys on is a string, and
- *  the mills it sorts on, where present, a number. */
+/**
+ * A native record document: the id the realtime store keys on is a string, and the mills it sorts
+ * on, where present, a number.
+ */
 export function isRecordDocument<T extends { id?: string; mills?: number }>(
   value: unknown
 ): value is T {
@@ -55,6 +57,7 @@ export function parseStorageEvent(data: unknown): StorageEvent {
     doc: fields.doc || fields.document || data,
     recordType: nonEmptyString(fields.recordType),
     id: nonEmptyString(fields.id),
+    deletedCount: typeof fields.deletedCount === "number" ? fields.deletedCount : undefined,
   };
 }
 
@@ -101,26 +104,38 @@ export function parseUrgentAlarm(data: unknown): AlarmEvent {
   };
 }
 
-export function parseStatus(data: unknown): StatusEvent {
-  const fields = fieldsOf(data);
+/**
+ * Dates stay ISO strings here, as they do on the REST path (the generated client parses with no
+ * reviver).
+ */
+export function parseNotification(data: unknown): InAppNotificationDto | null {
+  if (
+    !isRecord(data) ||
+    typeof data.id !== "string" ||
+    typeof data.shownInBell !== "boolean" ||
+    typeof data.raisedOnDevice !== "boolean"
+  )
+    return null;
   return {
-    status: nonEmptyString(fields.status) ?? nonEmptyString(fields.state) ?? "",
-    message: nonEmptyString(fields.message),
-    timestamp: nonEmptyString(fields.timestamp) ?? isoNow(),
+    ...data,
+    id: data.id,
+    shownInBell: data.shownInBell,
+    raisedOnDevice: data.raisedOnDevice,
   };
 }
 
-/** Dates stay ISO strings here, as they do on the REST path (the generated
- *  client parses with no reviver). */
-export function parseNotification(data: unknown): InAppNotificationDto | null {
-  return isRecord(data) && typeof data.id === "string" ? data : null;
+/** The archive broadcast wraps the notification with the reason it was archived. */
+export function parseArchivedNotification(data: unknown): InAppNotificationDto | null {
+  return parseNotification(fieldsOf(data).notification);
 }
 
-/** A tracker event needs both a known action and an identifiable instance, since
- *  the store keys every action on `instance.id`. */
+/**
+ * A tracker event needs both a known action and an identifiable instance, since the store keys
+ * every action on `instance.id`.
+ */
 export function parseTrackerUpdate(data: unknown): TrackerUpdateEvent | null {
   const fields = fieldsOf(data);
-  if (!isOneOf(Object.values(TrackerRealtimeAction), fields.action)) return null;
+  if (!isStringEnumMember(TrackerRealtimeAction, fields.action)) return null;
 
   const instance = fields.instance;
   if (!isRecord(instance) || nonEmptyString(instance.id) === undefined) return null;
@@ -137,8 +152,6 @@ export function parseTrackerDefinitionUpdate(data: unknown): TrackerDefinitionUp
   return definitionId === undefined ? null : { definitionId };
 }
 
-const SYNC_PHASES: readonly SyncPhase[] = Object.values(SyncPhase);
-
 const SYNC_MESSAGE_TYPES = [
   "Authenticating",
   "FetchingData",
@@ -154,11 +167,13 @@ const isStringRecord = (value: unknown): value is Record<string, string> =>
 const stringOr = <T>(value: unknown, fallback: T): string | T =>
   typeof value === "string" ? value : fallback;
 
-/** A sync event needs a connector and a known phase; every other field falls
- *  back to empty or null when missing or mistyped. */
+/**
+ * A sync event needs a connector and a known phase; every other field falls back to empty or null
+ * when missing or mistyped.
+ */
 export function parseSyncProgress(data: unknown): SyncProgressEvent | null {
   if (!isRecord(data) || typeof data.connectorId !== "string") return null;
-  if (!isOneOf(SYNC_PHASES, data.phase)) return null;
+  if (!isStringEnumMember(SyncPhase, data.phase)) return null;
 
   return {
     connectorId: data.connectorId,

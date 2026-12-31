@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Nocturne.Core.Constants;
 using Nocturne.Core.Models.Attributes;
 using Nocturne.Core.Models.Serializers;
 using Nocturne.Core.Models.V4;
@@ -30,7 +31,9 @@ public class Treatment : ProcessableDocumentBase
     /// </summary>
     [JsonPropertyName("_id")]
     [JsonConverter(typeof(ObjectIdJsonConverter))]
-    public override string? Id { get; set; }
+    public override string? Id { get => _id; set => _id = LegacyIdCase.Stored(value); }
+
+    private string? _id;
 
     /// <summary>
     /// The legacy id the stored record is keyed by: the <c>_id</c>, <c>syncIdentifier</c> or
@@ -39,7 +42,9 @@ public class Treatment : ProcessableDocumentBase
     /// the wire.
     /// </summary>
     [JsonIgnore]
-    public string? LegacyId { get; set; }
+    public string? LegacyId { get => _legacyId; set => _legacyId = LegacyIdCase.Stored(value); }
+
+    private string? _legacyId;
 
     /// <summary>
     /// The uuid of the stored record the treatment is served from, which <see cref="Id"/> does not
@@ -51,10 +56,61 @@ public class Treatment : ProcessableDocumentBase
     public Guid? RecordId { get; set; }
 
     /// <summary>
+    /// The uuid of the stored carb intake a meal is served with, when <see cref="RecordId"/> is its bolus. Never on
+    /// the wire.
+    /// </summary>
+    [JsonIgnore]
+    public Guid? CarbsRecordId { get; set; }
+
+    /// <summary>The uuid of the stored bolus calculation the treatment is served with. Never on the wire.</summary>
+    [JsonIgnore]
+    public Guid? CalculationRecordId { get; set; }
+
+    /// <summary>The uuid of the stored extended part a bolus or carbs are served with. Never on the wire.</summary>
+    [JsonIgnore]
+    public Guid? ExtendedRecordId { get; set; }
+
+    /// <summary>
+    /// Whether v3 clients are not told of the treatment: a loop app that recorded the dose keeps its own record. Never on
+    /// the wire.
+    /// </summary>
+    [JsonIgnore]
+    public bool WithheldFromLoops { get; set; }
+
+    /// <summary>
+    /// The duplicate group the treatment is served for, on a temp basal found by its id. Null on one with no copy, on
+    /// every other treatment, and on those of a list. Never on the wire.
+    /// </summary>
+    [JsonIgnore]
+    public TreatmentCopies? Copies { get; set; }
+
+    /// <summary>The id of the record the treatment is read from, while <see cref="Id"/> names the whole duplicate group.</summary>
+    public string? OwnId() =>
+        Copies is { } copies && RecordId is { } record && copies.Ids.TryGetValue(record, out var own) ? own : Id;
+
+    /// <summary>
+    /// The carbs a meal is served with that were not sent in one document with its insulin: a person or another upload
+    /// put the two together. Null for a meal sent as one. Never on the wire.
+    /// </summary>
+    [JsonIgnore]
+    public V4.CarbIntake? CarbsSentApart { get; set; }
+
+    /// <summary>
     /// For the carbs <see cref="PreBolusSplit"/> split off a meal, the meal's legacy id. Never on the wire.
     /// </summary>
     [JsonIgnore]
     public string? PreBolusMealId { get; set; }
+
+    /// <summary>
+    /// The time a meal was sent with, when <see cref="PreBolusSplit"/> moved it or its notes to its carbs: an
+    /// announcement is made as it was sent. Never on the wire.
+    /// </summary>
+    [JsonIgnore]
+    public long? MillsBeforeSplit { get; set; }
+
+    /// <summary>The notes it was sent with, beside <see cref="MillsBeforeSplit"/>.</summary>
+    [JsonIgnore]
+    public string? NotesBeforeSplit { get; set; }
 
     /// <summary>
     /// V3 API identifier - alias for Id for Nightscout V3 compatibility.
@@ -97,12 +153,22 @@ public class Treatment : ProcessableDocumentBase
     /// Event type (e.g., "Meal Bolus", "Correction Bolus", "BG Check")
     /// </summary>
     [JsonPropertyName("eventType")]
-    [Sanitizable]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? EventType { get; set; }
 
     [JsonPropertyName("reason")]
-    [Sanitizable]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? Reason { get; set; }
+
+    /// <summary>Where a "Site Change" or "Sensor Change" was placed; see <see cref="V4.SiteWire"/>.</summary>
+    [JsonPropertyName("location")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
+    public string? Location { get; set; }
+
+    /// <summary>Which way a "Site Change" or "Sensor Change" points; see <see cref="V4.SiteWire"/>.</summary>
+    [JsonPropertyName("arrow")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
+    public string? Arrow { get; set; }
 
     [JsonPropertyName("glucose")]
     public double? Glucose { get; set; }
@@ -111,6 +177,7 @@ public class Treatment : ProcessableDocumentBase
     /// Glucose type (e.g., "Finger", "Sensor")
     /// </summary>
     [JsonPropertyName("glucoseType")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? GlucoseType { get; set; }
 
     /// <summary>
@@ -140,6 +207,35 @@ public class Treatment : ProcessableDocumentBase
     }
 
     /// <summary>
+    /// Whether <see cref="Insulin"/> stands in for an <c>amount</c> sent alone, which Nightscout counts as no insulin.
+    /// </summary>
+    [JsonIgnore]
+    public bool InsulinIsAmount => _insulin is null && _amount is not null;
+
+    /// <summary>
+    /// The doses the Nightscout document this was read from holds and this does not. Each reads as null here, as a
+    /// dose the document leaves out does. Set by the reads of a Nightscout site alone; never on the wire.
+    /// </summary>
+    [JsonIgnore]
+    public UnreadDoses UnreadDoses { get; set; }
+
+    /// <summary>
+    /// The dose fields a write sent as no number, by the name and with the value it sent
+    /// (<see cref="UnreadDoseFields.KeepSent"/>), or null when there are none. For the rejected uploads alone, which show
+    /// the owner what to enter by hand: never stored with the treatment, never on the wire, never in a log.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyDictionary<string, JsonElement>? UnreadDosesAsSent { get; set; }
+
+    /// <summary>The names of the dose fields that write sent and that were read, beside <see cref="UnreadDosesAsSent"/>.</summary>
+    [JsonIgnore]
+    public IReadOnlyCollection<string> ReadDosesAsSent { get; set; } = [];
+
+    /// <summary>Whether that write named fields of a stored treatment to change, which this holds with the change in it.</summary>
+    [JsonIgnore]
+    public bool IsSentAsChange { get; set; }
+
+    /// <summary>
     /// Protein content in grams
     /// </summary>
     [JsonPropertyName("protein")]
@@ -156,13 +252,14 @@ public class Treatment : ProcessableDocumentBase
     public double? Fat { get; set; }
 
     [JsonPropertyName("foodType")]
-    [Sanitizable]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? FoodType { get; set; }
 
     /// <summary>
     /// Units (e.g., "mg/dl", "mmol")
     /// </summary>
     [JsonPropertyName("units")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? Units { get; set; }
 
     /// <summary>
@@ -195,11 +292,16 @@ public class Treatment : ProcessableDocumentBase
         if (TryParseIsoMills(Timestamp, out mills))
             return mills;
 
-        if (_date is > 0)
-            return _date.Value;
+        if (_date is { } date && (date > 0 || !RepresentableInstant.Holds(date)))
+            return date;
 
         return 0;
     }
+
+    /// <summary>Trio uploads overrides as Exercise treatments with the preset name in notes.</summary>
+    public bool IsTrioExercise() =>
+        TreatmentTypes.Is(EventType, TreatmentTypes.Exercise)
+        && string.Equals(EnteredBy, "Trio", StringComparison.OrdinalIgnoreCase);
 
     private static bool TryParseIsoMills(string? iso, out long mills)
     {
@@ -223,9 +325,9 @@ public class Treatment : ProcessableDocumentBase
             if (string.IsNullOrEmpty(_created_at))
             {
                 var mills = ResolveMills();
-                if (mills > 0)
+                if (mills > 0 && RepresentableInstant.Of(mills) is { } at)
                 {
-                    return IsoTimestamp.Format(DateTimeOffset.FromUnixTimeMilliseconds(mills));
+                    return IsoTimestamp.Format(at);
                 }
             }
             return _created_at;
@@ -261,7 +363,13 @@ public class Treatment : ProcessableDocumentBase
             // Nightscout returns 0 for duration when not set
             return 0;
         }
-        set => _duration = value;
+        set
+        {
+            if (value != _duration)
+                DisownDuration();
+            _duration = value;
+            DurationIsUnread = false;
+        }
     }
 
     /// <summary>True when a caller set <see cref="Duration"/> rather than it deriving from insulin and rate.</summary>
@@ -269,22 +377,64 @@ public class Treatment : ProcessableDocumentBase
     public bool HasSetDuration => _duration.HasValue;
 
     /// <summary>
-    /// True when <see cref="Duration"/> is the value the uploader sent, which is then served exactly as
+    /// True when <see cref="Duration"/> was read back as the stored uploaded value, which is then served exactly as
     /// Nightscout serves it, fraction included, whoever reads it. Any other duration is computed here
     /// and serves whole: AAPS parses <c>duration</c> as a Long and throws on a fraction, so Nocturne
-    /// adds none of its own.
+    /// adds none of its own. Code that sets <see cref="Duration"/> to another value clears it
+    /// (<see cref="DisownDuration"/>).
     /// </summary>
     [JsonIgnore]
     public bool DurationIsUploaded { get; set; }
 
-    /// <summary>The wire form of <see cref="Duration"/>; setting it sets <see cref="Duration"/>.</summary>
+    /// <summary>
+    /// True when a write sent <see cref="Duration"/> through <see cref="DurationOnWire"/>, so it is
+    /// stored as uploaded. Code that sets <see cref="Duration"/> sends none. A sent duration serves whole
+    /// until it is read back as <see cref="DurationIsUploaded"/>, so a record read from JSON and served
+    /// again before it is stored adds no fraction.
+    /// </summary>
+    [JsonIgnore]
+    public bool DurationIsSent { get; private set; }
+
+    /// <summary>
+    /// True when a write sent a <c>duration</c> that is there and is not a number. The length is unknown, not
+    /// zero, and <see cref="Duration"/> keeps the value it held, so an edit does not change a stored one.
+    /// </summary>
+    [JsonIgnore]
+    public bool DurationIsUnread { get; private set; }
+
+    /// <summary>
+    /// The wire form of <see cref="Duration"/>. Setting it is a write sending a duration
+    /// (<see cref="DurationIsSent"/>); null derives it again, whatever was uploaded, and
+    /// <see cref="double.NaN"/> is one that cannot be read (<see cref="DurationIsUnread"/>).
+    /// </summary>
     [JsonPropertyName("duration")]
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
-    [JsonConverter(typeof(FlexibleNullableDoubleConverter))]
+    [JsonConverter(typeof(UnreadableAsNaNConverter))]
     public double? DurationOnWire
     {
         get => Duration is { } minutes && !DurationIsUploaded ? Math.Round(minutes) : Duration;
-        set => Duration = value;
+        set
+        {
+            if (value is double.NaN)
+            {
+                DurationIsUnread = true;
+                return;
+            }
+
+            Duration = value;
+            DurationIsSent = value is not null;
+        }
+    }
+
+    /// <summary>
+    /// Takes <see cref="Duration"/> as one no uploader sent, so it is stored and served as Nocturne's own:
+    /// a value code computed, or a connector's copy of another server's record, which is not the
+    /// uploader's write.
+    /// </summary>
+    public void DisownDuration()
+    {
+        DurationIsSent = false;
+        DurationIsUploaded = false;
     }
 
     /// <summary>
@@ -304,11 +454,19 @@ public class Treatment : ProcessableDocumentBase
     /// applies <see cref="Percent"/> to the scheduled rate. AAPS sends a percent temp as
     /// <c>percent</c> plus its own conversion in <c>rate</c>, with no <c>absolute</c>.
     /// </remarks>
-    [JsonPropertyName("absolute")]
+    [JsonIgnore]
     public double? Absolute
     {
         get => _absolute ?? (Percent is null ? Rate : null);
         set => _absolute = value;
+    }
+
+    /// <summary>The wire form of <see cref="Absolute"/>; see <see cref="RateOnWire"/>.</summary>
+    [JsonPropertyName("absolute")]
+    public double? AbsoluteOnWire
+    {
+        get => _absolute ?? (Percent is null ? RateOnWire : null);
+        set => Absolute = value;
     }
 
     /// <summary>
@@ -320,7 +478,7 @@ public class Treatment : ProcessableDocumentBase
     public double? DeliveredRate { get; set; }
 
     [JsonPropertyName("notes")]
-    [Sanitizable]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? Notes { get; set; }
 
     /// <summary>
@@ -328,8 +486,8 @@ public class Treatment : ProcessableDocumentBase
     /// Note: Nightscout V1 always includes this field even when null.
     /// </summary>
     [JsonPropertyName("enteredBy")]
-    [Sanitizable]
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? EnteredBy { get; set; }
 
     [JsonPropertyName("targetTop")]
@@ -339,12 +497,14 @@ public class Treatment : ProcessableDocumentBase
     public double? TargetBottom { get; set; }
 
     [JsonPropertyName("profile")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? Profile { get; set; }
 
     /// <summary>
     /// Whether this entry was split from another
     /// </summary>
     [JsonPropertyName("split")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? Split { get; set; }
 
     private long? _date;
@@ -374,7 +534,6 @@ public class Treatment : ProcessableDocumentBase
     /// Note: Nightscout V1 API does not include boluscalc when empty.
     /// </summary>
     [JsonPropertyName("boluscalc")]
-    [NocturneOnly]
     public Dictionary<string, object>? BolusCalc { get; set; }
 
     /// <summary>
@@ -429,18 +588,21 @@ public class Treatment : ProcessableDocumentBase
     /// Profile name that cut this treatment (used by duration processing)
     /// </summary>
     [JsonPropertyName("cuttedby")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? CuttedBy { get; set; }
 
     /// <summary>
     /// Profile name that this treatment cut (used by duration processing)
     /// </summary>
     [JsonPropertyName("cutting")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? Cutting { get; set; }
 
     /// <summary>
     /// Event time as ISO string (used by Glooko connector)
     /// </summary>
     [JsonPropertyName("eventTime")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? EventTime { get; set; }
 
     /// <summary>
@@ -454,9 +616,9 @@ public class Treatment : ProcessableDocumentBase
     /// <summary>
     /// Basal rate (used for temp basal treatments).
     /// If not explicitly set, checks Absolute, or attempts to calculate from Insulin / (Duration/60).
+    /// Setting <see cref="double.NaN"/> marks one that cannot be read (<see cref="RateIsUnread"/>).
     /// </summary>
-    [JsonPropertyName("rate")]
-    [JsonConverter(typeof(FlexibleNullableDoubleConverter))]
+    [JsonIgnore]
     public double? Rate
     {
         get
@@ -465,6 +627,8 @@ public class Treatment : ProcessableDocumentBase
                 return _rate;
             if (_absolute.HasValue)
                 return _absolute;
+            if (RateIsUnread)
+                return null;
 
             // Try to calculate from Insulin / Duration
             // resolving synonyms for Insulin
@@ -476,8 +640,32 @@ public class Treatment : ProcessableDocumentBase
 
             return null;
         }
-        set => _rate = value;
+        set
+        {
+            RateIsUnread = value is double.NaN;
+            if (!RateIsUnread)
+                _rate = value;
+        }
     }
+
+    /// <summary>
+    /// The wire form of <see cref="Rate"/>: a dose given over a time is not a basal rate, so one derived from its
+    /// insulin and its duration is served for a temp basal only.
+    /// </summary>
+    [JsonPropertyName("rate")]
+    [JsonConverter(typeof(UnreadableAsNaNConverter))]
+    public double? RateOnWire
+    {
+        get => string.IsNullOrWhiteSpace(EventType) || TreatmentTypes.IsTempBasal(EventType) ? Rate : _rate ?? _absolute;
+        set => Rate = value;
+    }
+
+    /// <summary>
+    /// True when a write sent a <c>rate</c> that is there and is not a number. The rate is unknown, not zero, and
+    /// <see cref="Rate"/> keeps the value it held, so an edit does not change a stored one.
+    /// </summary>
+    [JsonIgnore]
+    public bool RateIsUnread { get; private set; }
 
     /// <summary>
     /// Blood glucose value in mg/dL
@@ -501,7 +689,7 @@ public class Treatment : ProcessableDocumentBase
     /// Duration type (e.g., "indefinite")
     /// </summary>
     [JsonPropertyName("durationType")]
-    [Sanitizable]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? DurationType { get; set; }
 
     [JsonPropertyName("isAnnouncement")]
@@ -512,11 +700,11 @@ public class Treatment : ProcessableDocumentBase
     /// JSON string of profile data for profile switches
     /// </summary>
     [JsonPropertyName("profileJson")]
-    [Sanitizable]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? ProfileJson { get; set; }
 
     [JsonPropertyName("endprofile")]
-    [Sanitizable]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? EndProfile { get; set; }
 
     /// <summary>
@@ -554,7 +742,7 @@ public class Treatment : ProcessableDocumentBase
     public double? SplitExt { get; set; }
 
     [JsonPropertyName("status")]
-    [Sanitizable]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? Status { get; set; }
 
     private double? _relative;
@@ -562,12 +750,24 @@ public class Treatment : ProcessableDocumentBase
     /// <summary>
     /// Relative basal rate change
     /// </summary>
-    [JsonPropertyName("relative")]
+    [JsonIgnore]
     public double? Relative
     {
         get => _relative ?? Rate;
         set => _relative = value;
     }
+
+    /// <summary>The wire form of <see cref="Relative"/>; see <see cref="RateOnWire"/>.</summary>
+    [JsonPropertyName("relative")]
+    public double? RelativeOnWire
+    {
+        get => _relative ?? RateOnWire;
+        set => Relative = value;
+    }
+
+    /// <summary>The <see cref="Relative"/> that was set, not one that stands in for it.</summary>
+    [JsonIgnore]
+    public double? SetRelative => _relative;
 
     /// <summary>
     /// Carb ratio
@@ -617,7 +817,7 @@ public class Treatment : ProcessableDocumentBase
     /// Transmitter ID (used by CGM devices)
     /// </summary>
     [JsonPropertyName("transmitterId")]
-    [Sanitizable]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? TransmitterId { get; set; }
 
     /// <summary>
@@ -639,14 +839,14 @@ public class Treatment : ProcessableDocumentBase
     public double? RemoteBolus { get; set; }
 
     [JsonPropertyName("reasonDisplay")]
-    [Sanitizable]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? ReasonDisplay { get; set; }
 
     /// <summary>
     /// One-time password for secure remote operations
     /// </summary>
     [JsonPropertyName("otp")]
-    [Sanitizable]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? Otp { get; set; }
 
     /// <summary>
@@ -654,6 +854,7 @@ public class Treatment : ProcessableDocumentBase
     /// This is a unique identifier that Loop uses to prevent duplicate treatments.
     /// </summary>
     [JsonPropertyName("syncIdentifier")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? SyncIdentifier { get; set; }
 
     /// <summary>
@@ -661,7 +862,7 @@ public class Treatment : ProcessableDocumentBase
     /// Used by Loop and other AID systems.
     /// </summary>
     [JsonPropertyName("insulinType")]
-    [Sanitizable]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? InsulinType { get; set; }
 
     /// <summary>
@@ -676,6 +877,7 @@ public class Treatment : ProcessableDocumentBase
     /// Used by Loop for temp basal treatments.
     /// </summary>
     [JsonPropertyName("temp")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? Temp { get; set; }
 
     private double? _amount;
@@ -712,6 +914,7 @@ public class Treatment : ProcessableDocumentBase
     /// Maps to the standard Nightscout "type" field.
     /// </summary>
     [JsonPropertyName("type")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? BolusType { get; set; }
 
     /// <summary>
@@ -719,6 +922,7 @@ public class Treatment : ProcessableDocumentBase
     /// Maps to the "bolusType" field sent by Loop.
     /// </summary>
     [JsonPropertyName("bolusType")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? LoopBolusType { get; set; }
 
     /// <summary>
@@ -726,10 +930,11 @@ public class Treatment : ProcessableDocumentBase
     /// Use constants from <see cref="Core.Constants.DataSources"/> for consistent values.
     /// </summary>
     /// <example>
-    /// Common values: "demo-service", "dexcom-connector", "manual", "mongodb-import"
+    /// Common values: "demo-service", "dexcom-connector", "manual", "mongodb-import", "nightscout-api-import"
     /// </example>
     [JsonPropertyName("data_source")]
     [NocturneOnly]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? DataSource { get; set; }
 
     // === APS/Bolus Calculator Fields ===
@@ -774,6 +979,7 @@ public class Treatment : ProcessableDocumentBase
     /// Source of blood glucose input (e.g., "Finger", "Sensor", "CGM")
     /// </summary>
     [JsonPropertyName("bloodGlucoseInputSource")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? BloodGlucoseInputSource { get; set; }
 
     /// <summary>
@@ -782,16 +988,44 @@ public class Treatment : ProcessableDocumentBase
     [JsonPropertyName("calculationType")]
     public CalculationType? CalculationType { get; set; }
 
+    /// <inheritdoc cref="OriginalDuration" path="/summary"/>
     [JsonPropertyName("durationInMilliseconds")]
+    [JsonConverter(typeof(FlexibleNullableLongConverter))]
     public long? DurationInMilliseconds { get; set; }
+
+    /// <summary>
+    /// How long the treatment lasts, never less than zero. The milliseconds count before the minutes, which AAPS cuts
+    /// to whole ones, as Nightscout 15.0.9 has it (<c>lib/treatmentDuration.js</c>, <c>lib/data/ddata.js</c>).
+    /// </summary>
+    [JsonIgnore]
+    public long LengthInMilliseconds =>
+        DurationInMilliseconds is > 0 and var exact ? exact : Math.Max((long)((Duration ?? 0) * 60 * 1000), 0);
+
+    /// <summary>
+    /// Has the length follow an edit that names only one of the two fields that state it, as a v3 PATCH of Nightscout
+    /// does; <paramref name="named"/> are the fields the edit names.
+    /// </summary>
+    public void SettleEditedLength(IReadOnlyCollection<string> named)
+    {
+        var exactly = named.Contains("durationInMilliseconds");
+        if (exactly == named.Contains("duration") || DurationInMilliseconds is null)
+            return;
+
+        if (exactly)
+            Duration = DurationInMilliseconds / 60_000.0;
+        else if (!DurationIsUnread)
+            DurationInMilliseconds = (long)((Duration ?? 0) * 60_000);
+    }
 
     [JsonPropertyName("pumpId")]
     public long? PumpId { get; set; }
 
     [JsonPropertyName("pumpSerial")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? PumpSerial { get; set; }
 
     [JsonPropertyName("pumpType")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? PumpType { get; set; }
 
     [JsonPropertyName("endId")]
@@ -807,12 +1041,19 @@ public class Treatment : ProcessableDocumentBase
     public bool? IsBasalInsulin { get; set; }
 
     [JsonPropertyName("bolusCalculatorResult")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? BolusCalculatorResult { get; set; }
 
+    /// <summary>
+    /// In milliseconds. AAPS sends one with no end as the largest long, which comes back from Nightscout rounded past it;
+    /// that one reads as missing rather than refuse the treatment.
+    /// </summary>
     [JsonPropertyName("originalDuration")]
-    public int? OriginalDuration { get; set; }
+    [JsonConverter(typeof(FlexibleNullableLongConverter))]
+    public long? OriginalDuration { get; set; }
 
     [JsonPropertyName("originalProfileName")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? OriginalProfileName { get; set; }
 
     [JsonPropertyName("originalPercentage")]
@@ -822,6 +1063,7 @@ public class Treatment : ProcessableDocumentBase
     public int? OriginalTimeshift { get; set; }
 
     [JsonPropertyName("originalCustomizedName")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? OriginalCustomizedName { get; set; }
 
     [JsonPropertyName("originalEnd")]
@@ -835,21 +1077,69 @@ public class Treatment : ProcessableDocumentBase
     [JsonExtensionData]
     public Dictionary<string, object>? AdditionalProperties { get; set; }
 
-    /// <remarks>Also the client ids <see cref="TreatmentClientId.TextIds"/> reads, which are stored and served.</remarks>
-    public override Dictionary<string, string?> GetSanitizableFields()
-    {
-        var fields = base.GetSanitizableFields();
-        foreach (var (field, text) in TreatmentClientId.TextIds(this))
-            fields[field] = text;
-        return fields;
-    }
+    /// <summary>Whether the record this is read from keeps the fields <see cref="UploadedRest"/> describes.</summary>
+    [JsonIgnore]
+    public bool KeepsUploadedRest { get; set; }
 
-    /// <inheritdoc />
-    public override void SetSanitizedField(string fieldName, string? sanitizedValue)
-    {
-        if (!TreatmentClientId.SetTextId(this, fieldName, sanitizedValue))
-            base.SetSanitizedField(fieldName, sanitizedValue);
-    }
+    /// <summary>
+    /// Whether it goes only to a document upstream holds under its own legacy id: not to another app's document of the
+    /// same dose, which any other edit goes to, and not as a new one.
+    /// </summary>
+    [JsonIgnore]
+    public bool StaysUnderItsId { get; set; }
+
+    /// <summary>
+    /// Whether the record this is read from does not know its <see cref="Duration"/>: it was stored before Nocturne kept
+    /// one of its kind, and no edit gave it one or took one away. It is served 0, which may not be true.
+    /// </summary>
+    [JsonIgnore]
+    public bool DurationIsNotKept { get; set; }
+
+    /// <summary>
+    /// Whether the write this is sent for took its extended part away (<see cref="ExtendedBolusPart"/>), so the length and
+    /// the split the document upstream still has are not lost ones.
+    /// </summary>
+    [JsonIgnore]
+    public bool ExtendedPartIsTakenAway { get; set; }
+
+    /// <summary>
+    /// True when <see cref="Carbs"/> is left out because a person deleted the carbs, while the calculation this is read
+    /// from still holds the amount it was given, so an edit that states none does not erase it there.
+    /// </summary>
+    [JsonIgnore]
+    public bool CarbsAreTakenAway { get; set; }
+
+    /// <summary>
+    /// Whether the treatment was read, to be edited, without carbs stored with its bolus that reads show another source's
+    /// copy of. A write of it leaves those: whoever changed it was not shown them. Never on the wire.
+    /// </summary>
+    [JsonIgnore]
+    public bool LeavesHiddenCarbs { get; set; }
+
+    /// <summary>
+    /// Whether it was put together from a dose and the exercise, fingerstick or other event stored beside it, to be
+    /// changed in part. What it holds of the dose is then written even alone, which an upload of that event type is not.
+    /// </summary>
+    [JsonIgnore]
+    public bool HasDoseBeside { get; set; }
+
+    /// <summary>
+    /// Whether it is served from a bolus and carbs that are not one record of one writer: they have ids of their own,
+    /// or a connector other than the Nightscout one stored either.
+    /// </summary>
+    [JsonIgnore]
+    public bool JoinsRecords { get; set; }
+
+    /// <summary>The stored rows whose content it carries upstream, or null when its sender does not say.</summary>
+    [JsonIgnore]
+    public IReadOnlyCollection<Guid>? CarriedRows { get; set; }
+
+    /// <summary>
+    /// Whether it is one half of a meal whose other half has the same legacy id and does not go upstream, so what is
+    /// sent is of its own record (<see cref="RecordId"/>) and not of the legacy id.
+    /// </summary>
+    [JsonIgnore]
+    public bool IsHalfOfItsId { get; set; }
 
     /// <summary>
     /// Snapshot of insulin pharmacokinetic properties at treatment delivery time.

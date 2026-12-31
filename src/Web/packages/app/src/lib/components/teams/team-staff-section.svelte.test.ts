@@ -64,43 +64,52 @@ describe("TeamStaffSection", () => {
   });
 
   it("offers an invite from the empty state", async () => {
-    render(TeamStaffSection, props({ staff: [] }));
+    await render(TeamStaffSection, props({ staff: [] }));
 
-    await expect.element(page.getByRole("heading", { name: "This team has no staff" })).toBeVisible();
+    await expect
+      .element(page.getByRole("heading", { name: "This team has no staff" }))
+      .toBeVisible();
     await page.getByRole("button", { name: "Invite a staff member" }).click();
     expect(onInvite).toHaveBeenCalledOnce();
   });
 
   it("shows each staff member's narrowing, reach and groups", async () => {
-    render(
+    await render(
       TeamStaffSection,
       props({
         staff: [staffMember({ narrowing: { roleCeilingSlug: "viewer", limitTo24Hours: true } })],
         groups: [{ id: "g1", name: "Cabin 4", staff: [{ subjectId: jo }], people: [] }],
-      }),
+      })
     );
 
     await expect.element(page.getByText(/No more than the role Viewer/)).toBeVisible();
     await expect.element(page.getByText(/Approved at 2 sites\./)).toBeVisible();
     await expect.element(page.getByText(/Waits for approval at 1 site\./)).toBeVisible();
-    await expect.element(page.getByRole("list", { name: "Groups of Jo" })).toHaveTextContent("Cabin 4");
+    await expect
+      .element(page.getByRole("list", { name: "Groups of Jo" }))
+      .toMatchTextContent("Cabin 4");
   });
 
   it("says a staff member in no group sees no one when the team narrows to groups", async () => {
-    render(TeamStaffSection, props({ narrowsToGroups: true, staff: [staffMember({ inNoGroup: true })] }));
+    await render(
+      TeamStaffSection,
+      props({ narrowsToGroups: true, staff: [staffMember({ inNoGroup: true })] })
+    );
 
-    await expect.element(page.getByText(/In no group\. Sees no one through the team\./)).toBeVisible();
+    await expect
+      .element(page.getByText(/In no group\. Sees no one through the team\./))
+      .toBeVisible();
   });
 
   it("marks a staff member whose access ended", async () => {
-    render(TeamStaffSection, props({ staff: [staffMember({ hasEnded: true })] }));
+    await render(TeamStaffSection, props({ staff: [staffMember({ hasEnded: true })] }));
 
     await expect.element(page.getByText("Access ended", { exact: true })).toBeVisible();
     expect(page.getByText(/Approved at/).elements()).toHaveLength(0);
   });
 
   it("edits a staff member in place and saves the narrowing", async () => {
-    render(TeamStaffSection, props());
+    await render(TeamStaffSection, props());
 
     await page.getByRole("button", { name: "Edit Jo" }).click();
     const form = page.getByRole("form", { name: "Change the access of Jo" });
@@ -113,7 +122,7 @@ describe("TeamStaffSection", () => {
         teamId,
         subjectId: jo,
         request: { roleCeilingSlug: undefined, limitTo24Hours: true, endsAt: undefined },
-      }),
+      })
     );
     await expect.element(form).not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: "Edit Jo" })).toHaveFocus();
@@ -121,31 +130,35 @@ describe("TeamStaffSection", () => {
 
   it("keeps the form open with the reason when saving fails", async () => {
     mocks.updateStaff.mockRejectedValue({ status: 500, body: {} });
-    render(TeamStaffSection, props());
+    await render(TeamStaffSection, props());
 
     await page.getByRole("button", { name: "Edit Jo" }).click();
     await page.getByRole("button", { name: "Save" }).click();
 
-    await expect.element(page.getByRole("alert")).toHaveTextContent("Could not save the change. Try again.");
+    await expect
+      .element(page.getByRole("alert"))
+      .toMatchTextContent("Could not save the change. Try again.");
     await expect.element(page.getByRole("form", { name: "Change the access of Jo" })).toBeVisible();
   });
 
   it("removes a staff member only after the confirmation", async () => {
-    render(TeamStaffSection, props());
+    await render(TeamStaffSection, props());
 
     await page.getByRole("button", { name: "Remove Jo" }).click();
-    await expect.element(dialog()).toHaveTextContent("Remove Jo from Clinic?");
+    await expect.element(dialog()).toMatchTextContent("Remove Jo from Clinic?");
     expect(mocks.removeStaff).not.toHaveBeenCalled();
     await dialog().getByRole("button", { name: "Remove staff member" }).click();
 
-    await vi.waitFor(() => expect(mocks.removeStaff).toHaveBeenCalledWith({ teamId, subjectId: jo }));
+    await vi.waitFor(() =>
+      expect(mocks.removeStaff).toHaveBeenCalledWith({ teamId, subjectId: jo })
+    );
   });
 
   it("offers a search from eleven staff", async () => {
     const many = Array.from({ length: 11 }, (_, i) =>
-      staffMember({ subjectId: `s${i}`, displayName: i === 0 ? "Robin" : `Member ${i}` }),
+      staffMember({ subjectId: `s${i}`, displayName: i === 0 ? "Robin" : `Member ${i}` })
     );
-    render(TeamStaffSection, props({ staff: many }));
+    await render(TeamStaffSection, props({ staff: many }));
 
     await page.getByLabelText("Search staff").fill("rob");
 
@@ -160,7 +173,7 @@ describe("TeamManagersSection", () => {
   });
 
   it("marks the caller and offers to remove only the others", async () => {
-    render(TeamManagersSection, {
+    await render(TeamManagersSection, {
       teamId,
       teamName: "Clinic",
       managers: [
@@ -176,11 +189,18 @@ describe("TeamManagersSection", () => {
     await page.getByRole("button", { name: "Remove Kim" }).click();
     await dialog().getByRole("button", { name: "Remove manager" }).click();
 
-    await vi.waitFor(() => expect(mocks.removeManager).toHaveBeenCalledWith({ teamId, subjectId: "kim" }));
+    await vi.waitFor(() =>
+      expect(mocks.removeManager).toHaveBeenCalledWith({ teamId, subjectId: "kim" })
+    );
   });
 
   it("lists only names, with no actions, for a member who is not a manager", async () => {
-    render(TeamManagersSection, { teamId, teamName: "Clinic", managerNames: ["Alex", "Kim"], callerId: "jo" });
+    await render(TeamManagersSection, {
+      teamId,
+      teamName: "Clinic",
+      managerNames: ["Alex", "Kim"],
+      callerId: "jo",
+    });
 
     await expect.element(page.getByText("Kim")).toBeVisible();
     expect(page.getByRole("button").elements()).toHaveLength(0);
@@ -193,42 +213,75 @@ describe("StaffReachLine", () => {
   });
 
   it("states the reach and changes it after saying what is lost", async () => {
-    render(StaffReachLine, { teamId, staffReach: "every_person", accessesOutsideGroups: 3 });
+    await render(StaffReachLine, { teamId, staffReach: "every_person", accessesOutsideGroups: 3 });
 
-    await expect.element(page.getByTestId("staff-reach")).toHaveTextContent("Staff see every person the team follows.");
+    await expect
+      .element(page.getByTestId("staff-reach"))
+      .toMatchTextContent("Staff see every person the team follows.");
     await page.getByRole("button", { name: "Change" }).click();
 
     const save = page.getByRole("button", { name: "Change setting" });
     await expect.element(save).toBeDisabled();
     await page.getByText("Staff see only the people in their groups", { exact: true }).click();
     await expect
-      .element(page.getByText("Staff lose 3 accesses through the team to people that they are not in a group with."))
+      .element(
+        page.getByText(
+          "Staff lose 3 accesses through the team to people that they are not in a group with."
+        )
+      )
       .toBeVisible();
     await save.click();
 
     await vi.waitFor(() =>
-      expect(mocks.setStaffReach).toHaveBeenCalledWith({ teamId, request: { staffReach: "their_groups" } }),
+      expect(mocks.setStaffReach).toHaveBeenCalledWith({
+        teamId,
+        request: { staffReach: "their_groups" },
+      })
     );
     await expect.element(save).not.toBeInTheDocument();
   });
 
   it("says no one loses access when nothing is outside the groups", async () => {
-    render(StaffReachLine, { teamId, staffReach: "every_person", accessesOutsideGroups: 0 });
+    await render(StaffReachLine, { teamId, staffReach: "every_person", accessesOutsideGroups: 0 });
 
     await page.getByRole("button", { name: "Change" }).click();
     await page.getByText("Staff see only the people in their groups", { exact: true }).click();
 
-    await expect.element(page.getByText("No staff member loses access through the team now.")).toBeVisible();
+    await expect
+      .element(page.getByText("No staff member loses access through the team now."))
+      .toBeVisible();
   });
 
   it("keeps the dialog open with the reason when the change fails", async () => {
     mocks.setStaffReach.mockRejectedValue({ status: 500, body: {} });
-    render(StaffReachLine, { teamId, staffReach: "their_groups", accessesOutsideGroups: 0 });
+    await render(StaffReachLine, { teamId, staffReach: "their_groups", accessesOutsideGroups: 0 });
 
     await page.getByRole("button", { name: "Change" }).click();
     await page.getByText("Staff see every person the team follows", { exact: true }).click();
     await page.getByRole("button", { name: "Change setting" }).click();
 
-    await expect.element(page.getByRole("alert")).toHaveTextContent("Could not change the setting. Try again.");
+    await expect
+      .element(page.getByRole("alert"))
+      .toMatchTextContent("Could not change the setting. Try again.");
+  });
+
+  it("keeps the dialog open with what the person chose when the team changed at the same time", async () => {
+    mocks.setStaffReach.mockRejectedValue({
+      status: 409,
+      body: { message: "English detail", code: "team_changed_meanwhile" },
+    });
+    await render(StaffReachLine, { teamId, staffReach: "every_person", accessesOutsideGroups: 0 });
+
+    await page.getByRole("button", { name: "Change" }).click();
+    const theirGroups = page.getByRole("radio", {
+      name: /Staff see only the people in their groups/,
+    });
+    await theirGroups.click();
+    await page.getByRole("button", { name: "Change setting" }).click();
+
+    await expect
+      .element(page.getByRole("alert"))
+      .toMatchTextContent("The team changed at the same time. Try again.");
+    await expect.element(theirGroups).toBeChecked();
   });
 });

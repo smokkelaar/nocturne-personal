@@ -1,10 +1,10 @@
 /**
  * Stub for @sveltejs/kit in browser test environment.
  *
- * The thrown values mirror the framework's own: an `HttpError` is a plain
- * `{ status, body }` object with no `Error` in its prototype chain, and so is a
- * `Redirect`. A stub that threw an `Error` instead would let a component test
- * pass against a handler that cannot read the rejection in production.
+ * The thrown values mirror the framework's own: an `HttpError` is a plain `{ status, body }` object
+ * with no `Error` in its prototype chain, and so is a `Redirect`. A stub that threw an `Error`
+ * instead would let a component test pass against a handler that cannot read the rejection in
+ * production.
  */
 class HttpError {
   status: number;
@@ -43,6 +43,9 @@ class ActionFailure {
     public data?: unknown
   ) {}
 }
+
+/** Read by `sveltekit-search-params` to pick its SvelteKit 3 navigation options. */
+export const VERSION = "3.0.0";
 
 export function error(
   status: number,
@@ -89,9 +92,7 @@ export function isActionFailure(e: unknown): boolean {
 // so returning here would let a rejected validation fall through to the success path.
 export function invalid(...issues: ({ message: string } | string)[]): never {
   throw new ValidationError(
-    issues.map((issue) =>
-      typeof issue === "string" ? { message: issue } : issue
-    )
+    issues.map((issue) => (typeof issue === "string" ? { message: issue } : issue))
   );
 }
 

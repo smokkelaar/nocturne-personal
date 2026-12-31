@@ -114,6 +114,7 @@ internal sealed class OidcProviderEntityConfiguration : IEntityTypeConfiguration
             .HasDatabaseName("ix_oidc_providers_is_enabled");
 
         entity.Property(e => e.ClaimMappingsJson).HasDefaultValue("{}");
+        entity.Property(e => e.ClientSecretUnreadable).HasDefaultValue(false);
         entity.Property(e => e.IsEnabled).HasDefaultValue(true);
         entity.Property(e => e.DisplayOrder).HasDefaultValue(0);
     }
@@ -203,6 +204,18 @@ internal sealed class TotpStepUpTokenEntityConfiguration : IEntityTypeConfigurat
         // The cleanup sweep deletes by expiry.
         entity.HasIndex(e => e.ExpiresAt);
         entity.HasOne(e => e.Subject).WithMany().HasForeignKey(e => e.SubjectId);
+    }
+}
+
+internal sealed class PendingIdentityLinkEntityConfiguration : IEntityTypeConfiguration<PendingIdentityLinkEntity>
+{
+    public void Configure(EntityTypeBuilder<PendingIdentityLinkEntity> entity)
+    {
+        entity.HasIndex(e => e.SubjectId);
+        // The cleanup sweep deletes by expiry.
+        entity.HasIndex(e => e.ExpiresAt);
+        entity.HasOne(e => e.Subject).WithMany().HasForeignKey(e => e.SubjectId).OnDelete(DeleteBehavior.Cascade);
+        entity.HasOne(e => e.Provider).WithMany().HasForeignKey(e => e.ProviderId).OnDelete(DeleteBehavior.Cascade);
     }
 }
 

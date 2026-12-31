@@ -13,10 +13,9 @@ namespace Nocturne.API.Authorization;
 /// </summary>
 /// <remarks>
 /// The category that matters most here is <see cref="StateSpanCategory.DataExclusion"/>, which
-/// marks a window of glucose readings as not to be counted. No statistic or report filters on it
-/// yet, so every reading still counts; it is still a glucose-integrity record rather than a
-/// treatment annotation, and gating it on the treatments scope would let a treatments-only
-/// credential mark a hypo for exclusion.
+/// marks a window of glucose readings that statistics leave out. It is a glucose-integrity record
+/// rather than a treatment annotation, and gating it on the treatments scope would let a
+/// treatments-only credential take a hypo out of the statistics.
 /// <para>
 /// Connector publishing writes state spans through <c>IStateSpanService</c> directly rather than
 /// through this controller, so it is not gated here — the same carve-out
@@ -26,37 +25,8 @@ namespace Nocturne.API.Authorization;
 /// <seealso cref="ShareDataCategories"/>
 internal static class StateSpanWriteScopeGuard
 {
-    /// <summary>
-    /// The write scope each state-span category belongs to. Chosen from the category the record's
-    /// content belongs to, matching what the equivalent V1/V3 endpoint requires:
-    /// <list type="bullet">
-    /// <item><see cref="StateSpanCategory.PumpMode"/> and
-    /// <see cref="StateSpanCategory.PumpConnectivity"/> describe the pump, so they are the devices
-    /// category — the same category <c>ReservoirReportsController</c> and the pump-snapshot
-    /// surface use.</item>
-    /// <item><see cref="StateSpanCategory.DataExclusion"/> marks glucose readings, so it is the
-    /// glucose category.</item>
-    /// <item><see cref="StateSpanCategory.Override"/>, <see cref="StateSpanCategory.Exercise"/>,
-    /// <see cref="StateSpanCategory.Illness"/>, <see cref="StateSpanCategory.Travel"/> and
-    /// <see cref="StateSpanCategory.TemporaryTarget"/> are the decomposed form of the legacy
-    /// treatment events, which V1 <c>ActivityController</c> and V3 <c>TreatmentsController</c>
-    /// both gate on the treatments scope. <see cref="StateSpanCategory.Motion"/> is a V1 activity
-    /// too.</item>
-    /// </list>
-    /// </summary>
-    public static readonly IReadOnlyDictionary<StateSpanCategory, string> CategoryWriteScopes =
-        new Dictionary<StateSpanCategory, string>
-        {
-            [StateSpanCategory.PumpMode] = Scope.DevicesReadWrite,
-            [StateSpanCategory.PumpConnectivity] = Scope.DevicesReadWrite,
-            [StateSpanCategory.DataExclusion] = Scope.GlucoseReadWrite,
-            [StateSpanCategory.Override] = Scope.TreatmentsReadWrite,
-            [StateSpanCategory.Exercise] = Scope.TreatmentsReadWrite,
-            [StateSpanCategory.Illness] = Scope.TreatmentsReadWrite,
-            [StateSpanCategory.Travel] = Scope.TreatmentsReadWrite,
-            [StateSpanCategory.TemporaryTarget] = Scope.TreatmentsReadWrite,
-            [StateSpanCategory.Motion] = Scope.TreatmentsReadWrite,
-        };
+    /// <inheritdoc cref="StateSpanCategoryScopes.WriteScopes"/>
+    public static IReadOnlyDictionary<StateSpanCategory, string> CategoryWriteScopes => StateSpanCategoryScopes.WriteScopes;
 
     /// <summary>
     /// Returns the write scope required for <paramref name="category"/>. An unmapped category —
@@ -66,6 +36,10 @@ internal static class StateSpanWriteScopeGuard
     /// </summary>
     public static string RequiredWriteScope(StateSpanCategory category) =>
         CategoryWriteScopes.TryGetValue(category, out var scope) ? scope : Scope.FullAccess;
+
+    /// <summary>Every category <paramref name="grantedScopes"/> writes.</summary>
+    public static IReadOnlySet<StateSpanCategory> WritableCategories(IReadOnlySet<string> grantedScopes) =>
+        Enum.GetValues<StateSpanCategory>().Where(c => Scope.Satisfies(grantedScopes, RequiredWriteScope(c))).ToHashSet();
 
     /// <summary>
     /// Returns the first write scope the caller is missing across

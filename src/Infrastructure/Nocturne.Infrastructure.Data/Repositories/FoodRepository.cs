@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Nocturne.Core.Contracts.Audit;
 using Nocturne.Core.Contracts.Events;
 using Nocturne.Core.Contracts.Repositories;
 using Nocturne.Core.Contracts.V4;
@@ -37,13 +38,8 @@ public class FoodRepository : IFoodRepository
         _changes = changes;
     }
 
-    /// <summary>Publishes a committed food write that names no food.</summary>
-    /// <remarks>Uncancellable: the write has committed, so what it made stale must still be cleared.</remarks>
-    private Task ReportWrittenAsync() =>
-        _changes?.PublishAsync(RecordsChanged.Written([typeof(Food)]), CancellationToken.None) ?? Task.CompletedTask;
-
     /// <summary>Publishes the foods a committed write created, updated or deleted.</summary>
-    /// <remarks>Uncancellable, as <see cref="ReportWrittenAsync"/>.</remarks>
+    /// <remarks>Uncancellable, as <see cref="RecordChangePublisherExtensions.PublishWrittenAsync"/>.</remarks>
     private Task PublishAsync(
         WriteOrigin origin,
         IReadOnlyList<Food>? created = null,
@@ -219,6 +215,7 @@ public class FoodRepository : IFoodRepository
         }
 
         var matching = (await query.ToListAsync(cancellationToken))
+            .Until(cancellationToken)
             .Select(FoodMapper.ToDomainModel)
             .Where(f => find.Matches(f));
 
@@ -274,7 +271,10 @@ public class FoodRepository : IFoodRepository
     /// <remarks>
     /// A food that replaces a live one is published as updated; one that restores a deleted food, as created.
     /// A food an erased food's block holds (<see cref="RecreationBlockStore"/>) is not written and is
-    /// answered as given.
+    /// answered as given. A write of the system's own (<see cref="AuditContextExtensions.IsSystemWriter"/>), such
+    /// as a connector's sync, does not restore a food a person deleted, and is answered with <c>isValid: false</c>
+    /// for that food and for a held one. An app's create does restore it, as in Nightscout. Foods of one batch that
+    /// share an id are one food, the last posted: each is answered as that food, and it is published once.
     /// </remarks>
     public async Task<IEnumerable<Food>> CreateFoodAsync(
         IEnumerable<Food> foods,
@@ -286,23 +286,43 @@ public class FoodRepository : IFoodRepository
         var resultEntities = new List<FoodEntity>();
         var replaced = new HashSet<FoodEntity>(ReferenceEqualityComparer.Instance);
         var blocked = new HashSet<FoodEntity>(ReferenceEqualityComparer.Instance);
+        var added = new HashSet<FoodEntity>(ReferenceEqualityComparer.Instance);
         var given = foods.ToList();
         var entities = given.Select(FoodMapper.ToEntity).ToList();
         var held = await HeldAsync(db, entities.Select(e => e.Id), entities.Select(e => e.OriginalId).OfType<string>(), cancellationToken);
+
+        var ofSystem = db.AuditContext.IsSystemWriter();
+
+        var chosen = new Dictionary<Guid, FoodEntity>();
 
         foreach (var (food, entity) in given.Zip(entities))
         {
             // A legacy Mongo _id addresses its row through OriginalId, not the derived key.
             var entityId = entity.Id;
             var originalId = entity.OriginalId;
-            // A deleted food keeps its row and key, so re-creating it restores that row, as a
-            // Nightscout v3 create replaces the deleted document it matches.
-            var existingEntity = await db.Foods.IncludingDeleted().FirstOrDefaultAsync(
-                f => f.Id == entityId || (originalId != null && f.OriginalId == originalId),
-                cancellationToken
-            );
 
-            if (existingEntity != null)
+            // A second Add under one key throws.
+            if (chosen.TryGetValue(entityId, out var earlier))
+            {
+                FoodMapper.UpdateEntity(earlier, food);
+                resultEntities.Add(earlier);
+                continue;
+            }
+
+            // A deleted food keeps its row and key, so an app's create restores that row, as a
+            // Nightscout v3 create replaces the deleted document it matches.
+            var existingEntity = await db.Foods.IncludingDeleted()
+                .Where(f => f.Id == entityId || (originalId != null && f.OriginalId == originalId))
+                .OrderBy(f => f.DeletedAt != null)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            var isHeld = held.Contains(entity.Id.ToString()) || (originalId != null && held.Contains(originalId));
+            if (existingEntity is { DeletedAt: not null } && ofSystem && (isHeld || db.BlocksRecreation(existingEntity)))
+            {
+                blocked.Add(entity);
+                resultEntities.Add(entity);
+            }
+            else if (existingEntity != null)
             {
                 // Through the mapper rather than CurrentValues.SetValues: a row matched on its
                 // OriginalId has its own primary key, and copying the derived one onto it throws.
@@ -312,7 +332,7 @@ public class FoodRepository : IFoodRepository
                 existingEntity.DeletedAt = null;
                 resultEntities.Add(existingEntity);
             }
-            else if (held.Contains(entity.Id.ToString()) || (originalId != null && held.Contains(originalId)))
+            else if (isHeld)
             {
                 blocked.Add(entity);
                 resultEntities.Add(entity);
@@ -320,8 +340,11 @@ public class FoodRepository : IFoodRepository
             else
             {
                 db.Foods.Add(entity);
+                added.Add(entity);
                 resultEntities.Add(entity);
             }
+
+            chosen[entityId] = resultEntities[^1];
         }
 
         await db.SaveChangesAsync(cancellationToken);
@@ -331,10 +354,22 @@ public class FoodRepository : IFoodRepository
         var written = resultEntities.Select(FoodMapper.ToDomainModel).ToList();
         foreach (var (food, row) in given.Zip(written))
             row.DataSource = food.DataSource ?? row.DataSource;
+        if (ofSystem)
+            foreach (var (food, entity) in written.Zip(resultEntities).Where(w => blocked.Contains(w.Second)))
+                food.IsValid = false;
+        foreach (var (food, entity) in written.Zip(resultEntities))
+            food.IsNewHere = added.Contains(entity);
+        var lastCopy = new Dictionary<FoodEntity, int>(ReferenceEqualityComparer.Instance);
+        for (var i = 0; i < resultEntities.Count; i++)
+            lastCopy[resultEntities[i]] = i;
+        var announced = written
+            .Select((food, i) => (Food: food, Entity: resultEntities[i], Index: i))
+            .Where(w => lastCopy[w.Entity] == w.Index)
+            .ToList();
         await PublishAsync(
             origin,
-            created: [.. written.Where((_, i) => !replaced.Contains(resultEntities[i]) && !blocked.Contains(resultEntities[i]))],
-            updated: [.. written.Where((_, i) => replaced.Contains(resultEntities[i]))]);
+            created: [.. announced.Where(a => !replaced.Contains(a.Entity) && !blocked.Contains(a.Entity)).Select(a => a.Food)],
+            updated: [.. announced.Where(a => replaced.Contains(a.Entity)).Select(a => a.Food)]);
 
         return written;
     }
@@ -409,7 +444,7 @@ public class FoodRepository : IFoodRepository
         db.Foods.AddRange(entities);
 
         await db.SaveChangesAsync(cancellationToken);
-        await ReportWrittenAsync();
+        await _changes.PublishWrittenAsync([typeof(Food)]);
 
         return [.. entities.Select(ToHistoryFood)];
     }
@@ -483,6 +518,7 @@ public class FoodRepository : IFoodRepository
 
         await using var db = await _contexts.CreateAsync(cancellationToken);
         var entities = (await db.Foods.ToListAsync(cancellationToken))
+            .Until(cancellationToken)
             .Where(f => query.Matches(FoodMapper.ToDomainModel(f)))
             .ToList();
 
@@ -510,7 +546,7 @@ public class FoodRepository : IFoodRepository
     /// food entries lose the link, favorites go. <c>MutationAuditInterceptor</c> attributes the
     /// delete, which decides whether a connector re-import may restore the food.
     /// </summary>
-    private static Task SoftDeleteAsync(NocturneDbContext db, List<FoodEntity> entities, CancellationToken cancellationToken)
+    internal static Task SoftDeleteAsync(NocturneDbContext db, List<FoodEntity> entities, CancellationToken cancellationToken)
     {
         var ids = entities.Select(f => f.Id).ToList();
 
@@ -560,6 +596,7 @@ public class FoodRepository : IFoodRepository
             return await query.CountAsync(cancellationToken);
 
         return (await query.ToListAsync(cancellationToken))
+            .Until(cancellationToken)
             .Select(FoodMapper.ToDomainModel)
             .LongCount(f => find.Matches(f));
     }

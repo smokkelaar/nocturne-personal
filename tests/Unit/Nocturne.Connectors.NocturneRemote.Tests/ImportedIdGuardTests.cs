@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Reflection;
+using System.Text.Json.Serialization;
 using FluentAssertions;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.V4;
@@ -29,7 +30,7 @@ public class ImportedIdGuardTests
     public static TheoryData<Type> PreparedTypes =>
     [
         typeof(SensorGlucose), typeof(BGCheck), typeof(Bolus), typeof(CarbIntake),
-        typeof(BolusCalculation), typeof(Note), typeof(DeviceEvent),
+        typeof(BolusCalculation), typeof(Note), typeof(DeviceEvent), typeof(TempBasal), typeof(BasalInjection),
     ];
 
     /// <summary>
@@ -57,6 +58,40 @@ public class ImportedIdGuardTests
             "each other id names a row of the remote instance");
     }
 
+    /// <summary>
+    /// One rule clears the insulin id of every record that holds an insulin context, so a type that
+    /// gains one is covered without a case of its own. Their other ids are cleared per type, which the
+    /// guard above holds for the types the connector imports.
+    /// </summary>
+    [Fact]
+    public void EveryRecordThatHoldsAnInsulinContextHasItsPatientInsulinIdCleared()
+    {
+        var holders = typeof(IV4Record).Assembly.GetTypes()
+            .Where(t => t is { IsClass: true, IsAbstract: false } && typeof(IV4Record).IsAssignableFrom(t)
+                && typeof(IInsulinContextHolder).IsAssignableFrom(t) && t.GetConstructor(Type.EmptyTypes) is not null)
+            .ToList();
+        holders.Should().Contain([typeof(Bolus), typeof(BasalInjection), typeof(TempBasal)]);
+
+        foreach (var type in holders)
+        {
+            var record = (IV4Record)Activator.CreateInstance(type)!;
+            ((IInsulinContextHolder)record).InsulinContext = new TreatmentInsulinContext { PatientInsulinId = Guid.CreateVersion7() };
+
+            var prepared = (IInsulinContextHolder)Prepare(type, record);
+
+            prepared.InsulinContext!.PatientInsulinId.Should().BeEmpty("{0} names no insulin of this instance", type.Name);
+        }
+    }
+
+    /// <summary>A record that adds an insulin context must implement the interface the rule above reads.</summary>
+    [Fact]
+    public void EveryRecordWithAnInsulinContextPropertyIsAnInsulinContextHolder() =>
+        typeof(IV4Record).Assembly.GetTypes()
+            .Where(t => t is { IsClass: true, IsAbstract: false } && typeof(IV4Record).IsAssignableFrom(t)
+                && t.GetProperties().Any(p => p.PropertyType == typeof(TreatmentInsulinContext))
+                && !typeof(IInsulinContextHolder).IsAssignableFrom(t))
+            .Should().BeEmpty();
+
     [Theory]
     [MemberData(nameof(UnpreparedTypes))]
     public void AnUnpreparedRecordCarriesNoId(Type type) =>
@@ -75,7 +110,7 @@ public class ImportedIdGuardTests
         var prepared = (IEnumerable)typeof(ImportHelper)
             .GetMethod(nameof(ImportHelper.PrepareForImport))!
             .MakeGenericMethod(type)
-            .Invoke(null, [array])!;
+            .Invoke(null, [array, PatientLinks.None])!;
         return prepared.Cast<object>().Single();
     }
 
@@ -94,9 +129,11 @@ public class ImportedIdGuardTests
                     ? type.GetGenericArguments().LastOrDefault(IsModel)
                     : null;
 
+    /// <summary>Those an answer of the remote instance can set: one ignored by the serializer is never in it.</summary>
     private static IEnumerable<PropertyInfo> Properties(Type type) =>
         type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0);
+            .Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0
+                && p.GetCustomAttribute<JsonIgnoreAttribute>()?.Condition != JsonIgnoreCondition.Always);
 
     /// <summary>The path of every Guid property the type declares, through nested records.</summary>
     private static List<string> IdPaths(Type type, string prefix, HashSet<Type> visiting)

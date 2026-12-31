@@ -15,7 +15,8 @@ public class UpdateBasalInjectionRequest : IV4RecordHeader
     public DateTimeOffset Timestamp { get; set; }
 
     /// <summary>
-    /// UTC offset in minutes at the time of the event, for local-time display.
+    /// UTC offset in minutes at the time of the event. It gives the local day of the injection, which is
+    /// compared with the active dates of the insulin.
     /// </summary>
     public int? UtcOffset { get; set; }
 
@@ -30,23 +31,25 @@ public class UpdateBasalInjectionRequest : IV4RecordHeader
     public string? App { get; set; }
 
     /// <summary>
-    /// Upstream data source identifier; required when <see cref="SyncIdentifier"/> is supplied.
+    /// Upstream data source identifier.
     /// </summary>
     public string? DataSource { get; set; }
-
-    /// <summary>
-    /// Upstream sync identifier for deduplication, paired with <see cref="DataSource"/>.
-    /// </summary>
-    public string? SyncIdentifier { get; set; }
 
     /// <summary>
     /// Optional reference to the <see cref="PatientInsulin"/> used for this injection. When
     /// supplied, the referenced insulin must exist, carry role <c>Basal</c> or <c>Both</c>, and be
     /// active at <see cref="Timestamp"/>; the server resolves it to a
     /// <see cref="TreatmentInsulinContext"/> snapshot at write time and rejects the request with
-    /// <c>400 Bad Request</c> otherwise. When omitted, no insulin is resolved and the record's
+    /// <c>400 Bad Request</c> otherwise. When it is the id in the stored injection's
+    /// <see cref="BasalInjection.InsulinContext"/>, or the empty GUID, the stored snapshot is
+    /// kept instead, and the request is refused only when it moves the injection to a time at which that insulin was
+    /// not active. When omitted, no
+    /// insulin is resolved and the record's
     /// <see cref="BasalInjection.InsulinContext"/> is cleared to <c>null</c> — the shape uploader
     /// clients produce when they know nothing about the patient's insulin catalog.
+    /// The start and end dates of the insulin are local calendar days, and both are included. The day of the injection
+    /// is found with <see cref="UtcOffset"/>, else with the offset in <see cref="Timestamp"/> when it is not zero, else
+    /// with the time zone of the person.
     /// </summary>
     public Guid? PatientInsulinId { get; set; }
 

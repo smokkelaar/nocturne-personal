@@ -1,3 +1,4 @@
+using Nocturne.API.Tests.TestDoubles;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
@@ -9,7 +10,6 @@ using Nocturne.API.Services.Connectors;
 using Nocturne.API.Services.Realtime;
 using Nocturne.Connectors.Core.Interfaces;
 using Nocturne.Connectors.Core.Utilities;
-using Nocturne.Core.Contracts.Audit;
 using Nocturne.Core.Contracts.Connectors;
 using Nocturne.Infrastructure.Data;
 using Nocturne.Infrastructure.Data.Entities;
@@ -38,7 +38,7 @@ public class ConnectorConfigurationDemoSubjectTests : IDisposable
     private readonly SqliteTestDatabase _db;
     private readonly NocturneDbContext _dbContext;
     private readonly Guid _tenantId = Guid.CreateVersion7();
-    private readonly Mock<IAuditContext> _auditContext = new();
+    private readonly TestAuditActor _auditContext = new();
     private readonly ConnectorConfigurationService _service;
 
     public ConnectorConfigurationDemoSubjectTests()
@@ -63,13 +63,15 @@ public class ConnectorConfigurationDemoSubjectTests : IDisposable
             .Returns<Dictionary<string, string>>(d => d);
 
         _service = new ConnectorConfigurationService(
-            new ConnectorConfigurationRepository(_dbContext.AsFactory()),
-            new SubjectRepository(_dbContext.AsFactory(), AccountLinkRoutes.Off),
+            new ConnectorConfigurationRepository(_dbContext.AsFactory(), time: TimeProvider.System),
+            new SubjectRepository(_dbContext.AsFactory(), AccountLinkRoutes.Off, time: TimeProvider.System),
             new OAuthGrantRepository(_dbContext.AsFactory()),
             encryption.Object,
             Mock.Of<ISignalRBroadcastService>(),
-            _auditContext.Object,
+            _auditContext,
             new ConfigurationBuilder().Build(),
+            FixedOnlySite.Yes,
+            NoPrivateOrigins.Instance,
             Mock.Of<IHostEnvironment>(),
             Enumerable.Empty<IConnectorCacheInvalidator>(),
             TimeProvider.System,
@@ -150,21 +152,29 @@ public class ConnectorConfigurationDemoSubjectTests : IDisposable
         {
             (nameof(IConnectorConfigurationService.SaveConfigurationAsync),
                 () => _service.SaveConfigurationAsync(ConnectorName, CareLinkAccount("a@b.c", "AU"))),
+            (nameof(IConnectorConfigurationService.SaveConfigurationUnchangedAsync),
+                () => _service.SaveConfigurationUnchangedAsync(ConnectorName, CareLinkAccount("a@b.c", "AU"), read: null, modifiedBy: null, carried: null, approvedOrigins: null, default)),
+            (nameof(IConnectorConfigurationService.SaveConfigurationWithSecretsAsync),
+                () => _service.SaveConfigurationWithSecretsAsync(ConnectorName, CareLinkAccount("a@b.c", "AU"),
+                    new Dictionary<string, string> { ["T"] = "v" }, modifiedBy: null)),
             (nameof(IConnectorConfigurationService.SaveSecretsAsync),
                 async () => await _service.SaveSecretsAsync(ConnectorName, new Dictionary<string, string> { ["T"] = "v" }, modifiedBy: null, saver: null)),
             (nameof(IConnectorConfigurationService.SaveRuntimeSecretsAsync),
-                () => _service.SaveRuntimeSecretsAsync(ConnectorName, new Dictionary<string, string> { ["T"] = "v" })),
+                () => _service.SaveRuntimeSecretsAsync(ConnectorName, new Dictionary<string, string>(), new Dictionary<string, string> { ["T"] = "v" })),
             (nameof(IConnectorConfigurationService.SetActiveAsync),
                 () => _service.SetActiveAsync(ConnectorName, true)),
             (nameof(IConnectorConfigurationService.DeleteConfigurationAsync),
                 () => _service.DeleteConfigurationAsync(ConnectorName)),
+            (nameof(IConnectorConfigurationService.AcceptOtherPersonAsync),
+                () => _service.AcceptOtherPersonAsync(ConnectorName, "patient-2")),
         };
 
         var writeMethodCount = typeof(IConnectorConfigurationService)
             .GetMethods()
             .Count(m => m.Name.StartsWith("Save", StringComparison.Ordinal)
                         || m.Name.StartsWith("Set", StringComparison.Ordinal)
-                        || m.Name.StartsWith("Delete", StringComparison.Ordinal));
+                        || m.Name.StartsWith("Delete", StringComparison.Ordinal)
+                        || m.Name.StartsWith("Accept", StringComparison.Ordinal));
 
         writes.Should().HaveCount(writeMethodCount,
             "a write method was added to IConnectorConfigurationService without being guarded here");
@@ -193,7 +203,7 @@ public class ConnectorConfigurationDemoSubjectTests : IDisposable
     public async Task SaveConfiguration_IsAllowedWhenThereIsNoSubject()
     {
         // Instance-key and background callers carry no subject and are not demo visitors.
-        _auditContext.Setup(a => a.SubjectId).Returns((Guid?)null);
+        _auditContext.SubjectId = null;
 
         await _service.SaveConfigurationAsync(
             ConnectorName, CareLinkAccount("service@example.com", "AU"), "service");
@@ -212,7 +222,7 @@ public class ConnectorConfigurationDemoSubjectTests : IDisposable
         };
         _dbContext.Subjects.Add(subject);
         _dbContext.SaveChanges();
-        _auditContext.Setup(a => a.SubjectId).Returns(subject.Id);
+        _auditContext.SubjectId = subject.Id;
     }
 
     private static JsonDocument CareLinkAccount(string username, string country) =>

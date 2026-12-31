@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
@@ -15,6 +16,7 @@ using Nocturne.Connectors.Core.Models;
 using Nocturne.Connectors.GoogleHealth.Services;
 using Nocturne.Core.Contracts.Connectors;
 using Nocturne.Core.Contracts.Health;
+using Nocturne.Core.Models.V4;
 using Npgsql;
 
 namespace Nocturne.API.Tests.Services.ConnectorPublishing;
@@ -191,7 +193,9 @@ public class ConnectorStoreFailuresTests
             Failing<ITreatmentPublisher>.Of(failure),
             Failing<IDevicePublisher>.Of(failure),
             Failing<IMetadataPublisher>.Of(failure),
+            Failing<ICopiedRecords>.Of(failure),
             Failing<IConnectorStateStore>.Of(failure),
+            Failing<IUnreadRecordKeeper>.Of(failure),
             new PublishSkipTally());
 
         var handed = new (Type Store, object Held)[]
@@ -200,13 +204,15 @@ public class ConnectorStoreFailuresTests
             (typeof(ITreatmentPublisher), publisher.Treatments),
             (typeof(IDevicePublisher), publisher.Device),
             (typeof(IMetadataPublisher), publisher.Metadata),
+            (typeof(ICopiedRecords), publisher.Copied),
             (typeof(IConnectorStateStore), publisher.State),
+            (typeof(IUnreadRecordKeeper), publisher.Unread),
         };
 
         foreach (var (store, held) in handed)
         foreach (var method in store.GetMethods())
         {
-            var raised = await Raised(held, method);
+            var raised = await Raised(held, method.IsGenericMethodDefinition ? method.MakeGenericMethod(typeof(Bolus)) : method);
 
             raised.Should().BeOfType<ConnectorStoreUnavailableException>($"{store.Name}.{method.Name} is held by the connector");
             raised!.InnerException.Should().BeSameAs(failure);
@@ -246,8 +252,8 @@ public class ConnectorStoreFailuresTests
         var connector = scope.ServiceProvider.GetRequiredKeyedService<IConnectorConfigurationService>(ConnectorServiceKeys.Configuration);
         var api = scope.ServiceProvider.GetRequiredService<IConnectorConfigurationService>();
 
-        var held = () => connector.SaveRuntimeSecretsAsync("MyFitnessPal", []);
-        var raw = () => api.SaveRuntimeSecretsAsync("MyFitnessPal", []);
+        var held = () => connector.SaveRuntimeSecretsAsync("MyFitnessPal", new Dictionary<string, string>(), []);
+        var raw = () => api.SaveRuntimeSecretsAsync("MyFitnessPal", new Dictionary<string, string>(), []);
 
         (await held.Should().ThrowAsync<ConnectorStoreUnavailableException>()).Which.InnerException.Should().BeSameAs(failure);
         (await raw.Should().ThrowAsync<DbUpdateException>()).Which.Should().BeSameAs(failure);
@@ -267,9 +273,24 @@ public class ConnectorStoreFailuresTests
         using var scope = provider.CreateScope();
 
         var connector = scope.ServiceProvider.GetRequiredKeyedService<IConnectorConfigurationService>(ConnectorServiceKeys.Configuration);
-        var held = () => connector.SaveRuntimeSecretsAsync("MyFitnessPal", []);
+        var held = () => connector.SaveRuntimeSecretsAsync("MyFitnessPal", new Dictionary<string, string>(), []);
 
         (await held.Should().ThrowAsync<ConnectorStoreUnavailableException>()).Which.InnerException.Should().BeSameAs(failure);
+    }
+
+    [Fact]
+    public void The_configuration_guard_is_the_scopes_configuration_service()
+    {
+        var services = new ServiceCollection();
+        services.AddConnectorInfrastructure(new ConfigurationBuilder().Build());
+        services.RemoveAll<IConnectorConfigurationService>();
+        services.AddScoped<IConnectorConfigurationService>(_ =>
+            (ConnectorConfigurationService)RuntimeHelpers.GetUninitializedObject(typeof(ConnectorConfigurationService)));
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+
+        scope.ServiceProvider.GetRequiredService<IConnectorConfigurationGuard>()
+            .Should().BeSameAs(scope.ServiceProvider.GetRequiredService<IConnectorConfigurationService>());
     }
 
     /// <summary>Built by the loader and the verifier from the view they hold; never resolved from the container.</summary>

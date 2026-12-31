@@ -6,11 +6,17 @@
   import SettingsEvidenceBody from "#lib/components/reports/loop-analysis/SettingsEvidenceBody.svelte";
 
   const analysis = getLoopAnalysis();
-  const resource = contextResource(() => getSettingsEvidence(analysis.query), { errorTitle: "Cannot load the settings evidence" });
+  const read = analysis.sent.over("getSettingsEvidence", getSettingsEvidence);
+  const resource = contextResource(() => read(analysis.query), {
+    errorTitle: "Cannot load the settings evidence",
+  });
 </script>
 
 {#if resource.current}
-  <SettingsEvidenceBody response={resource.current} sensitivityHref={analysis.path("loop-health", "sensitivity")} />
+  <SettingsEvidenceBody
+    response={resource.current}
+    sensitivityHref={analysis.path("loop-health", "sensitivity")}
+  />
 {:else}
   <PageBodyLoading />
 {/if}

@@ -30,7 +30,7 @@
   const id = page.params.id ?? "";
 
   const canManage = $derived(
-    satisfiesScope(page.data.effectivePermissions ?? [], "sharing.manage"),
+    satisfiesScope(page.data.effectivePermissions ?? [], "sharing.manage")
   );
 
   // `?embed=1` hosts this page inside the desktop companion's floating window, where the in-app
@@ -83,10 +83,7 @@
   /** The API said the face does not exist when the page loaded; it is asked for again each minute. */
   let notFoundAtLoad = $state(false);
   let loadTimer: ReturnType<typeof setTimeout> | null = null;
-  /**
-   * The page is gone: a read still in flight neither writes state nor schedules
-   * another try.
-   */
+  /** The page is gone: a read still in flight neither writes state nor schedules another try. */
   let disposed = false;
 
   /** A failed read stays in the query's cache, so a read after one asks the API again. */
@@ -109,7 +106,7 @@
         notFoundAtLoad = false;
         loadFailed = false;
         clockConfig = clockFace.config ?? null;
-        if (!clockConfig) error = "Clock face has no configuration";
+        if (!clockConfig) error = "This clock has no layout. Ask its owner to save it again.";
         loading = false;
       })
       .catch((err: unknown) => {
@@ -145,16 +142,19 @@
 
 <!-- In the companion's transparent overlay window (`?embed=1`), clear the page background so the
      desktop shows through behind the clock face. -->
-<svelte:body class:embed-transparent={embed}></svelte:body>
+<svelte:body class:embed-transparent={embed} />
 
 <svelte:window
   onpointerdown={reveal.pointerdown}
   onpointermove={reveal.pointermove}
   onkeydown={reveal.keydown}
-></svelte:window>
+/>
 
 {#if notFoundAtLoad || clockStore.missing}
-  <div class="fixed inset-0 flex flex-col items-center justify-center gap-4 bg-black p-6 text-center text-white" data-testid="clock-missing">
+  <div
+    class="fixed inset-0 flex flex-col items-center justify-center gap-4 bg-black p-6 text-center text-white"
+    data-testid="clock-missing"
+  >
     <ClockIcon class="size-12 text-white/30" />
     <p class="text-lg">This clock cannot be found.</p>
     <p class="max-w-md text-sm text-white/70">
@@ -176,23 +176,18 @@
     <ClockIcon class="size-12 text-white/30" />
     <p class="text-lg">{error}</p>
 
-    <Button
-      variant="outline"
-      onclick={() => goto(resolve('clock'))}
-    >
+    <Button variant="outline" onclick={() => goto(resolve("clock"))}>
       <ArrowLeft class="mr-2 size-4" />
-      Back to clock faces
+      Back to Clock
     </Button>
   </div>
 {:else if clockConfig}
   {#if !embed}
-  <!-- Navigation overlay: shows on hover, or for a few seconds after a tap. -->
-  <RevealableOverlay {reveal} data-testid="clock-nav">
-      <Button
-        variant="overlay"
-        size="sm"
-        onclick={() => goto(resolve('clock'))}
-      ><ArrowLeft class="size-4" />Back</Button>
+    <!-- Navigation overlay: shows on hover, or for a few seconds after a tap. -->
+    <RevealableOverlay {reveal} data-testid="clock-nav">
+      <Button variant="overlay" size="sm" onclick={() => goto(resolve("clock"))}>
+        <ArrowLeft class="size-4" />Back
+      </Button>
 
       <div class="flex flex-wrap items-center justify-end gap-2">
         <ClockScreenControls
@@ -203,19 +198,17 @@
           onSoundOff={() => sound.disable()}
         />
         {#if demoMode}
-        <Badge variant="overlay">
-          Demo mode
-        </Badge>
+          <Badge variant="overlay">Demo mode</Badge>
         {/if}
         {#if canManage}
           <Button
             variant="overlay"
             size="sm"
             onclick={() => goto(resolve("/(authenticated)/clock/config/[id]", { id }))}
-        >
-          <Settings class="size-4" />
-          Edit
-        </Button>
+          >
+            <Settings class="size-4" />
+            Edit
+          </Button>
         {/if}
       </div>
     </RevealableOverlay>
@@ -235,15 +228,21 @@
     <ClockAlertBand
       alerts={clockStore.alerts}
       now={currentTime.getTime()}
-      onSeen={clockConfig.settings?.allowMarkSeen
-        ? (excursionId) => clockStore.markSeen(excursionId)
-        : undefined}
-      onAcknowledge={clockConfig.settings?.allowAcknowledge
-        ? (excursionId) => clockStore.acknowledge(excursionId)
-        : undefined}
-      onSnooze={clockConfig.settings?.allowSnooze
-        ? (excursionId, minutes) => clockStore.snooze(excursionId, minutes)
-        : undefined}
+      onSeen={
+        clockConfig.settings?.allowMarkSeen
+          ? (excursionId) => clockStore.markSeen(excursionId)
+          : undefined
+      }
+      onAcknowledge={
+        clockConfig.settings?.allowAcknowledge
+          ? (excursionId) => clockStore.acknowledge(excursionId)
+          : undefined
+      }
+      onSnooze={
+        clockConfig.settings?.allowSnooze
+          ? (excursionId, minutes) => clockStore.snooze(excursionId, minutes)
+          : undefined
+      }
     />
   </ClockScreen>
 {/if}

@@ -1,12 +1,18 @@
-using Nocturne.API.Tests.Infrastructure;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Nocturne.API.Services.Audit;
+using Nocturne.API.Services.Profiles;
 using Nocturne.API.Services.V4;
+using Nocturne.API.Tests.Infrastructure;
+using Nocturne.API.Tests.TestDoubles;
 using Nocturne.Core.Contracts.Profiles;
+using Nocturne.Core.Contracts.Treatments;
 using Nocturne.Core.Contracts.V4;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models.V4;
+using Nocturne.Tests.Shared.Logging;
 
 namespace Nocturne.API.Tests.Services.V4;
 
@@ -85,6 +91,65 @@ public class ProfileDecomposerTests
             .ToList();
 
         rows.Should().HaveCount(2).And.AllSatisfy(r => r.IsAPNSProduction.Should().Be(isApnsProduction));
+    }
+
+    [Fact]
+    public void EveryMapper_StampsTheConnectorThatPublishedTheProfile_AndLeavesDeviceAsEnteredBy()
+    {
+        var profile = BuildProfile(stores: ["Default"]);
+        profile.EnteredBy = "Glooko";
+        profile.PublishedBy("glooko-connector");
+        var data = profile.Store["Default"];
+
+        var rows = new Nocturne.Core.Models.V4.V4RecordBase[]
+        {
+            ProfileDecomposer.MapToTherapySettings(profile, data, "Default", "doc:Default", false, null),
+            ProfileDecomposer.MapToBasalSchedule(profile, data, "Default", "doc:Default", null),
+            ProfileDecomposer.MapToCarbRatioSchedule(profile, data, "Default", "doc:Default", null),
+            ProfileDecomposer.MapToSensitivitySchedule(profile, data, "Default", "doc:Default", null),
+            ProfileDecomposer.MapToTargetRangeSchedule(profile, data, "Default", "doc:Default", null),
+        };
+
+        rows.Should().HaveCount(5).And.AllSatisfy(r =>
+        {
+            r.DataSource.Should().Be("glooko-connector");
+            r.Device.Should().Be("Glooko");
+            r.LegacyId.Should().Be("doc:Default");
+        });
+    }
+
+    [Fact]
+    public void AProfileWithNoSource_StoresNoSource()
+    {
+        var profile = BuildProfile(stores: ["Default"]);
+        profile.EnteredBy = "Loop";
+
+        ProfileDecomposer.MapToBasalSchedule(profile, profile.Store["Default"], "Default", "doc:Default", null)
+            .DataSource.Should().BeNull();
+    }
+
+    [Fact]
+    public void ADataSourceInAJsonBody_IsNotReadIntoTheProfile()
+    {
+        var profile = System.Text.Json.JsonSerializer.Deserialize<Profile>(
+            """{"defaultProfile":"Default","data_source":"glooko-connector","store":{}}""")!;
+
+        profile.DataSource.Should().BeNull();
+        profile.ExtensionData.Should().BeNull("the key is reserved, not captured as an extra field");
+        ProfileUploaderFields.IsReserved("data_source").Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(15, 15)]
+    [InlineData(null, 0)]
+    public void MapToTherapySettings_StoresTheDelayTheUploadSaid_AndZeroForOneItCouldNotRead(int? uploaded, int stored)
+    {
+        var profile = BuildProfile(stores: ["Default"]);
+        var data = profile.Store["Default"];
+        data.Delay = uploaded;
+
+        ProfileDecomposer.MapToTherapySettings(profile, data, "Default", "profile1:Default", false, null)
+            .Delay.Should().Be(stored);
     }
 
     [Fact]
@@ -464,6 +529,176 @@ public class ProfileDecomposerTests
         repos.SetDefaultCalls.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task DecomposeBatchAsync_ForAnOlderDocumentWhoseDefaultNamesNoStore_KeepsTheStoredFlagWithoutKnowingWhenItWasChosen()
+    {
+        var repos = new Repositories(storedSettings:
+        [
+            new TherapySettings
+            {
+                LegacyId = "older:Weekend", ProfileName = "Weekend", IsDefault = true,
+                Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(1700000000000).UtcDateTime,
+            },
+            new TherapySettings
+            {
+                LegacyId = "newer:Night", ProfileName = "Night",
+                Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(1700000600000).UtcDateTime,
+            },
+        ]);
+
+        await repos.Decomposer.DecomposeBatchAsync([
+            BuildProfile(id: "older", stores: ["Default", "Weekend"], mills: 1700000000000, defaultProfile: "Missing")], WriteOrigin.Live);
+
+        WrittenDefaults(repos).Select(t => t.LegacyId).Should().Equal(["older:Weekend"]);
+        repos.SetDefaultCalls.Should().BeEmpty();
+    }
+
+    private static TherapySettings StoredDefault(string legacyId, long mills) => new()
+    {
+        LegacyId = legacyId, ProfileName = legacyId.Split(':')[1], IsDefault = true,
+        Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(mills).UtcDateTime,
+    };
+
+    [Fact]
+    public async Task DecomposeBatchAsync_ADocumentEveryStoreOfWhichWasRefused_IsReportedAndLeavesTheStoredDefault()
+    {
+        var repos = new Repositories(
+            storedSettings: [StoredDefault("older:Default", 1700000000000)],
+            refusedLegacyIds: ["deleted:Default"]);
+        var deleted = BuildProfile(id: "deleted", mills: 1700000600000);
+
+        var result = await repos.Decomposer.DecomposeBatchAsync([deleted], WriteOrigin.Live);
+
+        result.Refused.Should().ContainSingle().Which.Should().BeSameAs(deleted);
+        result.SkippedDeleted.Should().Be(1);
+        repos.SetDefaultCalls.Should().BeEmpty("a document nothing of which was written cannot take the default over");
+    }
+
+    [Fact]
+    public async Task DecomposeBatchAsync_ADocumentWithNoLiveRowThatItsUserDeleted_IsRefusedWholeWhateverStoresItSends()
+    {
+        var repos = new Repositories(
+            storedSettings: [StoredDefault("older:Default", 1700000000000)],
+            userDeletedDocuments: ["deleted"]);
+        var deleted = BuildProfile(id: "deleted", mills: 1700000600000, stores: ["Default", "Extra"]);
+        var kept = BuildProfile(id: "kept", mills: 1700000300000);
+
+        var result = await repos.Decomposer.DecomposeBatchAsync([deleted, kept], WriteOrigin.Live);
+
+        result.Refused.Should().ContainSingle().Which.Should().BeSameAs(deleted);
+        result.SkippedDeleted.Should().Be(2);
+        repos.Written.OfType<TherapySettings>().Select(r => r.LegacyId).Should().Equal(["kept:Default"]);
+        repos.UserDeletedAsked.Should().ContainSingle().Which.Should().BeEquivalentTo(["deleted", "kept"]);
+    }
+
+    [Fact]
+    public async Task DecomposeBatchAsync_ADocumentWithALiveRow_IsNotAskedAboutAndIsWritten()
+    {
+        var repos = new Repositories(storedDocuments: ["profile1"], userDeletedDocuments: ["profile1"]);
+        var profile = BuildProfile(id: "profile1");
+
+        var result = await repos.Decomposer.DecomposeBatchAsync([profile], WriteOrigin.Live);
+
+        result.Refused.Should().BeEmpty();
+        repos.UserDeletedAsked.Should().BeEmpty("a document with a live row is never refused whole");
+        repos.Written.OfType<TherapySettings>().Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task DecomposeBatchAsync_ARefusedNewestDocument_LeavesTheDefaultToTheNewestOneWritten()
+    {
+        var repos = new Repositories(refusedLegacyIds: ["deleted:Default"]);
+        var kept = BuildProfile(id: "kept", mills: 1700000000000);
+        var deleted = BuildProfile(id: "deleted", mills: 1700000600000);
+
+        var result = await repos.Decomposer.DecomposeBatchAsync([kept, deleted], WriteOrigin.Live);
+
+        result.Refused.Should().ContainSingle().Which.Should().BeSameAs(deleted);
+        var flagged = WrittenDefaults(repos).Should().ContainSingle().Subject;
+        flagged.LegacyId.Should().Be("kept:Default");
+        repos.SetDefaultCalls.Should().Equal([flagged.Id]);
+    }
+
+    [Fact]
+    public async Task DecomposeBatchAsync_ADocumentWithSomeStoresRefused_IsWrittenAndClaimsThroughTheStoresWritten()
+    {
+        var repos = new Repositories(refusedLegacyIds: ["mixed:Weekend"]);
+        var mixed = BuildProfile(id: "mixed", stores: ["Default", "Weekend"]);
+
+        var result = await repos.Decomposer.DecomposeBatchAsync([mixed], WriteOrigin.Live);
+
+        result.Refused.Should().BeEmpty();
+        var flagged = WrittenDefaults(repos).Should().ContainSingle().Subject;
+        flagged.LegacyId.Should().Be("mixed:Default");
+        repos.SetDefaultCalls.Should().Equal([flagged.Id]);
+    }
+
+    [Fact]
+    public async Task DecomposeBatchAsync_ADocumentWhoseDefaultStoreWasRefused_LeavesTheStoredDefaultAsItWas()
+    {
+        var repos = new Repositories(refusedLegacyIds: ["mixed:Default"]);
+        var mixed = BuildProfile(id: "mixed", stores: ["Default", "Weekend"]);
+
+        var result = await repos.Decomposer.DecomposeBatchAsync([mixed], WriteOrigin.Live);
+
+        result.Refused.Should().BeEmpty();
+        repos.Written.OfType<TherapySettings>().Select(t => t.LegacyId).Should().Equal(["mixed:Weekend"]);
+        repos.SetDefaultCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task DecomposeBatchAsync_ADefaultThatIsAProfileSwitchSnapshotStore_LeavesTheStoredDefaultAsItWas()
+    {
+        var repos = new Repositories(storedSettings:
+        [
+            new TherapySettings
+            {
+                LegacyId = "stored:Default", ProfileName = "Default", IsDefault = true,
+                Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(1699999000000).UtcDateTime,
+            },
+        ]);
+        var sent = BuildProfile(id: "sent", stores: ["Default", "Night@@@@@1700000000000"], defaultProfile: "Night@@@@@1700000000000");
+
+        await repos.Decomposer.DecomposeBatchAsync([sent], WriteOrigin.Live);
+
+        repos.SetDefaultCalls.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("sent", true)]
+    [InlineData("sent2", false)]
+    public async Task DecomposeBatchAsync_ADocumentOlderThanTheNewestStoredRow_ClaimsTheDefaultOnlyWhenThatRowIsOfItsOwnDocument(
+        string storedDocument, bool claims)
+    {
+        var repos = new Repositories(storedSettings:
+        [
+            new TherapySettings
+            {
+                LegacyId = storedDocument + ":Default", ProfileName = "Default", IsDefault = true,
+                Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(1700000900000).UtcDateTime,
+            },
+        ]);
+        var sent = BuildProfile(id: "sent", stores: ["Default"], mills: 1700000000000);
+
+        await repos.Decomposer.DecomposeBatchAsync([sent], WriteOrigin.Live);
+
+        repos.SetDefaultCalls.Should().HaveCount(claims ? 1 : 0);
+    }
+
+    [Fact]
+    public async Task DecomposeBatchAsync_ANewerDocumentWhoseDefaultStoreWasRefused_LetsTheOlderOneClaim_AsOneAtATimeDoes()
+    {
+        var repos = new Repositories(refusedLegacyIds: ["newer:Default"]);
+        var older = BuildProfile(id: "older", stores: ["Default"], mills: 1700000000000);
+        var newer = BuildProfile(id: "newer", stores: ["Default", "Weekend"], mills: 1700000600000);
+
+        await repos.Decomposer.DecomposeBatchAsync([older, newer], WriteOrigin.Live);
+
+        var flagged = WrittenDefaults(repos).Should().ContainSingle().Subject;
+        flagged.LegacyId.Should().Be("older:Default");
+        repos.SetDefaultCalls.Should().Equal([flagged.Id]);
+    }
+
     /// <summary>
     /// Migration <c>RepairRawMmolProfiles</c> converts the schedules written before the decomposer
     /// converted mmol stores; the write path must not store them raw again (#2355).
@@ -516,8 +751,10 @@ public class ProfileDecomposerTests
         public Dictionary<Type, bool> PreserveFlags { get; } = [];
         public List<int> Calls { get; } = [];
         public List<Guid?> SetDefaultCalls { get; } = [];
+        public List<IReadOnlyCollection<string>> UserDeletedAsked { get; } = [];
         public Mock<ITempBasalRateReresolver> TempBasalRates { get; } = new();
         public Mock<ILoopClosedLoopStamper> ClosedLoop { get; } = new();
+        public Mock<IProfileMoveStamper> Moves { get; } = MoveStamperTestDeps.Inert();
         private readonly UpsertOutcome _outcome;
 
         public Repositories(
@@ -525,7 +762,12 @@ public class ProfileDecomposerTests
             IReadOnlyCollection<string>? refusedLegacyIds = null,
             Action? onUpsert = null,
             IReadOnlyList<TherapySettings>? storedSettings = null,
-            UpsertOutcome outcome = UpsertOutcome.Created)
+            UpsertOutcome outcome = UpsertOutcome.Created,
+            IRemoteControlRegistrationRepository? registrations = null,
+            IReadOnlyCollection<string>? storedDocuments = null,
+            Func<string, IReadOnlyList<TherapySettings>>? rowsOf = null,
+            ILogger<ProfileDecomposer>? logger = null,
+            IReadOnlyCollection<string>? userDeletedDocuments = null)
         {
             _outcome = outcome;
             var refused = refusedLegacyIds ?? [];
@@ -542,9 +784,21 @@ public class ProfileDecomposerTests
                 .Setup(x => x.GetDefaultsAsync(It.IsAny<CancellationToken>()))
                 .ReturnsAsync(stored.Where(s => s.IsDefault).ToList());
             therapyMock
+                .Setup(x => x.GetUserDeletedDocumentIdsAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((IReadOnlyCollection<string> ids, CancellationToken _) =>
+                {
+                    UserDeletedAsked.Add(ids);
+                    return ids.Where(id => userDeletedDocuments?.Contains(id) == true).ToHashSet(StringComparer.Ordinal);
+                });
+            therapyMock
+                .Setup(x => x.GetDocumentRowsAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((IReadOnlyCollection<string> ids, CancellationToken _) => ids
+                    .Where(id => storedDocuments?.Contains(id) == true)
+                    .ToDictionary(id => id, id => rowsOf?.Invoke(id) ?? [new TherapySettings { LegacyId = $"{id}:Default" }]));
+            therapyMock
                 .Setup(x => x.SetDefaultAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
                 .Callback((Guid? id, CancellationToken _) => SetDefaultCalls.Add(id))
-                .Returns(Task.CompletedTask);
+                .ReturnsAsync(true);
 
             Decomposer = new ProfileDecomposer(
                 therapy,
@@ -554,9 +808,12 @@ public class ProfileDecomposerTests
                 Mock<ITargetRangeScheduleRepository, TargetRangeSchedule>(null, [], onUpsert),
                 TempBasalRates.Object,
                 ClosedLoop.Object,
+                Moves.Object,
                 Moq.Mock.Of<IProfileProjectionService>(),
                 new AuditContext(),
-                NullLogger<ProfileDecomposer>.Instance);
+                logger ?? NullLogger<ProfileDecomposer>.Instance,
+                registrations ?? Moq.Mock.Of<IRemoteControlRegistrationRepository>(),
+                TimeProvider.System);
         }
 
         private TRepo Mock<TRepo, TRecord>(
@@ -565,6 +822,14 @@ public class ProfileDecomposerTests
             where TRecord : class, IV4Record
         {
             var repo = new Moq.Mock<TRepo>();
+            repo
+                .Setup(x => x.GetHeldLegacyIdsAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((IReadOnlyCollection<string> ids, CancellationToken _) =>
+                {
+                    var deleted = ids.Where(refused.Contains).ToHashSet(StringComparer.Ordinal);
+                    // Every id asked for is held, so a refusal that reads Held instead of DeletedByUser refuses them all.
+                    return new HeldLegacyIds(ids.ToHashSet(StringComparer.Ordinal), deleted);
+                });
             repo
                 .Setup(x => x.BulkUpsertByLegacyIdAsync(
                     It.IsAny<IReadOnlyList<TRecord>>(), It.IsAny<WriteOrigin>(), It.IsAny<bool>(),
@@ -594,6 +859,230 @@ public class ProfileDecomposerTests
                 });
             return repo.Object;
         }
+    }
+
+    /// <summary>A registration since replaced or deleted, and the repository that remembers what it served.</summary>
+    private static (Nocturne.Core.Models.V4.RemoteControlRegistration Past, IRemoteControlRegistrationRepository Repository)
+        PastRegistration()
+    {
+        var past = new Nocturne.Core.Models.V4.RemoteControlRegistration
+        {
+            DataSource = "trio", DeviceToken = "fake-token-past", BundleIdentifier = "org.example.Trio", IsAPNSProduction = false,
+            RemoteCommands = ["bolus"], ModifiedAt = new DateTime(2026, 12, 1, 8, 0, 0, DateTimeKind.Utc),
+        };
+        var repository = new Mock<IRemoteControlRegistrationRepository>();
+        repository.Setup(r => r.GetServedEchoesAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([Nocturne.Core.Models.ProfileUploaderFields.EchoOf(past)]);
+        return (past, repository.Object);
+    }
+
+    /// <summary><see cref="BuildProfile"/> carrying what <paramref name="registration"/> served.</summary>
+    private static Profile Carrying(Nocturne.Core.Models.V4.RemoteControlRegistration registration)
+    {
+        var profile = BuildProfile();
+        Nocturne.Core.Models.ProfileUploaderFields.Overlay(profile, registration);
+        return profile;
+    }
+
+    [Fact]
+    public async Task ANewDocumentLikeAPastRegistration_IsAnUpload_AndKeepsItsFields()
+    {
+        var (past, registrations) = PastRegistration();
+        var repos = new Repositories(registrations: registrations);
+
+        await repos.Decomposer.DecomposeBatchAsync([Carrying(past)], WriteOrigin.Live);
+
+        repos.Written.OfType<TherapySettings>().Single().AdditionalProperties.Should().ContainKey(
+            Nocturne.Core.Models.ProfileUploaderFields.DeviceTokenKey, "an upload of a new document is no read saved back");
+    }
+
+    [Fact]
+    public async Task AStoredDocumentSavedBackLikeAPastRegistration_KeepsNoneOfIt_WithNoRegistrationServed()
+    {
+        var (past, registrations) = PastRegistration();
+        var repos = new Repositories(registrations: registrations, storedDocuments: ["profile1"]);
+
+        await repos.Decomposer.DecomposeBatchAsync([Carrying(past)], WriteOrigin.Live);
+
+        (repos.Written.OfType<TherapySettings>().Single().AdditionalProperties
+            ?.ContainsKey(Nocturne.Core.Models.ProfileUploaderFields.DeviceTokenKey))
+            .Should().NotBe(true, "a stale save-back after the registration's delete would bring its token back");
+    }
+
+    private static ProfileMove ReadMove() => new(new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc), [Guid.CreateVersion7()]);
+
+    private static Profile Moving(string id = "profile1")
+    {
+        var profile = BuildProfile(id);
+        profile.StartDate = "2026-05-01T00:00:00.000Z";
+        return profile;
+    }
+
+    [Fact]
+    public async Task APostOfAStoredDocument_StampsWhatDependedOnItAroundTheWrite()
+    {
+        var repos = new Repositories(storedDocuments: ["profile1"]);
+        var move = ReadMove();
+        repos.Moves
+            .Setup(m => m.BeforeWriteAsync(
+                It.IsAny<TherapySettings>(), new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(move);
+
+        await repos.Decomposer.DecomposeBatchAsync([Moving()], WriteOrigin.Live);
+
+        repos.Moves.Verify(m => m.AfterWriteAsync(move, It.IsAny<TherapySettings>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task APostOfADocumentWithSeveralRows_StampsFromTheNewestRowBeforeAndAfter()
+    {
+        var older = new TherapySettings { LegacyId = "profile1:Default", Timestamp = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc) };
+        var newer = new TherapySettings { LegacyId = "profile1:Night", Timestamp = new DateTime(2021, 1, 1, 0, 0, 0, DateTimeKind.Utc) };
+        var repos = new Repositories(storedDocuments: ["profile1"], rowsOf: _ => [older, newer]);
+        var move = ReadMove();
+        repos.Moves
+            .Setup(m => m.BeforeWriteAsync(It.IsAny<TherapySettings>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(move);
+
+        await repos.Decomposer.DecomposeBatchAsync([Moving()], WriteOrigin.Live);
+
+        repos.Moves.Verify(m => m.BeforeWriteAsync(newer, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Once);
+        repos.Moves.Verify(m => m.AfterWriteAsync(move, newer, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AReadBackThatFailsAfterTheWriteCommitted_DoesNotFailTheWrite()
+    {
+        var reads = 0;
+        var logger = new Mock<ILogger<ProfileDecomposer>>();
+        var repos = new Repositories(storedDocuments: ["profile1"], logger: logger.Object, rowsOf: id =>
+            ++reads > 1 ? throw new DbUpdateException("read-back failed") : [new TherapySettings { LegacyId = $"{id}:Default" }]);
+        repos.Moves
+            .Setup(m => m.BeforeWriteAsync(It.IsAny<TherapySettings>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ReadMove());
+
+        var act = () => repos.Decomposer.DecomposeBatchAsync([Moving()], WriteOrigin.Live);
+
+        await act.Should().NotThrowAsync();
+        repos.Moves.Verify(m => m.AfterWriteAsync(It.IsAny<ProfileMove>(), It.IsAny<TherapySettings>(), It.IsAny<CancellationToken>()), Times.Never);
+        logger.Verify(
+            l => l.Log(
+                LogLevel.Warning, It.IsAny<EventId>(),
+                It.Is<It.IsAnyType>((state, _) => LoggedState.Text(state).Contains("read back")),
+                It.IsAny<DbUpdateException>(), It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task AWriteThatThrowsAfterAnEarlierTableCommitted_StillStampsWhatDependedOnTheDocument()
+    {
+        var upserts = 0;
+        var repos = new Repositories(storedDocuments: ["profile1"], onUpsert: () =>
+        {
+            if (++upserts > 1)
+                throw new InvalidOperationException("a later table failed");
+        });
+        var move = ReadMove();
+        repos.Moves
+            .Setup(m => m.BeforeWriteAsync(It.IsAny<TherapySettings>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(move);
+
+        var act = () => repos.Decomposer.DecomposeBatchAsync([Moving()], WriteOrigin.Live);
+
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        repos.Moves.Verify(m => m.AfterWriteAsync(move, It.IsAny<TherapySettings>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AReplaceThatThrowsAfterAnEarlierTableCommitted_StillStampsWhatDependedOnTheDocument()
+    {
+        var upserts = 0;
+        var repos = new Repositories(storedDocuments: ["profile1"], onUpsert: () =>
+        {
+            if (++upserts > 1)
+                throw new InvalidOperationException("a later table failed");
+        });
+        var move = ReadMove();
+        repos.Moves
+            .Setup(m => m.BeforeWriteAsync(It.IsAny<TherapySettings>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(move);
+
+        var act = () => repos.Decomposer.ReplaceBatchAsync([Moving()], WriteOrigin.Live, RemoteControlStamp.Received);
+
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        repos.Moves.Verify(m => m.AfterWriteAsync(move, It.IsAny<TherapySettings>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ABatchWhoseLastVersionMovesTheDocument_ReadsWhatDependedOnItsStoredTime()
+    {
+        var stored = new TherapySettings
+        {
+            LegacyId = "profile1:Default",
+            Timestamp = new DateTime(2026, 5, 1, 0, 0, 0, DateTimeKind.Utc),
+        };
+        var repos = new Repositories(storedDocuments: ["profile1"], rowsOf: _ => [stored]);
+        var earlier = Moving();
+        earlier.StartDate = "2026-04-30T23:00:00.000Z";
+
+        await repos.Decomposer.DecomposeBatchAsync([Moving(), earlier], WriteOrigin.Live);
+
+        repos.Moves.Verify(
+            m => m.BeforeWriteAsync(stored, new DateTime(2026, 4, 30, 23, 0, 0, DateTimeKind.Utc), It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task APostOfANewDocument_StampsNothing()
+    {
+        var repos = new Repositories();
+
+        await repos.Decomposer.DecomposeBatchAsync([Moving()], WriteOrigin.Live);
+
+        repos.Moves.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task AWriteThatMovesNothing_ReadsNoRowsBack()
+    {
+        var repos = new Repositories(storedDocuments: ["profile1"]);
+        repos.Moves
+            .Setup(m => m.BeforeWriteAsync(It.IsAny<TherapySettings>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ProfileMove.None);
+
+        await repos.Decomposer.DecomposeBatchAsync([Moving()], WriteOrigin.Live);
+
+        repos.Moves.Verify(m => m.AfterWriteAsync(It.IsAny<ProfileMove>(), It.IsAny<TherapySettings>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task AReplaceOfAStoredDocument_StampsWhatDependedOnItAroundTheWrite()
+    {
+        var repos = new Repositories(storedDocuments: ["profile1"]);
+        var move = ReadMove();
+        repos.Moves
+            .Setup(m => m.BeforeWriteAsync(It.IsAny<TherapySettings>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(move);
+
+        (await repos.Decomposer.ReplaceBatchAsync([Moving()], WriteOrigin.Live, RemoteControlStamp.Received)).Refused.Should().BeEmpty();
+
+        repos.Moves.Verify(m => m.AfterWriteAsync(move, It.IsAny<TherapySettings>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AReplaceThatWritesSomeStoresAndRefusesAnother_StillStampsWhatDependedOnTheDocument()
+    {
+        var repos = new Repositories(storedDocuments: ["profile1"], refusedLegacyIds: ["profile1:Night"]);
+        var move = ReadMove();
+        repos.Moves
+            .Setup(m => m.BeforeWriteAsync(It.IsAny<TherapySettings>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(move);
+        var document = Moving();
+        document.Store["Night"] = document.Store["Default"];
+
+        (await repos.Decomposer.ReplaceBatchAsync([document], WriteOrigin.Live, RemoteControlStamp.Received)).Refused.Should().BeEmpty();
+
+        repos.Moves.Verify(m => m.AfterWriteAsync(move, It.IsAny<TherapySettings>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     private static Profile BuildProfile(
@@ -636,6 +1125,15 @@ public class ProfileDecomposerTests
         result[0].High.Should().Be(144);
     }
 
+    [Fact]
+    public void MergeTargets_OfTwoTargetsAtOneTimeKeepsTheLast()
+    {
+        List<TimeValue> At(params double[] values) => [.. values.Select(value => new TimeValue { Time = "00:00", Value = value })];
+
+        ProfileDecomposer.MergeTargets(At(150, 100), At(150, 120), "mg/dl")
+            .Should().ContainSingle().Which.Should().BeEquivalentTo(new { Time = "00:00", Low = 100.0, High = 120.0 });
+    }
+
     [Theory]
     [InlineData("mg/dl")]
     [InlineData(null)]
@@ -649,6 +1147,74 @@ public class ProfileDecomposerTests
         result.Should().ContainSingle();
         result[0].Low.Should().Be(80);
         result[0].High.Should().Be(160);
+    }
+
+    private static List<TimeValue> Starts(params (string Time, double Value)[] blocks) =>
+        [.. blocks.Select(b => new TimeValue { Time = b.Time, Value = b.Value })];
+
+    private static IEnumerable<(int?, double, double)> Blocks(List<TargetRangeEntry> targets) =>
+        targets.Select(t => (t.TimeAsSeconds, t.Low, t.High));
+
+    [Fact]
+    public void TargetListsThatStartAtDifferentTimes_KeepTheLowAndTheHighInForceAtEachStart()
+    {
+        var targets = ProfileDecomposer.MergeTargets(
+            Starts(("00:00", 80), ("06:00", 90)), Starts(("00:00", 120), ("22:00", 140)), "mg/dl");
+
+        targets.Select(t => (t.Time, t.TimeAsSeconds, t.Low, t.High)).Should().Equal(
+            ("00:00", 0, 80, 120), ("06:00", 21600, 90, 120), ("22:00", 79200, 90, 140));
+    }
+
+    [Fact]
+    public void MmolTargetListsThatStartAtDifferentTimes_AreEachConvertedOnce()
+    {
+        var targets = ProfileDecomposer.MergeTargets(
+            Starts(("00:00", 4.5), ("06:00", 5.0)), Starts(("00:00", 7.0), ("22:00", 8.0)), "mmol");
+
+        Blocks(targets).Should().Equal((0, 81, 126), (21600, 90, 126), (79200, 90, 144));
+    }
+
+    [Fact]
+    public void TargetStarts_AreMatchedAsTimesOfTheDay()
+    {
+        var targets = ProfileDecomposer.MergeTargets(
+            Starts(("0:00", 80), ("6:00", 90)),
+            [new TimeValue { Time = "00:00", Value = 120 }, new TimeValue { Time = "6", TimeAsSeconds = 21600, Value = 130 }],
+            "mg/dl");
+
+        Blocks(targets).Should().Equal((0, 80, 120), (21600, 90, 130));
+    }
+
+    [Fact]
+    public void ATargetListThatStartsLater_IsReadFromItsEarliestBlockBeforeThat()
+    {
+        var targets = ProfileDecomposer.MergeTargets(
+            Starts(("22:00", 100), ("06:00", 90)), Starts(("00:00", 120)), "mg/dl");
+
+        Blocks(targets).Should().Equal((0, 90, 120), (21600, 90, 120), (79200, 100, 120));
+    }
+
+    [Fact]
+    public void OfTwoTargetsAtOneTime_TheLastOneStands()
+    {
+        var targets = ProfileDecomposer.MergeTargets(
+            Starts(("00:00", 80)), Starts(("00:00", 120), ("00:00", 130)), "mg/dl");
+
+        Blocks(targets).Should().Equal((0, 80, 130));
+    }
+
+    [Fact]
+    public void WithoutAHighTargetList_TheLowIsTheHighToo()
+    {
+        var targets = ProfileDecomposer.MergeTargets(Starts(("00:00", 100), ("06:00", 110)), [], "mg/dl");
+
+        Blocks(targets).Should().Equal((0, 100, 100), (21600, 110, 110));
+    }
+
+    [Fact]
+    public void WithoutALowTargetList_ThereIsNoTarget()
+    {
+        ProfileDecomposer.MergeTargets([], Starts(("00:00", 120)), "mg/dl").Should().BeEmpty();
     }
 
     [Fact]
@@ -707,6 +1273,38 @@ public class ProfileDecomposerTests
         ProfileDecomposer.FromMgdl(stored, "mmol").Should().Be(mmol);
     }
 
+    [Theory]
+    [InlineData("mmoll")]
+    [InlineData(" mmol")]
+    [InlineData("mmol/L ")]
+    [InlineData("MMOL/L")]
+    public void EveryMmolSpelling_ConvertsTargetsAndSensitivityToMgdlOnWriteAndBackOnRead(string units)
+    {
+        var sens = ProfileDecomposer.ConvertSensitivityValues([new TimeValue { Time = "00:00", Value = 2.8 }], units);
+        var targets = ProfileDecomposer.MergeTargets(At(5.0), At(7.0), units);
+
+        sens[0].Value.Should().Be(50);
+        targets.Should().ContainSingle().Which.Should().Match<TargetRangeEntry>(t => t.Low == 90 && t.High == 126);
+        ProfileDecomposer.FromMgdl(sens[0].Value, units).Should().Be(2.8);
+        ProfileDecomposer.FromMgdl(targets[0].Low, units).Should().Be(5.0);
+        ProfileDecomposer.FromMgdl(targets[0].High, units).Should().Be(7.0);
+    }
+
+    [Theory]
+    [InlineData("mg/dl")]
+    [InlineData("mgdl")]
+    [InlineData(" mg/dL ")]
+    [InlineData(null)]
+    public void MgdlProfile_IsNotConvertedOrRounded(string? units)
+    {
+        var sens = ProfileDecomposer.ConvertSensitivityValues([new TimeValue { Time = "00:00", Value = 45.5 }], units);
+        var targets = ProfileDecomposer.MergeTargets(At(90), At(120), units);
+
+        sens[0].Value.Should().Be(45.5);
+        targets.Should().ContainSingle().Which.Should().Match<TargetRangeEntry>(t => t.Low == 90 && t.High == 120);
+        ProfileDecomposer.FromMgdl(sens[0].Value, units).Should().Be(45.5);
+    }
+
     private static List<TimeValue> At(params double[] values) =>
         values.Select((v, i) => new TimeValue { Time = $"{i * 6:00}:00", Value = v }).ToList();
 
@@ -752,7 +1350,7 @@ public class ProfileDecomposerTests
             l => l.Log(
                 Microsoft.Extensions.Logging.LogLevel.Warning,
                 It.IsAny<Microsoft.Extensions.Logging.EventId>(),
-                It.Is<It.IsAnyType>((state, _) => state!.ToString()!.Contains("AAPS") && state!.ToString()!.Contains("doc:AAPS")),
+                It.Is<It.IsAnyType>((state, _) => LoggedState.Text(state).Contains("AAPS") && LoggedState.Text(state).Contains("doc:AAPS")),
                 null,
                 It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
             Times.Exactly(warnings));
@@ -801,5 +1399,45 @@ public class ProfileDecomposerTests
         }
 
         drifted.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void AStoreWithNoUnitsOfItsOwn_KeepsTheUnitsOfItsDocument()
+    {
+        var (profile, store) = MmolDocument(storeUnits: null);
+
+        ProfileDecomposer.MapToTherapySettings(profile, store, "Weekday", "id", true, null).Units.Should().Be("mmol");
+    }
+
+    [Fact]
+    public void EachSetting_IsStoredFromItsOwnField_AndATimezoneThatIsNotSentStaysUnset()
+    {
+        var (profile, store) = MmolDocument(storeUnits: "mmol");
+        (store.CarbsHr, store.CarbsHrHigh) = (25, 40);
+
+        ProfileDecomposer.MapToBasalSchedule(profile, store, "Weekday", "id", null).Entries.Single().Value.Should().Be(0.8);
+        ProfileDecomposer.MapToCarbRatioSchedule(profile, store, "Weekday", "id", null).Entries.Single().Value.Should().Be(9);
+        var settings = ProfileDecomposer.MapToTherapySettings(profile, store, "Weekday", "id", false, null);
+        (settings.CarbsHr, settings.CarbsHrHigh).Should().Be((25, 40));
+        settings.Timezone.Should().BeNull("a profile without a timezone is not one in UTC");
+        settings.DocumentDefaultProfile.Should().Be("Weekend");
+    }
+
+    private static (Profile Document, ProfileData Store) MmolDocument(string? storeUnits)
+    {
+        static List<TimeValue> AllDay(double value) => [new() { Time = "00:00", Value = value }];
+        var store = new ProfileData
+        {
+            Units = storeUnits, Basal = AllDay(0.8), CarbRatio = AllDay(9),
+        };
+        return (new Profile { Units = "mmol", DefaultProfile = "Weekend", StartDate = "2026-03-01T00:00:00Z" }, store);
+    }
+
+    [Fact]
+    public void ALowTargetThatIsRealBesideAHighOneThatIsNot_IsNotUndone()
+    {
+        List<TargetRangeEntry> targets = [new() { Time = "00:00", TimeAsSeconds = 0, Low = 90, High = 1784 }];
+
+        ProfileDecomposer.UndoRepeatedTargetConversions(targets).Should().BeSameAs(targets);
     }
 }

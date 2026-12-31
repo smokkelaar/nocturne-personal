@@ -80186,10 +80186,13 @@ msgstr "Linked identities and connector availability are returned by the server 
 msgid "Choose a default linked identity, edit its label, or revoke a link. Follow the connector's sign-in flow to add a new account."
 msgstr "Choose a default linked identity, edit its label, or revoke a link. Follow the connector's sign-in flow to add a new account."
 
-#: src/lib/help/settings.svelte.ts
-msgid "A linked account lets supported chat features address the correct user; the server controls authentication and permissions."
-msgstr "A linked account lets supported chat features address the correct user; the server controls authentication and permissions."
+#~ msgid "A linked account lets supported chat features address the correct user; the server controls authentication and permissions."
+#~ msgstr "A linked account lets supported chat features address the correct user; the server controls authentication and permissions."
 
 #: src/lib/help/settings.svelte.ts
 msgid "Revoking a link stops that identity from being used here. If a connector is unavailable, ask the instance operator to check its configuration."
 msgstr "Revoking a link stops that identity from being used here. If a connector is unavailable, ask the instance operator to check its configuration."
+
+#: src/lib/help/settings.svelte.ts
+msgid "A linked account lets supported chat features address the correct user. The server controls authentication and permissions."
+msgstr "A linked account lets supported chat features address the correct user. The server controls authentication and permissions."

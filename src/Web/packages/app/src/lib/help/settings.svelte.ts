@@ -25,7 +25,7 @@ export function settingsArticles(): HelpArticle[] {
       "Review chat accounts linked to your Nocturne identity and the available connector settings.",
       "Linked identities and connector availability are returned by the server for the signed-in account.",
       "Choose a default linked identity, edit its label, or revoke a link. Follow the connector's sign-in flow to add a new account.",
-      "A linked account lets supported chat features address the correct user; the server controls authentication and permissions.",
+      "A linked account lets supported chat features address the correct user. The server controls authentication and permissions.",
       "Revoking a link stops that identity from being used here. If a connector is unavailable, ask the instance operator to check its configuration.",
       ["/settings", "/settings/connectors"]
     ),

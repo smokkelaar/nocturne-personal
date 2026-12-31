@@ -443,7 +443,7 @@
         {ranges}
       />
     {/if}
-    <RecentTreatmentsCard preview />
+    <RecentTreatmentsCard entries={store.recentEntries} />
     <Button variant="outline" onclick={() => choose(topics.find((t) => t.id === "treatments")!)}>
       View explanation: recent treatments
     </Button>

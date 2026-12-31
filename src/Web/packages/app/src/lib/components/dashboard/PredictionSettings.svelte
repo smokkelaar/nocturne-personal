@@ -26,15 +26,18 @@
     predictionMode?: PredictionDisplayMode;
     /** Callback when prediction mode changes */
     onPredictionModeChange?: (mode: PredictionDisplayMode) => void;
+    /** Fixed chart examples keep prediction controls local to the guide. */
+    preview?: boolean;
   }
 
   let {
     showPredictions = true,
     predictionMode = DEFAULT_PREDICTION_DISPLAY_MODE,
     onPredictionModeChange,
+    preview = false,
   }: Props = $props();
 
-  const options = getChartOptions();
+  const options = $derived(preview ? null : getChartOptions());
 
   /** The modes the toggle group below offers, in the order the server lists them. */
   const toggles = $derived(
@@ -90,7 +93,7 @@
   <div class="flex items-center gap-2">
     <!-- Prediction mode selector -->
     <!-- Only show mode selector if predictions are enabled in settings/store AND prop overrides -->
-    {#if showPredictions && predictionEnabled.current}
+    {#if showPredictions && (preview || predictionEnabled.current)}
       <ToggleGroup.Root
         type="single"
         value={predictionMode}
@@ -107,7 +110,7 @@
     {/if}
 
     <!-- Prediction time/enable selector -->
-    {#if showPredictions}
+    {#if showPredictions && !preview}
       <Select
         type="single"
         value={predictionEnabled.current ? predictionMinutes.current.toString() : "disabled"}
@@ -135,7 +138,7 @@
         </SelectTrigger>
         <SelectContent size="xs">
           <SelectItem value="disabled">Disable</SelectItem>
-          {#each options.current?.predictionMinutes ?? [] as minutes (minutes)}
+          {#each options?.current?.predictionMinutes ?? [] as minutes (minutes)}
             <SelectItem value={String(minutes)}>
               {minutesLabel(minutes)}
             </SelectItem>

@@ -29,10 +29,9 @@
             }}
           >
             <span class="relative">
-              <BookOpen class="size-4" />{#if help.open}<X
-                  class="absolute -right-1 -top-1 size-2.5"
-                  strokeWidth={3}
-                />{/if}
+              <BookOpen class="size-4" />{#if help.open}
+                <X class="absolute -right-1 -top-1 size-2.5" strokeWidth={3} />
+              {/if}
             </span>
           </Button>
         {/snippet}

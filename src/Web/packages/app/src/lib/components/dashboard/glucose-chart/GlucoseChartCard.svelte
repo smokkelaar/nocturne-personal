@@ -246,10 +246,11 @@
   const effectiveShowPredictions = $derived(
     showPredictions && engine.effectiveShowPredictions && !print.active
   );
+  let predictionModeValue = $state(predictionDisplayMode.current);
   const predictionOptions = $derived({
     show: effectiveShowPredictions,
-    displayMode: predictionDisplayMode.current,
-    enabled: predictionEnabled.current,
+    displayMode: staticData ? predictionModeValue : predictionDisplayMode.current,
+    enabled: staticData || predictionEnabled.current,
   });
 
   // The controls' line is held until the prediction status says nothing will fill it.
@@ -266,8 +267,6 @@
       ? (getPredictionStatus({}).current?.missingSetting ?? null)
       : null
   );
-
-  let predictionModeValue = $state(predictionDisplayMode.current);
 
   function handlePredictionModeChange(value: PredictionDisplayMode) {
     if (value && value !== predictionModeValue) {
@@ -375,6 +374,7 @@
               showPredictions={effectiveShowPredictions}
               predictionMode={predictionModeValue}
               onPredictionModeChange={handlePredictionModeChange}
+              preview={staticData}
             />
           {/if}
         </div>

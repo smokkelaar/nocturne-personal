@@ -72,9 +72,7 @@ export function createHelpContext() {
       return rect.width > 0 && rect.right > 0 && rect.left < window.innerWidth;
     });
     const rect = header?.getBoundingClientRect();
-    seam = header?.hasAttribute("data-help-header")
-      ? 0
-      : Math.max(0, rect?.right ?? 0);
+    seam = header?.hasAttribute("data-help-header") ? 0 : Math.max(0, rect?.right ?? 0);
     return header?.hasAttribute("data-help-header")
       ? Math.max(rect?.height ?? 56, rect?.bottom ?? 56)
       : Math.max(0, rect?.bottom ?? 64);
@@ -87,9 +85,7 @@ export function createHelpContext() {
     });
     function observeHeaders() {
       document
-        .querySelectorAll<HTMLElement>(
-          '[data-slot="sidebar-header"], [data-help-header]'
-        )
+        .querySelectorAll<HTMLElement>('[data-slot="sidebar-header"], [data-help-header]')
         .forEach((header) => anchors.observe(header));
     }
     observeHeaders();
@@ -117,8 +113,7 @@ export function createHelpContext() {
       if (event.key === LAYOUT_KEY) {
         layout = isHelpLayout(event.newValue) ? event.newValue : "drawer";
       }
-      if (event.key === APPEARANCE_KEY)
-        appearance = appearanceFromStorage(event.newValue);
+      if (event.key === APPEARANCE_KEY) appearance = appearanceFromStorage(event.newValue);
     };
     window.addEventListener("storage", sync);
     return () => {

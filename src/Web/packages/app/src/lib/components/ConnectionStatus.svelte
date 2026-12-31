@@ -16,12 +16,16 @@
   const realtimeStore = getRealtimeStore();
   const examples = dashboardExamples();
 
-  const connection = $derived(examples ? (examples.connected ? "live" : "unavailable") : realtimeStore.connectionPresentation);
+  const connection = $derived(
+    examples ? (examples.connected ? "live" : "unavailable") : realtimeStore.connectionPresentation
+  );
   const isConnected = $derived(connection === "live");
   const connectionError = $derived(
     connection === "unavailable" ? realtimeStore.connectionError : null
   );
-  const stats = $derived(examples ? { messageCount: 144, reconnectCount: 0 } : realtimeStore.connectionStats);
+  const stats = $derived(
+    examples ? { messageCount: 144, reconnectCount: 0 } : realtimeStore.connectionStats
+  );
 
   const statusConfig = $derived.by(() => {
     switch (connection) {
@@ -73,7 +77,13 @@
   </div>
 
   {#if connection === "unavailable"}
-    <Button variant="outline" size="xs" onclick={() => realtimeStore.reconnect()}>Retry</Button>
+    <Button
+      variant="outline"
+      size="xs"
+      onclick={() => (examples ? (examples.connected = true) : realtimeStore.reconnect())}
+    >
+      Retry
+    </Button>
   {/if}
 </div>
 

@@ -3,8 +3,8 @@ import type { HelpSection } from "./documentation-types.js";
 const item = (title: string, text: string): HelpSection => ({ title, text });
 
 /**
- * The open "What you see and what it means" block of each report, keyed by
- * href. Steps, Heart rate and Sleep are in {@link pageMeanings}.
+ * The open "What you see and what it means" block of each report, keyed by href. Steps, Heart rate
+ * and Sleep are in {@link pageMeanings}.
  */
 export function reportMeanings(): Record<string, HelpSection[]> {
   const ranges = item(
@@ -333,10 +333,7 @@ export function reportMeanings(): Record<string, HelpSection[]> {
       ),
     ],
     "/reports/loop-analysis/daily-profile": [
-      item(
-        "Glucose",
-        "The usual glucose at each time of day, as on the AGP report."
-      ),
+      item("Glucose", "The usual glucose at each time of day, as on the AGP report."),
       item(
         "Net loop correction",
         "Above zero, the loop gave more insulin than your schedule. Below zero, it gave less. A correction in the same direction at the same time every day is a pattern to discuss."

@@ -65,14 +65,10 @@ export function articles(): HelpArticle[] {
 
 function parentFor(href: string): string | undefined {
   // The report overview is not permission to visit every report.
-  if (href.startsWith("/reports/loop-analysis/"))
-    return "/reports/loop-analysis";
+  if (href.startsWith("/reports/loop-analysis/")) return "/reports/loop-analysis";
   if (href.startsWith("/reports/"))
-    return href.startsWith("/reports/data-quality/")
-      ? "/reports/data-quality"
-      : href;
-  if (href === "/settings/weight" || href === "/settings/timezone")
-    return "/settings/patient";
+    return href.startsWith("/reports/data-quality/") ? "/reports/data-quality" : href;
+  if (href === "/settings/weight" || href === "/settings/timezone") return "/settings/patient";
   if (
     href === "/settings/migration" ||
     href === "/settings/nightscout-transition" ||
@@ -80,8 +76,7 @@ function parentFor(href: string): string | undefined {
     href.startsWith("/settings/connectors/")
   )
     return "/settings/connectors";
-  if (href.startsWith("/settings/translations/"))
-    return "/settings/translations";
+  if (href.startsWith("/settings/translations/")) return "/settings/translations";
   if (href === "/settings/audit") return "/settings/members";
   if (href === "/settings/integrations/discord") return "/settings/account";
   if (href === "/tools") return "/tools/packing";
@@ -97,20 +92,14 @@ function parentFor(href: string): string | undefined {
 
 export function documentationLinks(navigation: NavItem[]): NavLink[] {
   const links = navigation.flatMap((item) =>
-    item.children
-      ? [...item.children]
-      : item.href
-        ? [{ ...item, href: item.href }]
-        : []
+    item.children ? [...item.children] : item.href ? [{ ...item, href: item.href }] : []
   );
   const allowed = links.map((link) => link.href);
   const library = articles();
   for (const article of library) {
     if (article.helpOnly) {
       const parent = links.find((link) =>
-        library
-          .find((entry) => entry.href === link.href)
-          ?.related.includes(article.href)
+        library.find((entry) => entry.href === link.href)?.related.includes(article.href)
       );
       if (parent)
         links.push({
@@ -142,10 +131,7 @@ export function documentationLinks(navigation: NavItem[]): NavLink[] {
   return links;
 }
 
-/**
- * Whether `path` fills the `[param]` segments of a detail route such as
- * `/alerts/[id]`.
- */
+/** Whether `path` fills the `[param]` segments of a detail route such as `/alerts/[id]`. */
 function matchesDetailRoute(route: string, path: string): boolean {
   if (!route.includes("[")) return false;
   const expected = route.split("/");
@@ -153,8 +139,7 @@ function matchesDetailRoute(route: string, path: string): boolean {
   return (
     expected.length === actual.length &&
     expected.every(
-      (segment, i) =>
-        (segment.startsWith("[") && actual[i] !== "") || segment === actual[i]
+      (segment, i) => (segment.startsWith("[") && actual[i] !== "") || segment === actual[i]
     )
   );
 }
@@ -164,18 +149,13 @@ export function articleFor(path: string, links: NavLink[]): HelpArticle {
   const all = articles();
   const exact = all.find((entry) => entry.href === normalized);
   if (exact) return exact;
-  const detail = all.find((entry) =>
-    matchesDetailRoute(entry.href, normalized)
-  );
+  const detail = all.find((entry) => matchesDetailRoute(entry.href, normalized));
   if (detail) return detail;
   const parent = all
-    .filter(
-      (entry) => entry.href !== "/" && normalized.startsWith(`${entry.href}/`)
-    )
+    .filter((entry) => entry.href !== "/" && normalized.startsWith(`${entry.href}/`))
     .sort((a, b) => b.href.length - a.href.length)[0];
   if (parent) return { ...parent, href: normalized };
-  const title =
-    links.find((link) => link.href === normalized)?.title ?? "Page guide";
+  const title = links.find((link) => link.href === normalized)?.title ?? "Page guide";
   return {
     href: normalized,
     title,
@@ -206,10 +186,7 @@ export function searchDocumentation(query: string, links: NavLink[]) {
         ...article.sections.flatMap((section) => [
           section.title,
           section.text,
-          ...(section.routes ?? []).flatMap((route) => [
-            route.title,
-            route.text,
-          ]),
+          ...(section.routes ?? []).flatMap((route) => [route.title, route.text]),
         ]),
         ...(article.steps ?? []).flatMap((step) => [step.title, step.text]),
       ]

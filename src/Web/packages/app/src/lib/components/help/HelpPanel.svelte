@@ -8,9 +8,7 @@
   import HelpAppearanceControls from "./HelpAppearanceControls.svelte";
   import * as Popover from "#lib/components/ui/popover/index.js";
   const help = getHelpContext();
-  const bookLayout = $derived(
-    help?.layout === "drawer" || help?.layout === "page"
-  );
+  const bookLayout = $derived(help?.layout === "drawer" || help?.layout === "page");
   function unfold(node: HTMLElement) {
     return fly(node, {
       x:
@@ -18,9 +16,7 @@
           ? -node.getBoundingClientRect().width
           : 240,
       opacity: 1,
-      duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches
-        ? 0
-        : 2000,
+      duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 2000,
     });
   }
   let content: HTMLDivElement;
@@ -41,25 +37,23 @@
   transition:unfold
 >
   <header
-    class={bookLayout
-      ? "flex shrink-0 items-center justify-end gap-2 px-4 pt-4"
-      : "flex shrink-0 items-center justify-between gap-3 border-b px-4 py-3"}
+    class={
+      bookLayout
+        ? "flex shrink-0 items-center justify-end gap-2 px-4 pt-4"
+        : "flex shrink-0 items-center justify-between gap-3 border-b px-4 py-3"
+    }
   >
-    {#if !bookLayout}<div>
+    {#if !bookLayout}
+      <div>
         <p class="font-semibold">Documentation</p>
-        <p class="text-xs text-muted-foreground">
-          Your page stays open underneath
-        </p>
-      </div>{/if}
+        <p class="text-xs text-muted-foreground">Your page stays open underneath</p>
+      </div>
+    {/if}
     <Popover.Root>
       <Popover.Trigger>
-        {#snippet child({ props })}<Button
-            {...props}
-            variant="outline"
-            size="sm"
-          >
-            Display options
-          </Button>{/snippet}
+        {#snippet child({ props })}
+          <Button {...props} variant="outline" size="sm">Display options</Button>
+        {/snippet}
       </Popover.Trigger>
       <Popover.Content
         role="group"
@@ -109,11 +103,7 @@
   .help-panel {
     height: 100%;
     outline: none;
-    background: color-mix(
-      in oklab,
-      var(--background) var(--help-opacity, 78%),
-      transparent
-    );
+    background: color-mix(in oklab, var(--background) var(--help-opacity, 78%), transparent);
     backdrop-filter: blur(var(--help-blur, 2px));
   }
   .book-leaf {

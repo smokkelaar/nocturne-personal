@@ -5,7 +5,10 @@
 </script>
 
 <Tooltip.Provider>
-  <div class="bg-background text-foreground p-6 max-w-[var(--demo-width)]" style:--demo-width={width ? `${width}px` : "100%"}>
+  <div
+    class="bg-background text-foreground p-6 max-w-[var(--demo-width)]"
+    style:--demo-width={width ? `${width}px` : "100%"}
+  >
     <HelpDashboard {allowedSettings} />
   </div>
 </Tooltip.Provider>

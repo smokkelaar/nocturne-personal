@@ -59,7 +59,7 @@
       dia: formulation.defaultDia ?? null,
       peak: formulation.defaultPeak ?? null,
       curve: formulation.curve ?? "",
-      concentration: formulation.concentration ?? 100,
+      concentration: formulation.concentration ?? null,
     };
   }
 
@@ -72,7 +72,7 @@
   let inlineDia = $state<number | null>(null);
   let inlinePeak = $state<number | null>(null);
   let inlineCurve = $state("");
-  let inlineConcentration = $state<number | null>(100);
+  let inlineConcentration = $state<number | null>(null);
   let inlineRole = $state<string | InsulinRole>(InsulinRole.Bolus);
   let inlineIsOwnInsulin = $state(false);
 
@@ -113,7 +113,7 @@
     inlineDia = null;
     inlinePeak = null;
     inlineCurve = "";
-    inlineConcentration = 100;
+    inlineConcentration = null;
     inlineRole = InsulinRole.Bolus;
     inlineIsOwnInsulin = false;
     showInlineForm = false;
@@ -138,7 +138,7 @@
   let insulinDia = $state<number | null>(null);
   let insulinPeak = $state<number | null>(null);
   let insulinCurve = $state("");
-  let insulinConcentration = $state<number | null>(100);
+  let insulinConcentration = $state<number | null>(null);
   let insulinRole = $state<string | InsulinRole>(InsulinRole.Bolus);
   let insulinIsPrimary = $state(false);
   let insulinIsOwnInsulin = $state(false);
@@ -197,7 +197,7 @@
       insulinDia = insulin.dia || null;
       insulinPeak = insulin.peak || null;
       insulinCurve = insulin.curve ?? "";
-      insulinConcentration = insulin.concentration ?? 100;
+      insulinConcentration = insulin.concentration ?? null;
       insulinRole = insulin.role ?? InsulinRole.Bolus;
       insulinIsPrimary = insulin.isPrimary ?? false;
       insulinIsOwnInsulin = insulin.isOwnInsulin ?? false;
@@ -213,7 +213,7 @@
       insulinDia = null;
       insulinPeak = null;
       insulinCurve = "";
-      insulinConcentration = 100;
+      insulinConcentration = null;
       insulinRole = InsulinRole.Bolus;
       insulinIsPrimary = false;
       insulinIsOwnInsulin = false;

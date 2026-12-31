@@ -895,7 +895,7 @@ describe("TreatmentEditDialog", () => {
       await page.getByRole("button", { name: "Add insulin" }).click();
 
       await vi.waitFor(() => expect(createInsulin).toHaveBeenCalledOnce());
-      expect(createInsulin.mock.calls[0][0].concentration).toBe(100);
+      expect(createInsulin.mock.calls[0][0].concentration).toBeUndefined();
     });
 
     it("takes the concentration from the formulation", async () => {

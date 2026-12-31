@@ -3,6 +3,7 @@ import { page } from "$app/state";
 import { getMultiPeriodStatistics } from "#lib/api/generated/statistics.generated.remote.js";
 import { arrivesWithDocument, isNewDocument } from "#lib/utils/served-with-document.js";
 import type { DashboardStatistics } from "./dashboard-statistics";
+import { dashboardExamples } from "./demo-context.js";
 
 /** How old a document's statistics may be when a tile that shows them is mounted. */
 const STATISTICS_MAX_AGE_MS = 5 * 60_000;
@@ -17,6 +18,14 @@ type Served = DashboardStatistics | Promise<DashboardStatistics | null> | null;
 export function tileStatistics(): {
   readonly current: DashboardStatistics | PromiseLike<DashboardStatistics | null> | null;
 } {
+  const examples = dashboardExamples();
+  if (examples) {
+    return {
+      get current() {
+        return examples.statistics;
+      },
+    };
+  }
   const served: Served = page.data.statistics ?? null;
   let current = $state.raw<DashboardStatistics | PromiseLike<DashboardStatistics | null> | null>(
     served

@@ -27,10 +27,7 @@
 </script>
 
 <div class="min-h-screen bg-background text-foreground">
-  {#if hiddenMobileHeader}<div
-      data-slot="sidebar-header"
-      class="offscreen-header"
-    ></div>{/if}
+  {#if hiddenMobileHeader}<div data-slot="sidebar-header" class="offscreen-header"></div>{/if}
   <header
     data-help-header
     class:sticky={tallPage}

@@ -277,7 +277,7 @@ describe("PatientInsulinManager", () => {
       await page.getByRole("button", { name: "Add Insulin", exact: true }).click();
 
       await vi.waitFor(() => expect(createInsulin).toHaveBeenCalledOnce());
-      expect(createInsulin.mock.calls[0][0].concentration).toBe(100);
+      expect(createInsulin.mock.calls[0][0].concentration).toBeUndefined();
     });
 
     it("takes the formulation's own concentration, and sends it", async () => {
@@ -331,7 +331,8 @@ describe("PatientInsulinManager", () => {
       await page.getByLabelText("Concentration").fill("");
       await page.getByRole("button", { name: "Add Insulin", exact: true }).click();
 
-      expect(createInsulin).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(createInsulin).toHaveBeenCalledOnce());
+      expect(createInsulin.mock.calls[0][0].concentration).toBeUndefined();
     });
   });
 

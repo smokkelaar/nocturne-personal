@@ -207,7 +207,7 @@
     addDia = null;
     addPeak = null;
     addCurve = "";
-    addConcentration = 100;
+    addConcentration = null;
   }
 
   function onAddFormulationChange() {
@@ -217,7 +217,7 @@
       addDia = formulation.defaultDia ?? null;
       addPeak = formulation.defaultPeak ?? null;
       addCurve = formulation.curve ?? "";
-      addConcentration = formulation.concentration ?? 100;
+      addConcentration = formulation.concentration ?? null;
     }
   }
 

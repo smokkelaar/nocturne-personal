@@ -34,9 +34,11 @@ export const bars: SlotBar[] = [2, 3, 5, 4, 3, 1, 2, 4].map((value, start) => ({
   end: start + 1,
   value,
 }));
-export const comparedBars: SlotBar[] = [3, 2, 4, 5, 2, 2, 3, 3].map(
-  (value, start) => ({ start, end: start + 1, value })
-);
+export const comparedBars: SlotBar[] = [3, 2, 4, 5, 2, 2, 3, 3].map((value, start) => ({
+  start,
+  end: start + 1,
+  value,
+}));
 export const prediction: PredictionCurveAccuracy = {
   curve: PredictionCurve.Default,
   horizons: [
@@ -72,10 +74,7 @@ export const schedule: ScheduleEntry[] = [
   { time: "18:00", value: 0.6 },
   { time: "23:00", value: 0.6 },
 ];
-export const sleepDays = Array.from(
-  { length: 7 },
-  (_, i) => `2024-01-0${i + 1}`
-);
+export const sleepDays = Array.from({ length: 7 }, (_, i) => `2024-01-0${i + 1}`);
 export const nights: SleepNightSummary[] = sleepDays.map((day, i) => ({
   sessionId: `help-night-${i}`,
   displayDate: day,

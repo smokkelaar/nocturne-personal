@@ -363,7 +363,11 @@
                             {#if child.href === "/alerts/dnd"}
                               <SidebarDndToggle visible={openMenus[item.id] === true} />
                             {:else}
-                              <Sidebar.MenuSubButton href={child.href} isActive={isActive(child)}>
+                              <Sidebar.MenuSubButton
+                                href={child.href}
+                                isActive={isActive(child)}
+                                onclick={(event) => navigateHelp(event, child.href)}
+                              >
                                 {@render edge(isActive(child))}
                                 <child.icon class="h-4 w-4" />
                                 <span>{child.title}</span>
@@ -383,7 +387,7 @@
                 <Sidebar.MenuItem>
                   <Sidebar.MenuButton isActive={isActive(item)}>
                     {#snippet child({ props })}
-                      <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- item.href is a runtime string | undefined from NavItem; resolve() requires a literal route id and throws on undefined -->
+                      <!-- eslint-disable svelte/no-navigation-without-resolve -- item.href is a runtime string from NavItem; resolve() requires a literal route id. -->
                       <a
                         href={item.href}
                         {...props}
@@ -400,6 +404,7 @@
                           </Badge>
                         {/if}
                       </a>
+                      <!-- eslint-enable svelte/no-navigation-without-resolve -->
                     {/snippet}
                   </Sidebar.MenuButton>
                 </Sidebar.MenuItem>

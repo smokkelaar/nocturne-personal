@@ -23,12 +23,11 @@
   import RecentTreatmentsCard from "#lib/components/dashboard/RecentTreatmentsCard.svelte";
   import { glucoseUnits } from "#lib/stores/appearance-store.svelte.js";
   import {
-    formatGlucoseValue,
     formatGlucoseDelta,
     getUnitLabel,
   } from "#lib/utils/formatting.js";
+  import { formatGlucoseValue, staleAfterMs } from "@nocturne/ui/glucose";
   import { getGlucoseTileVariant } from "#lib/utils/glucose-status.js";
-  import { STALE_THRESHOLD_MS } from "@nocturne/charts/core";
   import {
     exampleRealtimeStore,
     exampleStatistics,
@@ -46,6 +45,7 @@
   import DashboardExplanation from "./DashboardExplanation.svelte";
 
   let { allowedSettings }: { allowedSettings: string[] } = $props();
+  const staleThresholdMs = staleAfterMs();
   const help = getHelpContext();
   const store: RealtimeStore = exampleRealtimeStore();
   provideRealtimeStore(store);
@@ -87,7 +87,7 @@
     },
     {
       title: "Reading age",
-      text: `This measures elapsed time since the newest sensor reading timestamp. It is not the last connector sync or the time since opening the dashboard. The shared display freshness limit is ${STALE_THRESHOLD_MS / 60000} minutes. Older readings have a neutral tile and no active arrow.`,
+      text: `This measures elapsed time since the newest sensor reading timestamp. It is not the last connector sync or the time since opening the dashboard. The shared display freshness limit is ${staleThresholdMs / 60000} minutes. Older readings have a neutral tile and no active arrow.`,
     },
   ]);
   let scenario = $state(0);
@@ -161,7 +161,7 @@
     },
   ]);
   const reading = $derived(readingExamples[glucoseExample]);
-  const isStale = $derived(reading.age * 60000 > STALE_THRESHOLD_MS);
+  const isStale = $derived(reading.age * 60000 > staleThresholdMs);
   const activeTopic = $derived(
     [...topics, ...chartParts].find((t) => t.id === selected)
   );

@@ -17,7 +17,7 @@
   import { Button } from "#lib/components/ui/button/index.js";
   import { GlucoseValueIndicator } from "#lib/components/shared/index.js";
   import StatusPill from "#lib/components/status-pills/StatusPill.svelte";
-  import TrendArrow from "#lib/components/clock/TrendArrow.svelte";
+  import TrendArrow from "@nocturne/ui/ui/trend-arrow.svelte";
   import GlucoseChartCard from "#lib/components/dashboard/glucose-chart/GlucoseChartCard.svelte";
   import RecentEntriesCard from "#lib/components/dashboard/RecentEntriesCard.svelte";
   import RecentTreatmentsCard from "#lib/components/dashboard/RecentTreatmentsCard.svelte";

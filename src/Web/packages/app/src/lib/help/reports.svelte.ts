@@ -3,20 +3,11 @@ import { reportContext } from "./report-context.svelte.js";
 import { GLUCOSE_REFERENCE_PATH } from "./reference-path.js";
 import type { HelpArticle } from "./documentation-types.js";
 
-/**
- * Adds topic sections after the four standard ones, for reports that need more
- * than those.
- */
-function withTopics(
-  article: HelpArticle,
-  topics: [string, string][]
-): HelpArticle {
+/** Adds topic sections after the four standard ones, for reports that need more than those. */
+function withTopics(article: HelpArticle, topics: [string, string][]): HelpArticle {
   return {
     ...article,
-    sections: [
-      ...article.sections,
-      ...topics.map(([title, text]) => ({ title, text })),
-    ],
+    sections: [...article.sections, ...topics.map(([title, text]) => ({ title, text }))],
   };
 }
 
@@ -31,16 +22,10 @@ export function reportArticles(): HelpArticle[] {
     topics: [string, string][] = []
   ) =>
     withTopics(
-      guide(
-        href,
-        title,
-        intro,
-        context[href].source,
-        context[href].controls,
-        used,
-        detail,
-        [...context[href].related, GLUCOSE_REFERENCE_PATH]
-      ),
+      guide(href, title, intro, context[href].source, context[href].controls, used, detail, [
+        ...context[href].related,
+        GLUCOSE_REFERENCE_PATH,
+      ]),
       topics
     );
   const loopPage = (
@@ -62,6 +47,16 @@ export function reportArticles(): HelpArticle[] {
       topics
     );
   return [
+    guide(
+      "/reports/trends",
+      "Time in range trends",
+      "Compare how glucose time in range changes across days, weeks, or months.",
+      "The report groups stored sensor readings into time buckets and applies the report glucose bands for each bucket.",
+      "Choose a six-week, three-month, six-month, or twelve-month period, then group it by day, week, or month where available.",
+      "Use the chart and table to compare periods, then open a detailed glucose report to inspect the readings behind a change.",
+      "A bucket with few or no readings cannot describe the whole period. Gaps and excluded time can make percentages misleading.",
+      ["/reports/agp", "/reports", GLUCOSE_REFERENCE_PATH]
+    ),
     loopPage(
       "/reports/custom",
       "Custom reports",

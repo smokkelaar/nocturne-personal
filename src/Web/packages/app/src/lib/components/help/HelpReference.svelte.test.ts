@@ -6,25 +6,25 @@ import HelpReference from "./HelpReference.svelte";
 import { glucoseUnits } from "#lib/stores/appearance-store.svelte.js";
 
 const reference = vi.hoisted(() => ({
-  current: undefined as HelpReferenceFacts | undefined,
-  error: undefined as unknown,
-  refresh: vi.fn(),
+  value: undefined as HelpReferenceFacts | undefined,
+  failure: undefined as unknown,
+  retry: vi.fn(),
 }));
 vi.mock("#lib/api/generated/metadatas.generated.remote.js", async () => {
   const { remoteQuery } = await import("#lib/test-stubs/remote-resource.js");
   return {
     getHelpReference: () =>
-      remoteQuery(() => reference.current, {
-        error: () => reference.error,
-        refresh: () => reference.refresh(),
+      remoteQuery(() => reference.value, {
+        error: () => reference.failure,
+        refresh: () => reference.retry(),
       }),
   };
 });
 beforeEach(() => {
   glucoseUnits.current = "mg/dl";
-  reference.error = undefined;
-  reference.refresh.mockClear();
-  reference.current = {
+  reference.failure = undefined;
+  reference.retry.mockClear();
+  reference.value = {
     reportBands: {
       veryLow: 54,
       low: 70,
@@ -50,7 +50,7 @@ beforeEach(() => {
 
 describe("code-backed documentation reference", () => {
   it("renders changed server limits and inclusive edges without a copied default", async () => {
-    reference.current!.reportBands!.targetTop = 195;
+    reference.value!.reportBands!.targetTop = 195;
     render(HelpReference, { kind: "glucose" });
     await expect
       .element(page.getByRole("cell", { name: "70 ≤ x ≤ 195", exact: true }))
@@ -79,12 +79,12 @@ describe("code-backed documentation reference", () => {
     expect(page.getByRole("button").all()).toHaveLength(0);
   });
   it("offers a retry when reference loading fails, without showing invented limits", async () => {
-    reference.current = undefined;
-    reference.error = new Error("offline");
+    reference.value = undefined;
+    reference.failure = new Error("offline");
     render(HelpReference, { kind: "glucose" });
     await expect.element(page.getByRole("status")).toHaveTextContent("could not be loaded");
     await page.getByRole("button", { name: "Retry reference values" }).click();
-    expect(reference.refresh).toHaveBeenCalledOnce();
+    expect(reference.retry).toHaveBeenCalledOnce();
     await expect.element(page.getByRole("table")).not.toBeInTheDocument();
   });
 });

@@ -127,7 +127,7 @@ export function dashboardTopics(): DashboardTopic[] {
     [WidgetId.Goals]: {
       title: "Goals",
       meaning:
-        "Shows one active goal at a time with its measured progress. The arrows, dots, arrow keys and swipe gesture move between goals; the card does not advance by itself.",
+        "Shows one active goal at a time with its measured progress. The arrows, dots, arrow keys and swipe gesture move between goals. The card does not advance by itself.",
       source:
         "Goals and progress come from the server for the signed-in person. Guest and share sessions cannot read this private data.",
       settings: ["/settings/appearance", "/goals"],

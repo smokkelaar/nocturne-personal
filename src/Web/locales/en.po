@@ -3871,6 +3871,7 @@ msgstr "Rewind"
 #: src/lib/components/treatments/edit-dialog/BasalInjectionFormFields.svelte
 #: src/lib/components/treatments/edit-dialog/DeviceEventFormFields.svelte
 #: src/lib/constants/entry-category-labels.svelte.ts
+#: src/lib/help/pages.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 #: src/lib/utils/data-type-labels.svelte.ts
 #: src/routes/(authenticated)/notes/+page.svelte
@@ -4441,6 +4442,7 @@ msgstr "<0/> Reset"
 #: src/lib/components/layout/SidebarNotifications.svelte
 #: src/lib/components/ui/dropdown-menu/nested-in-popover.test.svelte
 #: src/lib/help/pages.svelte.ts
+#: src/lib/help/settings.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 #: src/lib/navigation/settings-navigation.svelte.ts
 #: src/routes/(authenticated)/notifications/+page.svelte
@@ -53775,6 +53777,7 @@ msgstr "Goal: at least {0}, {1}. This report shows {2}."
 #: src/lib/components/people/PersonGoals.svelte
 #: src/lib/components/people/ReviewRow.svelte
 #: src/lib/components/people/people-column-text.svelte.ts
+#: src/lib/help/dashboard-guide.svelte.ts
 #: src/lib/help/pages.svelte.ts
 #: src/lib/navigation/app-navigation.svelte.ts
 msgid "Goals"
@@ -73755,6 +73758,7 @@ msgstr "Follow the relevant report rather than trying to explain a change from o
 
 #: src/lib/help/reading-guides.svelte.ts
 #: src/lib/help/reading-guides.svelte.ts
+#: src/lib/help/reading-guides.svelte.ts
 msgid "Check coverage"
 msgstr "Check coverage"
 
@@ -79486,7 +79490,7 @@ msgstr "Complete example"
 msgid "Missing records"
 msgstr "Missing records"
 
-#. 0: bgText(slots[slot].value?.p25 ?? 0); 1: bgText( slots[slot].value?.p75 ?? 0 ); 2: bgLabel()
+#. 0: bgText(slots[slot].value?.p25 ?? 0); 1: bgText(slots[slot].value?.p75 ?? 0); 2: bgLabel()
 #: src/lib/components/help/HelpChartExample.svelte
 msgid "P25–P75: {0}–{1} {2}"
 msgstr "P25–P75: {0}–{1} {2}"
@@ -79993,3 +79997,199 @@ msgstr "You cannot send a report in the demo."
 #: src/routes/(authenticated)/community/translations/[locale]/+page.svelte
 msgid "You cannot submit translations in the demo."
 msgstr "You cannot submit translations in the demo."
+
+#: src/lib/help/dashboard-guide.svelte.ts
+msgid "Shows one active goal at a time with its measured progress. The arrows, dots, arrow keys and swipe gesture move between goals. The card does not advance by itself."
+msgstr "Shows one active goal at a time with its measured progress. The arrows, dots, arrow keys and swipe gesture move between goals. The card does not advance by itself."
+
+#: src/lib/help/dashboard-guide.svelte.ts
+msgid "Goals and progress come from the server for the signed-in person. Guest and share sessions cannot read this private data."
+msgstr "Goals and progress come from the server for the signed-in person. Guest and share sessions cannot read this private data."
+
+#: src/lib/help/dashboard-guide.svelte.ts
+msgid "Select Goals as a top widget in Appearance and create an active goal on the Goals page. A signed-in reader needs permission to view reports."
+msgstr "Select Goals as a top widget in Appearance and create an active goal on the Goals page. A signed-in reader needs permission to view reports."
+
+#: src/lib/help/dashboard-guide.svelte.ts
+msgid "Open the goal on the Goals page to inspect its measure and time range. Check whether the source records have arrived if progress seems stale."
+msgstr "Open the goal on the Goals page to inspect its measure and time range. Check whether the source records have arrived if progress seems stale."
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Find a note"
+msgstr "Find a note"
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Search the text and move through the results for the selected tenant."
+msgstr "Search the text and move through the results for the selected tenant."
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Check its time"
+msgstr "Check its time"
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Open a result to see when it was recorded and where it appears on the glucose chart."
+msgstr "Open a result to see when it was recorded and where it appears on the glucose chart."
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Check access"
+msgstr "Check access"
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "If a note is missing, verify your tenant, permissions, and the uploader that sent it."
+msgstr "If a note is missing, verify your tenant, permissions, and the uploader that sent it."
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Choose a period"
+msgstr "Choose a period"
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Set the date range and grouping before comparing time in range across buckets."
+msgstr "Set the date range and grouping before comparing time in range across buckets."
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Compare buckets"
+msgstr "Compare buckets"
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Use the chart and table to see how each period's glucose time is distributed."
+msgstr "Use the chart and table to see how each period's glucose time is distributed."
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "A bucket with few readings may not represent the full day, week, or month."
+msgstr "A bucket with few readings may not represent the full day, week, or month."
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Review categories"
+msgstr "Review categories"
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "See which types of notices the in-app bell can show for your account."
+msgstr "See which types of notices the in-app bell can show for your account."
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Choose optional notices"
+msgstr "Choose optional notices"
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Turn a supported category on or off according to your preference."
+msgstr "Turn a supported category on or off according to your preference."
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Check alerts separately"
+msgstr "Check alerts separately"
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Alert rules and delivery channels have their own settings on the Alerts page."
+msgstr "Alert rules and delivery channels have their own settings on the Alerts page."
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Review links"
+msgstr "Review links"
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "See which chat identities the server has linked to your signed-in account."
+msgstr "See which chat identities the server has linked to your signed-in account."
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Manage a link"
+msgstr "Manage a link"
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Choose a default identity, edit its label, or revoke a link when it is no longer needed."
+msgstr "Choose a default identity, edit its label, or revoke a link when it is no longer needed."
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "Check availability"
+msgstr "Check availability"
+
+#: src/lib/help/reading-guides.svelte.ts
+msgid "The instance operator controls which chat connectors can be linked here."
+msgstr "The instance operator controls which chat connectors can be linked here."
+
+#: src/lib/help/reports.svelte.ts
+msgid "Time in range trends"
+msgstr "Time in range trends"
+
+#: src/lib/help/reports.svelte.ts
+msgid "Compare how glucose time in range changes across days, weeks, or months."
+msgstr "Compare how glucose time in range changes across days, weeks, or months."
+
+#: src/lib/help/reports.svelte.ts
+msgid "The report groups stored sensor readings into time buckets and applies the report glucose bands for each bucket."
+msgstr "The report groups stored sensor readings into time buckets and applies the report glucose bands for each bucket."
+
+#: src/lib/help/reports.svelte.ts
+msgid "Choose a six-week, three-month, six-month, or twelve-month period, then group it by day, week, or month where available."
+msgstr "Choose a six-week, three-month, six-month, or twelve-month period, then group it by day, week, or month where available."
+
+#: src/lib/help/reports.svelte.ts
+msgid "Use the chart and table to compare periods, then open a detailed glucose report to inspect the readings behind a change."
+msgstr "Use the chart and table to compare periods, then open a detailed glucose report to inspect the readings behind a change."
+
+#: src/lib/help/reports.svelte.ts
+msgid "A bucket with few or no readings cannot describe the whole period. Gaps and excluded time can make percentages misleading."
+msgstr "A bucket with few or no readings cannot describe the whole period. Gaps and excluded time can make percentages misleading."
+
+#: src/lib/help/pages.svelte.ts
+msgid "Find recorded notes and open their place in the glucose chart."
+msgstr "Find recorded notes and open their place in the glucose chart."
+
+#: src/lib/help/pages.svelte.ts
+msgid "The list comes from note records stored in the selected tenant, including records sent by an uploader or connector."
+msgstr "The list comes from note records stored in the selected tenant, including records sent by an uploader or connector."
+
+#: src/lib/help/pages.svelte.ts
+msgid "Search the note text and move between result pages. Open a note to inspect its timestamp in the chart."
+msgstr "Search the note text and move between result pages. Open a note to inspect its timestamp in the chart."
+
+#: src/lib/help/pages.svelte.ts
+msgid "Notes add context to treatments and reports without changing a glucose reading or its clinical classification."
+msgstr "Notes add context to treatments and reports without changing a glucose reading or its clinical classification."
+
+#: src/lib/help/pages.svelte.ts
+msgid "Search sees only records your account may read. Missing notes may reflect an uploader gap, the selected tenant, or your access scope."
+msgstr "Search sees only records your account may read. Missing notes may reflect an uploader gap, the selected tenant, or your access scope."
+
+#: src/lib/help/settings.svelte.ts
+msgid "Choose which supported notices appear in the in-app notification bell."
+msgstr "Choose which supported notices appear in the in-app notification bell."
+
+#: src/lib/help/settings.svelte.ts
+msgid "The rows come from the server's notification categories and your saved bell preferences for the current account."
+msgstr "The rows come from the server's notification categories and your saved bell preferences for the current account."
+
+#: src/lib/help/settings.svelte.ts
+msgid "Switch an optional notice on or off. Notices required for an alert rule or monitored person's safety remain governed by their own settings."
+msgstr "Switch an optional notice on or off. Notices required for an alert rule or monitored person's safety remain governed by their own settings."
+
+#: src/lib/help/settings.svelte.ts
+msgid "These choices change the in-app bell. Alert rules and their delivery channels are managed separately on the Alerts page."
+msgstr "These choices change the in-app bell. Alert rules and their delivery channels are managed separately on the Alerts page."
+
+#: src/lib/help/settings.svelte.ts
+msgid "Some switches cannot be changed in a demo or handed-off session. An alert rule can keep its own in-app channel active."
+msgstr "Some switches cannot be changed in a demo or handed-off session. An alert rule can keep its own in-app channel active."
+
+#: src/lib/help/settings.svelte.ts
+msgid "Chat integrations"
+msgstr "Chat integrations"
+
+#: src/lib/help/settings.svelte.ts
+msgid "Review chat accounts linked to your Nocturne identity and the available connector settings."
+msgstr "Review chat accounts linked to your Nocturne identity and the available connector settings."
+
+#: src/lib/help/settings.svelte.ts
+msgid "Linked identities and connector availability are returned by the server for the signed-in account."
+msgstr "Linked identities and connector availability are returned by the server for the signed-in account."
+
+#: src/lib/help/settings.svelte.ts
+msgid "Choose a default linked identity, edit its label, or revoke a link. Follow the connector's sign-in flow to add a new account."
+msgstr "Choose a default linked identity, edit its label, or revoke a link. Follow the connector's sign-in flow to add a new account."
+
+#: src/lib/help/settings.svelte.ts
+msgid "A linked account lets supported chat features address the correct user; the server controls authentication and permissions."
+msgstr "A linked account lets supported chat features address the correct user; the server controls authentication and permissions."
+
+#: src/lib/help/settings.svelte.ts
+msgid "Revoking a link stops that identity from being used here. If a connector is unavailable, ask the instance operator to check its configuration."
+msgstr "Revoking a link stops that identity from being used here. If a connector is unavailable, ask the instance operator to check its configuration."

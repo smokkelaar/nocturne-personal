@@ -2,16 +2,33 @@ import { guide } from "./guide.svelte.js";
 import type { HelpArticle } from "./documentation-types.js";
 
 /** Adds collapsed detail sections after the four standard sections of a guide. */
-function withDetails(
-  article: HelpArticle,
-  details: [string, string][]
-): HelpArticle {
+function withDetails(article: HelpArticle, details: [string, string][]): HelpArticle {
   article.sections.push(...details.map(([title, text]) => ({ title, text })));
   return article;
 }
 
 export function settingsArticles(): HelpArticle[] {
   return [
+    guide(
+      "/settings/notifications",
+      "Notifications",
+      "Choose which supported notices appear in the in-app notification bell.",
+      "The rows come from the server's notification categories and your saved bell preferences for the current account.",
+      "Switch an optional notice on or off. Notices required for an alert rule or monitored person's safety remain governed by their own settings.",
+      "These choices change the in-app bell. Alert rules and their delivery channels are managed separately on the Alerts page.",
+      "Some switches cannot be changed in a demo or handed-off session. An alert rule can keep its own in-app channel active.",
+      ["/alerts", "/settings"]
+    ),
+    guide(
+      "/settings/integrations/chat",
+      "Chat integrations",
+      "Review chat accounts linked to your Nocturne identity and the available connector settings.",
+      "Linked identities and connector availability are returned by the server for the signed-in account.",
+      "Choose a default linked identity, edit its label, or revoke a link. Follow the connector's sign-in flow to add a new account.",
+      "A linked account lets supported chat features address the correct user; the server controls authentication and permissions.",
+      "Revoking a link stops that identity from being used here. If a connector is unavailable, ask the instance operator to check its configuration.",
+      ["/settings", "/settings/connectors"]
+    ),
     guide(
       "/settings",
       "Settings",
@@ -20,12 +37,7 @@ export function settingsArticles(): HelpArticle[] {
       "Open a category from this page or the Settings menu. Platform administrators also see Platform administration. Setup starts the guided onboarding checklist again.",
       "Each category controls the matching part of Nocturne: sign-in, patient details, display, therapy context, reminders, data sources, or sharing.",
       "If a category or control is not visible, your role does not include the necessary permission. Ask an owner of the tenant. Settings always require sign-in, also on a public site.",
-      [
-        "/settings/account",
-        "/settings/patient",
-        "/settings/appearance",
-        "/settings/members",
-      ]
+      ["/settings/account", "/settings/patient", "/settings/appearance", "/settings/members"]
     ),
     guide(
       "/settings/teams",
@@ -243,11 +255,7 @@ export function settingsArticles(): HelpArticle[] {
       "Find your source under Server Connectors and open its setup/settings. Review connection status and latest sync. Apps, uploaders, and API tokens have separate controls here.",
       "Imported records feed the dashboard, reports, and patient histories. Each connector supports its own data types.",
       "A configured connector may still need sign-in or import selection. Connected does not prove a historical import is complete. Empty data may be a permission, date, or source-sync problem.",
-      [
-        "/settings/connectors/google-health",
-        "/reports/steps",
-        "/reports/heart-rate",
-      ]
+      ["/settings/connectors/google-health", "/reports/steps", "/reports/heart-rate"]
     ),
     withDetails(
       guide(

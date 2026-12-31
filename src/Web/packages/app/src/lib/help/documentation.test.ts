@@ -1,5 +1,6 @@
 import { DATA_ROUTES_PATH, GLUCOSE_REFERENCE_PATH } from "./reference-path.js";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   articles,
@@ -43,6 +44,11 @@ describe("contextual documentation", () => {
     const nav = buildAppNavigation(viewer).flatMap(
       (item) => item.children ?? (item.href ? [{ href: item.href }] : [])
     );
+    expect(
+      nav
+        .filter((link) => !all.some((article) => article.href === link.href))
+        .map((link) => link.href)
+    ).toEqual([]);
     for (const link of nav) {
       const article = all.find((item) => item.href === link.href);
       expect(article, link.href).toBeDefined();
@@ -202,7 +208,7 @@ describe("contextual documentation", () => {
     const google = articleFor("/settings/connectors/google-health", links);
     const text = google.sections.find((section) => section.title === "Common setup errors")!.text;
     const catalogue = readFileSync(
-      import.meta.resolve("@nocturne/translations/en.po"),
+      fileURLToPath(import.meta.resolve("@nocturne/translations/en.po")),
       "utf8"
     ).replace(/"\r?\n"/g, "");
     expect(catalogue.includes(`msgid ${JSON.stringify(text)}`)).toBe(true);

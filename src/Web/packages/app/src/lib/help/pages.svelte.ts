@@ -1,20 +1,24 @@
 import { guide } from "./guide.svelte.js";
 import type { HelpArticle } from "./documentation-types.js";
 
-/**
- * Extra collapsed sections, so a page guide stays short until a reader asks for
- * detail.
- */
-function withDetails(
-  article: HelpArticle,
-  details: [string, string][]
-): HelpArticle {
+/** Extra collapsed sections, so a page guide stays short until a reader asks for detail. */
+function withDetails(article: HelpArticle, details: [string, string][]): HelpArticle {
   article.sections.push(...details.map(([title, text]) => ({ title, text })));
   return article;
 }
 
 export function pageArticles(): HelpArticle[] {
   return [
+    guide(
+      "/notes",
+      "Notes",
+      "Find recorded notes and open their place in the glucose chart.",
+      "The list comes from note records stored in the selected tenant, including records sent by an uploader or connector.",
+      "Search the note text and move between result pages. Open a note to inspect its timestamp in the chart.",
+      "Notes add context to treatments and reports without changing a glucose reading or its clinical classification.",
+      "Search sees only records your account may read. Missing notes may reflect an uploader gap, the selected tenant, or your access scope.",
+      ["/treatments", "/reports"]
+    ),
     guide(
       "/",
       "Dashboard",
@@ -82,11 +86,7 @@ export function pageArticles(): HelpArticle[] {
       "The page opens on the last 7 days. The arrows move the period by its own length. The date range picker offers presets and custom dates. The buttons above the timeline show or hide Pump modes, Profiles, Basal, Overrides, and Activities. Dates and hidden rows are kept in the page address, so you can bookmark the view.",
       "The same spans appear as optional tracks under the dashboard chart and give context to basal and loop reports.",
       "A span without an end is still running and is drawn up to the end of the period. Spans are cut off at the edges of the period. An empty row means your source sent nothing for that category, not that the state never occurred.",
-      [
-        "/settings/connectors",
-        "/reports/basal-analysis",
-        "/reports/loop-analysis",
-      ]
+      ["/settings/connectors", "/reports/basal-analysis", "/reports/loop-analysis"]
     ),
     withDetails(
       guide(

@@ -61,7 +61,7 @@ describe("interactive report help", () => {
     expect(document.querySelectorAll('rect[stroke-dasharray="3 2"]')).toHaveLength(8);
     focusChart();
     await userEvent.keyboard("{End}{Enter}");
-    await expect.element(page.getByRole("status")).toHaveTextContent("4 U per day");
+    await expect.poll(() => page.getByRole("status").element().textContent).toContain("4 U per day");
   });
   it("reacts to units and live theme changes without saving preferences during example interactions", async () => {
     glucoseUnits.current = "mg/dl";

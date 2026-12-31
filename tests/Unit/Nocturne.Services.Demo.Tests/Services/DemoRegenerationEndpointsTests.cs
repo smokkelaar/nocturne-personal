@@ -114,7 +114,7 @@ public class DemoRegenerationEndpointsTests
         run.Advance(TimeSpan.FromHours(1));
         await Task.Delay(SettleTime);
 
-        clock.Reads.Should().Be(readsOnceParked, "a stopped loop that is past its next generation waits for a wake instead of looping");
+        clock.Reads.Should().Be(readsOnceSettled, "a stopped loop that is past its next generation waits for a wake instead of looping");
     }
 
     [Theory]

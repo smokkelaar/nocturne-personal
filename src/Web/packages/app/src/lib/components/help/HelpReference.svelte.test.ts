@@ -82,7 +82,9 @@ describe("code-backed documentation reference", () => {
     reference.value = undefined;
     reference.failure = new Error("offline");
     render(HelpReference, { kind: "glucose" });
-    await expect.poll(() => page.getByRole("status").element().textContent).toContain("could not be loaded");
+    await expect
+      .poll(() => page.getByRole("status").element().textContent)
+      .toContain("could not be loaded");
     await page.getByRole("button", { name: "Retry reference values" }).click();
     expect(reference.retry).toHaveBeenCalledOnce();
     await expect.element(page.getByRole("table")).not.toBeInTheDocument();

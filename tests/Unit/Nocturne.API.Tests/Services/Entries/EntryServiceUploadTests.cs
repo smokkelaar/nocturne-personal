@@ -3,9 +3,11 @@ using Microsoft.Extensions.Logging;
 using Moq;
 using Nocturne.API.Services.Entries;
 using Nocturne.Core.Contracts.Entries;
+using Nocturne.Core.Contracts.Legacy;
 using Nocturne.Core.Contracts.V4;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.V4;
+using Nocturne.Tests.Shared.Logging;
 using Xunit;
 
 namespace Nocturne.API.Tests.Services.Entries;
@@ -31,7 +33,7 @@ public class EntryServiceUploadTests
             .ReturnsAsync(new InvalidatingDecomposition<Entry>());
         StubStoredAt();
 
-        _sut = new EntryService(_store.Object, _decomposer.Object, Mock.Of<IEntryCache>(), _logger.Object);
+        _sut = new EntryService(_store.Object, _decomposer.Object, Mock.Of<IEntryCache>(), Mock.Of<IDocumentProcessingService>(), TimeProvider.System, _logger.Object);
     }
 
     [Fact]
@@ -63,7 +65,7 @@ public class EntryServiceUploadTests
             [
                 new Entry { Id = "a", Sgv = 120, Mills = 1000, Device = "Dexcom G7", Type = "sgv" },
                 new Entry { Id = "b", Mbg = 100, Mills = 2000, Type = "mbg" },
-                new Entry { Id = "c", Sgv = 130, Mills = 3000, Type = null! },
+                new Entry { Id = "c", Sgv = 130, Mills = 3000 },
             ],
             uploader: null);
 
@@ -123,8 +125,8 @@ public class EntryServiceUploadTests
     [Fact]
     public async Task ResendOfAReadingStoredUnderAUuidLegacyId_IsWrittenUnderThatId()
     {
-        var legacyId = Guid.NewGuid().ToString().ToUpperInvariant();
-        var stored = new Entry { Id = legacyId, Sgv = 164, Mgdl = 164, Mills = 1000, Device = "Trio", Type = "sgv" };
+        var legacyId = Guid.NewGuid().ToString();
+        var stored = new Entry { Id = legacyId.ToUpperInvariant(), Sgv = 164, Mgdl = 164, Mills = 1000, Device = "Trio", Type = "sgv" };
         StubStoredAt((1000L, stored));
 
         var upload = await _sut.UpsertUploadAsync(
@@ -209,10 +211,10 @@ public class EntryServiceUploadTests
                 LogLevel.Information,
                 It.IsAny<EventId>(),
                 It.Is<It.IsAnyType>((v, _) =>
-                    v!.ToString()!.Contains("Loop/57")
-                    && !v.ToString()!.Contains('\u202e')
-                    && !v.ToString()!.Contains('\u2028')
-                    && !v.ToString()!.Contains(new string('x', 250))),
+                    LoggedState.Text(v).Contains("Loop/57")
+                    && !LoggedState.Text(v).Contains('\u202e')
+                    && !LoggedState.Text(v).Contains('\u2028')
+                    && !LoggedState.Text(v).Contains(new string('x', 250))),
                 It.IsAny<Exception?>(),
                 It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
             Times.Once());
@@ -254,7 +256,7 @@ public class EntryServiceUploadTests
             l => l.Log(
                 LogLevel.Information,
                 It.IsAny<EventId>(),
-                It.Is<It.IsAnyType>((v, _) => v!.ToString()!.Contains(fragment)),
+                It.Is<It.IsAnyType>((v, _) => LoggedState.Text(v).Contains(fragment)),
                 It.IsAny<Exception?>(),
                 It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
             times);

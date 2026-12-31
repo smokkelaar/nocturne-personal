@@ -1,9 +1,8 @@
 <script lang="ts">
   import type { EntryRecord } from "#lib/constants/entry-categories.js";
+  import { getRecordZone } from "#lib/hooks/record-zone.svelte.js";
   import { entryCategoryName } from "#lib/constants/entry-category-labels.svelte.js";
-  import {
-    getEntryStyle,
-  } from "#lib/constants/entry-categories.js";
+  import { getEntryStyle } from "#lib/constants/entry-categories.js";
   import { Badge } from "#lib/components/ui/badge/index.js";
   import { Item } from "#lib/components/ui/item/index.js";
   import { Separator } from "#lib/components/ui/separator/index.js";
@@ -12,8 +11,8 @@
     formatDateTimeCompact,
     formatInsulinDisplay,
     formatCarbDisplay,
-    bg,
     bgLabel,
+    bgText,
   } from "#lib/utils/formatting.js";
 
   interface Props {
@@ -24,32 +23,28 @@
 
   let { records, activeRecordId, onSwitch }: Props = $props();
 
+  const zone = getRecordZone();
+
   function getPrimaryValue(r: EntryRecord): string {
     switch (r.kind) {
       case "bolus":
-        return r.data.insulin != null
-          ? `${formatInsulinDisplay(r.data.insulin)}U`
-          : "\u2014";
+        return r.data.insulin != null ? `${formatInsulinDisplay(r.data.insulin)}U` : "\u2014";
       case "carbs":
-        return r.data.carbs != null
-          ? `${formatCarbDisplay(r.data.carbs)}g`
-          : "\u2014";
+        return r.data.carbs != null ? `${formatCarbDisplay(r.data.carbs)}g` : "\u2014";
       case "bgCheck":
-        return r.data.mgdl != null ? `${bg(r.data.mgdl)} ${bgLabel()}` : "\u2014";
+        return r.data.mgdl != null ? `${bgText(r.data.mgdl)} ${bgLabel()}` : "\u2014";
       case "note":
         return r.data.text || "\u2014";
       case "deviceEvent":
         return r.data.eventType ?? "\u2014";
       case "basalInjection":
-        return r.data.units != null
-          ? `${formatInsulinDisplay(r.data.units)}U`
-          : "\u2014";
+        return r.data.units != null ? `${formatInsulinDisplay(r.data.units)}U` : "\u2014";
     }
   }
 
   function formatMills(mills: number | undefined): string {
     if (!mills) return "\u2014";
-    return formatDateTimeCompact(new Date(mills).toISOString());
+    return formatDateTimeCompact(mills, zone.current);
   }
 </script>
 

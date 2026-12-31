@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using NJsonSchema.Annotations;
 
 namespace Nocturne.Core.Models.V4;
@@ -26,8 +27,12 @@ namespace Nocturne.Core.Models.V4;
 /// <seealso cref="ApsSnapshot"/>
 /// <seealso cref="TempBasal"/>
 [JsonSchemaFlatten]
-public class Bolus : V4RecordBase, IDeviceAttributed
+public class Bolus : V4RecordBase, IDeviceAttributed, IInsulinContextHolder, ISyncIdentified, IPersonEditable
 {
+    /// <inheritdoc />
+    [JsonIgnore]
+    public string[]? EditedFields { get; set; }
+
     /// <summary>
     /// Insulin units delivered
     /// </summary>
@@ -50,21 +55,80 @@ public class Bolus : V4RecordBase, IDeviceAttributed
     public BolusType? BolusType { get; set; }
 
     /// <summary>
-    /// Whether this bolus was auto-delivered by an APS system
+    /// Whether this bolus was auto-delivered by an APS system: the same fact as <see cref="Kind"/>.
     /// </summary>
-    public bool Automatic { get; set; }
+    /// <remarks>
+    /// Setting either this or <see cref="Kind"/> makes the bolus automatic, and both then read so, in
+    /// whichever order they were set. A source that knows only one of the two (a connector that sets
+    /// <see cref="Automatic"/>, a client that sends <see cref="Kind"/>) cannot store a bolus the two
+    /// disagree on, and readers that filter by <see cref="Kind"/> see every automatic bolus.
+    /// </remarks>
+    public bool Automatic
+    {
+        get => _automatic || _kind == BolusKind.Algorithm;
+        set => _automatic = value;
+    }
 
     /// <summary>
     /// How this bolus was initiated: <see cref="BolusKind.Manual"/> for user-initiated,
-    /// <see cref="BolusKind.Algorithm"/> for any bolus delivered automatically (SMBs, automatic boluses),
-    /// which is every bolus with <see cref="Automatic"/> set.
+    /// <see cref="BolusKind.Algorithm"/> for any bolus delivered automatically (SMBs, automatic boluses).
+    /// Algorithm whenever <see cref="Automatic"/> is set.
     /// </summary>
-    public BolusKind Kind { get; set; } = BolusKind.Manual;
+    public BolusKind Kind
+    {
+        get => _automatic ? BolusKind.Algorithm : _kind;
+        set => _kind = value;
+    }
+
+    private bool _automatic;
+    private BolusKind _kind = BolusKind.Manual;
 
     /// <summary>
-    /// Duration in minutes for extended/square boluses
+    /// How long the extended part of a <see cref="V4.BolusType.Square"/> or <see cref="V4.BolusType.Dual"/> bolus
+    /// took to give, in minutes: less than was programmed for one that was stopped (<see cref="RanFor"/>).
     /// </summary>
     public double? Duration { get; set; }
+
+    /// <summary>
+    /// The units of <see cref="Insulin"/> a <see cref="V4.BolusType.Dual"/> bolus gave at once; the rest was given
+    /// evenly over <see cref="Duration"/>. Null when the source does not say, and for any other type.
+    /// </summary>
+    public double? ImmediateInsulin { get; set; }
+
+    /// <summary>
+    /// A shallow copy that gave <paramref name="insulin"/> units and was stopped <paramref name="duration"/> minutes
+    /// into its extended part.
+    /// </summary>
+    public Bolus StoppedAfter(double insulin, double duration)
+    {
+        var copy = (Bolus)MemberwiseClone();
+        (copy.Insulin, copy.Duration) = (insulin, duration);
+        return copy;
+    }
+
+    /// <summary>
+    /// A shallow copy of a dual bolus that gave <paramref name="extended"/> of its units over <paramref name="minutes"/>
+    /// minutes and the rest at once.
+    /// </summary>
+    public Bolus WithExtendedPart(double extended, double minutes)
+    {
+        var copy = (Bolus)MemberwiseClone();
+        (copy.ImmediateInsulin, copy.Duration) = (Insulin - extended, minutes);
+        return copy;
+    }
+
+    /// <summary>
+    /// How long an extended part ran that was programmed to give <paramref name="programmed"/> units in
+    /// <paramref name="programmedMinutes"/>. A pump keeps the programmed rate, so one that gave only
+    /// <paramref name="given"/> units was stopped, or still runs, after that share of the time.
+    /// </summary>
+    public static double? RanFor(double? programmedMinutes, double? given, double? programmed) =>
+        programmedMinutes is { } minutes && given is > 0 && programmed > given
+            ? ScaledRounding.Round(minutes * given.Value / programmed.Value, 1)
+            : programmedMinutes;
+
+    /// <summary>The longest <see cref="Duration"/> read as real; a longer one is taken as not known.</summary>
+    public static readonly TimeSpan MaxExtendedDuration = TimeSpan.FromHours(12);
 
     /// <summary>
     /// APS system sync/deduplication identifier (used by Loop and AAPS)
@@ -80,6 +144,25 @@ public class Bolus : V4RecordBase, IDeviceAttributed
     /// Snapshot of the patient's insulin pharmacokinetic settings at delivery time.
     /// </summary>
     public TreatmentInsulinContext? InsulinContext { get; set; }
+
+    /// <summary>
+    /// Whether a write onto a stored row keeps the <see cref="InsulinContext"/> of the row. Set for a dose sent again by
+    /// a writer who may not see the row, since a copy of the settings on this record would be in the answer. It has no
+    /// effect on a new row, or on one that holds no settings.
+    /// </summary>
+    [JsonIgnore]
+    public bool KeepsStoredInsulin { get; set; }
+
+    /// <summary>
+    /// The <see cref="InsulinType"/> of a bolus that keeps its stored <paramref name="context"/>: what the writer
+    /// <paramref name="sent"/> can change the spelling, or give the name when the stored bolus has none.
+    /// </summary>
+    public static string? KeptInsulinType(string? sent, string? storedType, TreatmentInsulinContext context)
+    {
+        string?[] names = [.. new[] { storedType, context.InsulinName }.Where(TreatmentInsulinContext.IsInsulinName)];
+        sent = sent?.Trim();
+        return names.Length == 0 || names.Contains(sent, StringComparer.OrdinalIgnoreCase) ? sent : names[0];
+    }
 
     /// <summary>
     /// Unabsorbed insulin from previous boluses at time of delivery

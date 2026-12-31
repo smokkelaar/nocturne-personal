@@ -8,6 +8,8 @@ export { default as GlucoseChart } from "./GlucoseChart.svelte";
 export { default as GlucoseChartView } from "./GlucoseChartView.svelte";
 export { default as GlucoseChartShell } from "./GlucoseChartShell.svelte";
 export { default as ChartLegend } from "./ChartLegend.svelte";
+export { default as BgCheckSwatch } from "./legend/BgCheckSwatch.svelte";
+export { default as SensorErrorSwatch } from "./legend/SensorErrorSwatch.svelte";
 export { default as ChartTooltip } from "./ChartTooltip.svelte";
 
 export { default as GlucoseTrack } from "./tracks/GlucoseTrack.svelte";
@@ -19,6 +21,7 @@ export { default as PredictionVisualizations } from "./tracks/PredictionVisualiz
 export { default as ThresholdRules } from "./tracks/ThresholdRules.svelte";
 export { default as ThresholdRule } from "./tracks/ThresholdRule.svelte";
 export { default as TemporaryTargetTrack } from "./tracks/TemporaryTargetTrack.svelte";
+export { default as DataExclusionTrack } from "./tracks/DataExclusionTrack.svelte";
 export { default as ChartHighlight } from "./tracks/ChartHighlight.svelte";
 export { default as TrackAxis } from "./tracks/TrackAxis.svelte";
 export { default as TrackLabel } from "./tracks/TrackLabel.svelte";
@@ -34,10 +37,11 @@ export { default as TrackerMarkers } from "./markers/TrackerMarkers.svelte";
 export { default as BasalInjectionMarker } from "./markers/BasalInjectionMarker.svelte";
 export { default as BasalInjectionMarkers } from "./markers/BasalInjectionMarkers.svelte";
 export { default as BgCheckMarkers } from "./markers/BgCheckMarkers.svelte";
+export { default as NoteMarkers } from "./markers/NoteMarkers.svelte";
+export { default as FluidMarkers } from "./markers/FluidMarkers.svelte";
 
 export * from "./print/index.js";
 export * from "./icons/index.js";
-
 
 export { default as StatTiles } from "./report/StatTiles.svelte";
 export { default as DataTable } from "./report/DataTable.svelte";
@@ -45,6 +49,10 @@ export { default as PercentileBands } from "./report/PercentileBands.svelte";
 export { default as LayeredChart } from "./report/LayeredChart.svelte";
 export { default as ReportView } from "./report/ReportView.svelte";
 export { default as CategoryBars } from "./report/CategoryBars.svelte";
-export { default as StackedBar, type StackedBarSegment, type StackedBarInset } from "./report/StackedBar.svelte";
+export {
+  default as StackedBar,
+  type StackedBarSegment,
+  type StackedBarInset,
+} from "./report/StackedBar.svelte";
 export { default as ComparisonRow } from "./report/ComparisonRow.svelte";
 export { default as ComparisonChart } from "./report/ComparisonChart.svelte";

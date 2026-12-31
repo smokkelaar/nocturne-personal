@@ -7,6 +7,7 @@ using Nocturne.API.Authorization;
 using Nocturne.API.Controllers.V4.Base;
 using Nocturne.API.Extensions;
 using Nocturne.Core.Contracts.Auth;
+using Nocturne.Core.Models.Authorization;
 using Nocturne.Core.Models.Configuration;
 using OpenApi.Remote.Attributes;
 
@@ -19,18 +20,19 @@ namespace Nocturne.API.Controllers.V4.Identity;
 /// sessions also ends the trust of every other trusted device.
 /// </summary>
 /// <remarks>
-/// A session is a refresh-token rotation chain sharing a single OIDC session ID.
+/// A session is a refresh-token rotation chain sharing a single OIDC session ID. A session opened from a sign-in link
+/// (<see cref="AuthContext.IsHandedOff"/>) ends itself only: ending the person's other sessions asks for a sign-in.
 /// </remarks>
 /// <seealso cref="IRefreshTokenService"/>
 [ApiController]
 [Tags("Identity")]
 [Route("api/v4/account/sessions")]
 [Authorize]
+[RequireSession]
 [Produces("application/json")]
 public class SessionsController : ControllerBase
 {
     private readonly IRefreshTokenService _refreshTokenService;
-    private readonly ITrustedDeviceService _trustedDevices;
     private readonly IAuthAuditService _auditService;
     private readonly OidcOptions _options;
     private readonly ILogger<SessionsController> _logger;
@@ -40,13 +42,11 @@ public class SessionsController : ControllerBase
     /// </summary>
     public SessionsController(
         IRefreshTokenService refreshTokenService,
-        ITrustedDeviceService trustedDevices,
         IAuthAuditService auditService,
         IOptions<OidcOptions> options,
         ILogger<SessionsController> logger)
     {
         _refreshTokenService = refreshTokenService;
-        _trustedDevices = trustedDevices;
         _auditService = auditService;
         _options = options.Value;
         _logger = logger;
@@ -100,6 +100,7 @@ public class SessionsController : ControllerBase
     [DenyDemoSubject]
     [RemoteCommand(Invalidates = ["List"])]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult> Revoke(string sessionId, CancellationToken ct)
     {
@@ -107,6 +108,11 @@ public class SessionsController : ControllerBase
         if (subjectId is null)
         {
             return Unauthorized();
+        }
+
+        if (IsHandedOff && sessionId != HttpContext.GetAuthContext()?.SessionId)
+        {
+            return RequireInteractiveSessionAttribute.SignInRequired(HttpContext);
         }
 
         // The revoke is subject-scoped, so a session ID belonging to another subject
@@ -133,18 +139,24 @@ public class SessionsController : ControllerBase
     /// <remarks>
     /// On the shared demo subject, "everything else" is every other visitor currently using it.
     /// </remarks>
-    /// <inheritdoc cref="IRefreshTokenService.RevokeOtherSessionsForSubjectAsync"/>
+    /// <inheritdoc cref="IRefreshTokenService.EndOthersForSubjectAsync"/>
     [HttpPost("revoke-others")]
     [DenyDemoSubject]
     [RemoteCommand(Invalidates = ["List", "TrustedDevices_List"])]
     [ProducesResponseType(typeof(RevokeOthersResultDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<ActionResult<RevokeOthersResultDto>> RevokeOthers(CancellationToken ct)
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    public async Task<ActionResult<RevokeOthersResultDto>> RevokeOthers()
     {
         var subjectId = HttpContext.GetSubjectId();
         if (subjectId is null)
         {
             return Unauthorized();
+        }
+
+        if (IsHandedOff)
+        {
+            return RequireInteractiveSessionAttribute.SignInRequired(HttpContext);
         }
 
         // Without a resolvable current session (e.g. bearer-token caller with no session
@@ -155,27 +167,28 @@ public class SessionsController : ControllerBase
             return this.BadRequestProblem("Current session could not be determined.");
         }
 
-        var revoked = await _refreshTokenService.RevokeOtherSessionsForSubjectAsync(
-            subjectId.Value, currentSessionId, "Revoked by user (logout everywhere else)");
+        // Someone signing every other device out has usually lost one. A trust left on it would
+        // let its next sign-in skip the authenticator code.
+        var ended = await _refreshTokenService.EndOthersForSubjectAsync(
+            subjectId.Value, currentSessionId, Request.Cookies[SessionCookieExtensions.TrustedDeviceCookieName],
+            "Revoked by user (logout everywhere else)");
 
         _logger.LogInformation(
             "Other sessions revoked: subject_id={SubjectId} tokens={Count}",
-            subjectId, revoked);
+            subjectId, ended.Tokens);
 
-        // Someone signing every other device out has usually lost one. A trust left on it would
-        // let its next sign-in skip the authenticator code.
-        var untrusted = await _trustedDevices.RevokeOthersAsync(
-            subjectId.Value, Request.Cookies[SessionCookieExtensions.TrustedDeviceCookieName], ct);
-        if (untrusted > 0)
+        if (ended.TrustedDevices > 0)
         {
             await _auditService.LogAsync(AuthAuditEventType.DeviceTrustRevoked, subjectId, success: true,
                 ipAddress: HttpContext.GetClientAddress(),
                 userAgent: Request.Headers.UserAgent.ToString(),
-                detailsJson: JsonSerializer.Serialize(new { others = true, count = untrusted, reason = "sessions_revoked" }));
+                detailsJson: JsonSerializer.Serialize(new { others = true, count = ended.TrustedDevices, reason = "sessions_revoked" }));
         }
 
-        return Ok(new RevokeOthersResultDto { RevokedTokenCount = revoked });
+        return Ok(new RevokeOthersResultDto { RevokedTokenCount = ended.Tokens });
     }
+
+    private bool IsHandedOff => HttpContext.GetAuthContext() is { IsHandedOff: true };
 
     /// <summary>
     /// Resolves the session key of the request's refresh-token cookie, or null when

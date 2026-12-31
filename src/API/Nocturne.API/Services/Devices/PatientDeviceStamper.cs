@@ -1,3 +1,4 @@
+using Nocturne.Connectors.Core.Services;
 using Nocturne.Core.Clinical.Devices;
 using Nocturne.Core.Constants;
 using Nocturne.Core.Contracts.Devices;
@@ -25,26 +26,6 @@ internal sealed class PatientDeviceStamper : IPatientDeviceStamper
     private readonly IPatientDeviceRepository _patientDeviceRepository;
     private readonly DeviceDateClockResolver _deviceDates;
     private readonly ILogger<PatientDeviceStamper> _logger;
-
-    /// <summary>
-    /// Connector data sources that identify a specific device manufacturer, keyed by the
-    /// manufacturer name as it appears in <see cref="DeviceCatalog"/> / <see cref="PatientDevice.Manufacturer"/>.
-    /// Aggregators (Glooko, Nightscout, Tidepool) and uploader apps are intentionally absent —
-    /// they carry data from any manufacturer.
-    /// </summary>
-    private static readonly Dictionary<string, string[]> ManufacturerConnectorSources = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["dexcom"] = [DataSources.DexcomConnector],
-        ["abbott"] = [DataSources.LibreConnector],
-        ["medtronic"] = [DataSources.MiniMedConnector, DataSources.CareLinkConnector],
-        ["tandem"] = [DataSources.TConnectSyncConnector],
-        ["ypsomed"] = [DataSources.MyLifeConnector],
-        ["senseonics"] = [DataSources.EversenseConnector],
-    };
-
-    private static readonly HashSet<string> ManufacturerSpecificSources = new(
-        ManufacturerConnectorSources.Values.SelectMany(s => s),
-        StringComparer.OrdinalIgnoreCase);
 
     public PatientDeviceStamper(
         IPatientDeviceRepository patientDeviceRepository,
@@ -83,18 +64,15 @@ internal sealed class PatientDeviceStamper : IPatientDeviceStamper
         var unstamped = records.Where(r => !r.PatientDeviceId.HasValue).ToList();
         if (unstamped.Count == 0) return;
 
-        // Device usage windows are user-entered local dates, so records match on the wearer's local
-        // day. Pad the candidate fetch by a day in each direction: a record's local date can differ
-        // from its UTC date by up to a day either way.
-        var min = unstamped.Min(r => r.Timestamp).AddDays(-1);
-        var max = unstamped.Max(r => r.Timestamp).AddDays(1);
+        var min = unstamped.Min(r => r.Timestamp);
+        var max = unstamped.Max(r => r.Timestamp);
         var candidates = (await _patientDeviceRepository.GetByDateRangeAsync(min, max, ct))
             .Where(d => categories.Contains(d.DeviceCategory))
             .ToList();
         if (candidates.Count == 0) return;
 
         DeviceDateClock? clock = null;
-        if (unstamped.Any(r => r.UtcOffset is null))
+        if (unstamped.Any(r => PatientDeviceUsage.PossibleOffset(r.UtcOffset) is null))
             clock = await _deviceDates.ResolveAsync(ct);
 
         var unresolved = 0;
@@ -158,13 +136,9 @@ internal sealed class PatientDeviceStamper : IPatientDeviceStamper
 
     private static bool IsCompatible(PatientDevice device, string? source)
     {
-        if (string.IsNullOrEmpty(source) || !ManufacturerSpecificSources.Contains(source))
-            return true;
-
-        var manufacturer = ManufacturerOf(device);
-        return manufacturer is not null
-            && ManufacturerConnectorSources.TryGetValue(manufacturer, out var sources)
-            && sources.Contains(source, StringComparer.OrdinalIgnoreCase);
+        var required = ConnectorMetadataService.ManufacturerOfDataSource(source);
+        return required is null
+            || string.Equals(ManufacturerOf(device), required, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Catalog manufacturer when the device is catalog-linked, else its own Manufacturer field.</summary>

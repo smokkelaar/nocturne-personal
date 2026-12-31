@@ -92,13 +92,13 @@ public class V4WriteScopeGatingTests
         public const string TenantSettingsScope = "tenant administration, gated on tenant.settings";
 
         /// <summary>
-        /// The same tenant-administration gate as <see cref="TenantSettingsScope"/>, enforced in the
-        /// handler because the action also admits the CareLink desktop link token, whose scope is
-        /// outside the OAuth vocabulary and resolves to an empty set — no attribute can express it.
+        /// Who may sign in to CareLink, decided in the handler because no attribute can express it: a
+        /// session needs only connectors.readwrite, another credential tenant.settings, and the desktop
+        /// link token holds a scope outside the OAuth vocabulary that resolves to an empty set.
         /// Every controller filed under this must have a test that drives the real handler, which
         /// <see cref="HandlerGuardedControllers_HaveABehaviouralTest"/> asserts.
         /// </summary>
-        public const string ConnectorHandlerGuard = "tenant.settings enforced in the handler";
+        public const string ConnectorHandlerGuard = "connectors.readwrite of a session, or tenant.settings, enforced in the handler";
 
         /// <summary>
         /// POST whose handler computes and returns: a statistic over the values in the request
@@ -182,14 +182,12 @@ public class V4WriteScopeGatingTests
             ["TenantCreationInviteAdminController"] = V4ScopeGuardExemptions.PlatformAdminRole,
             ["PlatformPolicyController"] = V4ScopeGuardExemptions.PlatformAdminRole,
             ["PeerAdminController"] = V4ScopeGuardExemptions.PlatformAdminRole,
+            ["RelayAdminController"] = V4ScopeGuardExemptions.PlatformAdminRole,
+            ["UsageReportAdminController"] = V4ScopeGuardExemptions.PlatformAdminRole,
             ["TenantNotificationsController"] = V4ScopeGuardExemptions.PlatformAdminRole,
 
             ["DeduplicationController"] = NotDataCategory.SuperuserAttribute,
             ["MigrationController"] = NotDataCategory.SuperuserAttribute,
-
-            // CompatibilityController repeats [RequireSuperuser] per action rather than carrying it on
-            // the class.
-            ["CompatibilityController"] = NotDataCategory.SuperuserAttribute,
             ["RejectedUploadsController"] = NotDataCategory.TenantSettingsScope,
 
             ["DevAdminController"] = NotDataCategory.DevelopmentOnly,
@@ -243,7 +241,6 @@ public class V4WriteScopeGatingTests
             ["CoachMarkController"] = NotDataCategory.PresentationState,
             ["UserPreferencesController"] = NotDataCategory.PresentationState,
 
-            ["AnalyticsController"] = NotDataCategory.TenantOperationalConfig,
             ["AuditController"] = NotDataCategory.TenantOperationalConfig,
             ["TenantSettingsController"] = NotDataCategory.TenantOperationalConfig,
 
@@ -256,6 +253,10 @@ public class V4WriteScopeGatingTests
             // The heartbeat sets the instance-wide chat-channel availability; only the web app's own
             // bot process, which presents the instance key, reports it.
             ["SystemController"] = V4ScopeGuardExemptions.InstanceKey,
+
+            // Resolve is a POST only to keep the session token out of the URL; it reads a refresh
+            // token's owner and writes nothing. Only the hosting operator, with the instance key, asks.
+            ["SessionResolutionController"] = V4ScopeGuardExemptions.InstanceKey,
         };
 
     /// <summary>
@@ -267,20 +268,19 @@ public class V4WriteScopeGatingTests
     private static readonly IReadOnlyDictionary<string, string> GateExemptWriteActions =
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            // The rest of DiscrepancyController is [RequireSuperuser]; the ingest route is deliberately
-            // [AllowAnonymous], so there is no credential whose scopes could be checked.
-            ["DiscrepancyController.IngestDiscrepancy"] = NotDataCategory.AnonymousByDeclaration,
-
             // The caller's own notification bookkeeping: MarkAsRead / MarkAllAsRead set read_at,
             // DismissNotification sets the archive flags. Each is confined to a row whose UserId is
             // the caller's subject (InAppNotificationService checks it, and the mark-all repository
             // query is keyed by user), and none changes alert state — archiving an alert.firing
-            // notification neither acknowledges nor silences the excursion behind it. Same category
-            // as CoachMarkController and UserPreferencesController above; the rest of
-            // NotificationsController is gated on alerts.readwrite.
+            // notification neither acknowledges nor silences the excursion behind it. SetBellSetting
+            // writes which types the caller's own bell shows, keyed by their subject, needs the
+            // member's own sign-in ([RequireInteractiveSession]), and changes no notification or
+            // alert. Same category as CoachMarkController and UserPreferencesController above; the
+            // rest of NotificationsController is gated on alerts.readwrite.
             ["NotificationsController.MarkAsRead"] = NotDataCategory.PresentationState,
             ["NotificationsController.MarkAllAsRead"] = NotDataCategory.PresentationState,
             ["NotificationsController.DismissNotification"] = NotDataCategory.PresentationState,
+            ["NotificationsController.SetBellSetting"] = NotDataCategory.PresentationState,
 
             // Both open a pull request on the upstream repository through the GitHub API and
             // persist no tenant row, the same shape as SupportController above. The relay route is
@@ -356,6 +356,10 @@ public class V4WriteScopeGatingTests
 
             // Links the chat account the pending token names to the caller's own subject.
             ["ChatIdentityController.ClaimLink"] = NotDataCategory.OwnSignIn,
+            // Starts, then finishes, a relayed Discord sign-in that links the caller's own account,
+            // or adds the bot to a server (a platform admin only, checked in the action).
+            ["RelayDiscordController.AuthorizeRelayDiscord"] = NotDataCategory.OwnSignIn,
+            ["RelayDiscordController.ReadRelayDiscordClaim"] = NotDataCategory.OwnSignIn,
             // [InviteTokenAuthorized]: the invite token admits an identity with no scopes at all.
             ["MemberInviteController.AcceptInvite"] = NotDataCategory.CapabilityToken,
 
@@ -426,6 +430,10 @@ public class V4WriteScopeGatingTests
             // detection write the compression_low_suggestions rows that propose one.
             ["CompressionLowController"] = Scope.GlucoseReadWrite,
 
+            // glucose: a person's mark is a DataExclusion state span, the same category as an
+            // accepted compression low above. The controller's reads take the analytics scopes.
+            ["ErroneousReadingsController"] = Scope.GlucoseReadWrite,
+
             // treatments: boluses / basal_injections / bolus_calculations sit under treatments.read;
             // notes are the V4 form of a legacy text treatment. v1 treatments create requires
             // treatments.readwrite.
@@ -452,6 +460,10 @@ public class V4WriteScopeGatingTests
             // person's profile switch takes therapy.readwrite, as writing the profile does.
             ["ProfileActivationsController"] = Scope.TherapyReadWrite,
 
+            // therapy: a remote-control registration is served on the profile, which v1 uploaders
+            // write with therapy.readwrite.
+            ["RemoteControlRegistrationsController"] = Scope.TherapyReadWrite,
+
             // treatments: carb_intakes sits under treatments.read, POST /meals also writes a bolus,
             // and treatment_foods is keyed by carb intake (the food catalog is only read).
             ["CarbIntakeController"] = Scope.TreatmentsReadWrite,
@@ -477,6 +489,7 @@ public class V4WriteScopeGatingTests
             // connectors: a connector's configuration and secrets. ConnectorConfigurationScopeTests
             // pins who keeps it.
             ["ConfigurationController"] = Scope.ConnectorsReadWrite,
+            ["ConnectorStatusController"] = Scope.ConnectorsReadWrite,
             ["OuraController"] = Scope.TenantSettings,
 
             // treatments: state_spans is the decomposed form of the legacy treatment events
@@ -519,6 +532,7 @@ public class V4WriteScopeGatingTests
             // categories are their own dedicated tables.
             ["SleepController"] = Scope.SleepReadWrite,
             ["HeartRateController"] = Scope.HeartRateReadWrite,
+            ["FluidIntakeController"] = Scope.FoodReadWrite,
             ["StepCountController"] = Scope.StepCountReadWrite,
             ["TempBasalController"] = Scope.TreatmentsReadWrite,
 
@@ -557,6 +571,8 @@ public class V4WriteScopeGatingTests
             // profile and bolus maths read; patient_insulins carries DIA / peak / curve, the inputs
             // to the IOB calculation. Both are therapy settings.
             ["PatientRecordController.UpdatePatientRecord"] = Scope.TherapyReadWrite,
+            ["PatientRecordController.SetCarbAbsorptionRate"] = Scope.TherapyReadWrite,
+            ["PatientRecordController.SetTargetGroup"] = Scope.TherapyReadWrite,
             ["PatientRecordController.CreateInsulin"] = Scope.TherapyReadWrite,
             ["PatientRecordController.UpdateInsulin"] = Scope.TherapyReadWrite,
             ["PatientRecordController.DeleteInsulin"] = Scope.TherapyReadWrite,
@@ -567,6 +583,8 @@ public class V4WriteScopeGatingTests
             ["PatientRecordController.UpdateDevice"] = Scope.DevicesReadWrite,
             ["PatientRecordController.DeleteDevice"] = Scope.DevicesReadWrite,
             ["PatientRecordController.ReorderDevices"] = Scope.DevicesReadWrite,
+            ["PatientRecordController.SetPrimaryCgm"] = Scope.DevicesReadWrite,
+            ["PatientRecordController.ClearPrimaryCgm"] = Scope.DevicesReadWrite,
 
             // Accepting a match writes a treatment_foods row keyed by the carb intake — a COB input,
             // the same table NutritionController gates on treatments.readwrite. Dismissing writes
@@ -957,7 +975,7 @@ public class V4WriteScopeGatingTests
     [Fact]
     public void HandlerGuardedControllers_HaveABehaviouralTest()
     {
-        // ConnectorConfigurationScopeTests drives Start and Complete through the real handler.
+        // ConnectorConfigurationScopeTests drives every action through the real handler.
         var covered = new[] { "CareLinkConnectController" };
 
         GateExemptControllers
@@ -1086,7 +1104,7 @@ public class V4WriteScopeGatingTests
             controller,
             actionName,
             new HashSet<string>(grantedScopes),
-            authenticated ? new AuthContext { IsAuthenticated = true } : null);
+            authenticated ? new AuthContext { IsAuthenticated = true, AuthType = AuthType.SessionCookie } : null);
 
     private static DefaultHttpContext NewHttpContext(bool authenticated, string[] grantedScopes)
     {

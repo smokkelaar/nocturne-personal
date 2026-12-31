@@ -7,12 +7,12 @@ using Nocturne.API.Controllers.V4.Analytics;
 using Nocturne.API.Controllers.V4.Base;
 using Nocturne.API.Controllers.V4.Profiles;
 using Nocturne.API.Controllers.V4.Treatments;
+using Nocturne.API.Services.Profiles;
 using Nocturne.API.Services.Realtime;
 using Nocturne.API.Tests.Infrastructure;
 using Nocturne.Core.Contracts.Devices;
 using Nocturne.Core.Contracts.Glucose;
 using Nocturne.Core.Contracts.Profiles;
-using Nocturne.Core.Contracts.Repositories;
 using Nocturne.Core.Contracts.Sleep;
 using Nocturne.Core.Contracts.Treatments;
 using Nocturne.Core.Contracts.V4;
@@ -116,7 +116,6 @@ public class V4ListDateSpanTests
             Mock.Of<ICarbIntakeRepository>(),
             Mock.Of<IBolusRepository>(),
             Mock.Of<ITreatmentFoodService>(),
-            Mock.Of<IFoodRepository>(),
             mealRead.Object)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() },
@@ -125,10 +124,12 @@ public class V4ListDateSpanTests
 
     private static async Task<IActionResult> Invoke(string list, DateTime? from, DateTime? to)
     {
-        var spans = new StateSpansController(Mock.Of<IStateSpanService>(), Mock.Of<ISignalRBroadcastService>());
+        var spans = new StateSpansController(Mock.Of<IStateSpanService>());
         var sleep = new SleepController(Mock.Of<ISleepService>());
-        var carbIntakes = new CarbIntakeController(Mock.Of<ICarbIntakeRepository>(), Mock.Of<ITreatmentFoodService>());
-        var tempBasal = new TempBasalController(Mock.Of<ITempBasalRepository>(), Mock.Of<IPatientDeviceStamper>());
+        var carbIntakes = new CarbIntakeController(Mock.Of<ICarbIntakeRepository>(), Mock.Of<ITreatmentFoodService>(), null!);
+        var tempBasal = new TempBasalController(
+            Mock.Of<ITempBasalRepository>(), Mock.Of<IPatientDeviceStamper>(),
+            Nocturne.API.Tests.TestDoubles.CurrentBasalReaders.Over(Nocturne.API.Tests.TestDoubles.InsulinDeliveryReaders.Over()));
         var profile = new ProfileController(
             Mock.Of<ITherapySettingsRepository>(),
             Mock.Of<IBasalScheduleRepository>(),
@@ -139,7 +140,11 @@ public class V4ListDateSpanTests
             Mock.Of<IProfileDeletionService>(),
             TempBasalTestDeps.NoReresolution(),
             Mock.Of<Nocturne.API.Services.V4.ILoopClosedLoopStamper>(),
-            Mock.Of<IRawMmolProfileDetector>());
+            Mock.Of<IRawMmolProfileDetector>(),
+            Mock.Of<IProfileMoveStamper>(),
+            HandEnteredProfileTestDeps.NoOrigins(),
+            Mock.Of<IHandEnteredProfiles>(),
+            HandEnteredProfileTestDeps.App());
         foreach (var controller in new ControllerBase[] { spans, sleep, carbIntakes, tempBasal, profile })
             controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
 

@@ -8,7 +8,7 @@
   import { cn } from "#lib/utils/index.js";
   import { labelFor } from "#lib/components/ui/enum-value.js";
   import type { DeviceCatalogEntry } from "#lib/api/index.js";
-  import { deviceCategoryLabels } from "./labels";
+  import { deviceCategoryLabels } from "./labels.svelte";
 
   interface Props {
     id: string;
@@ -32,20 +32,18 @@
   const matches = $derived.by(() => {
     const q = search.trim().toLowerCase();
     if (!q) return catalog;
-    return catalog.filter((e) =>
-      `${e.manufacturer} ${e.name}`.toLowerCase().includes(q),
-    );
+    return catalog.filter((e) => `${e.manufacturer} ${e.name}`.toLowerCase().includes(q));
   });
 
   const byCategory = $derived(
     [...new Set(matches.map((e) => e.category ?? ""))].map(
-      (category) => [category, matches.filter((e) => (e.category ?? "") === category)] as const,
-    ),
+      (category) => [category, matches.filter((e) => (e.category ?? "") === category)] as const
+    )
   );
 
   const typed = $derived(search.trim());
   const typedIsListed = $derived(
-    catalog.some((e) => e.name?.toLowerCase() === typed.toLowerCase()),
+    catalog.some((e) => e.name?.toLowerCase() === typed.toLowerCase())
   );
 
   function pick(entry: DeviceCatalogEntry) {
@@ -94,7 +92,7 @@
           </Command.Group>
         {/if}
         {#each byCategory as [category, entries] (category)}
-          <Command.Group heading={labelFor(deviceCategoryLabels, category) ?? category}>
+          <Command.Group heading={labelFor(deviceCategoryLabels(), category) ?? category}>
             {#each entries as entry (entry.id)}
               <Command.Item
                 value={entry.id ?? ""}

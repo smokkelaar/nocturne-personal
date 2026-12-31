@@ -198,7 +198,7 @@ public class EntryReadServiceTests
                 It.IsAny<int>(), 0, true, It.IsAny<DateTime?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>(), null, It.IsAny<GlucoseStreams>()))
             .ReturnsAsync(new[] { sg });
 
-        var result = await _sut.GetCurrentAsync();
+        var result = await _sut.GetCurrentAsync(Now);
 
         Assert.NotNull(result);
         Assert.Equal("sgv", result.Type);
@@ -214,9 +214,32 @@ public class EntryReadServiceTests
                 It.IsAny<int>(), 0, true, It.IsAny<DateTime?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>(), null, It.IsAny<GlucoseStreams>()))
             .ReturnsAsync(Enumerable.Empty<SensorGlucose>());
 
-        var result = await _sut.GetCurrentAsync();
+        var result = await _sut.GetCurrentAsync(Now);
 
         Assert.Null(result);
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    public async Task GetCurrentAsync_IgnoresAReadingDatedAfterTheBound_AndKeepsOneAtIt()
+    {
+        var bound = Now.AddMinutes(5);
+        var stored = new[]
+        {
+            MakeSg(Now.AddHours(3), 300),
+            MakeSg(Now.AddMinutes(4), 110),
+            MakeSg(Now.AddMinutes(-5), 100),
+        };
+        _sgRepo.Setup(r => r.GetForEntriesAsync(
+                It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<string?>(), It.IsAny<string?>(),
+                It.IsAny<int>(), 0, true, It.IsAny<DateTime?>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>(), null, It.IsAny<GlucoseStreams>()))
+            .ReturnsAsync((DateTime? _, DateTime? to, string? _, string? _, int limit, int _, bool _,
+                    DateTime? _, Guid? _, CancellationToken _, Guid? _, GlucoseStreams _) =>
+                stored.Where(r => r.Timestamp <= to).Take(limit).ToList());
+
+        (await _sut.GetCurrentAsync(bound))!.Sgv.Should().Be(110);
+
+        (await _sut.GetCurrentAsync(Now.AddMinutes(-1)))!.Sgv.Should().Be(100);
     }
 
     #endregion
@@ -236,6 +259,53 @@ public class EntryReadServiceTests
         Assert.NotNull(result);
         Assert.Equal("sgv", result.Type);
         _sgRepo.Verify(r => r.GetByIdAsync(id, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>
+    /// An id naming the member a duplicate group is served under reads the group: the primary's
+    /// reading, served under the id the caller named.
+    /// </summary>
+    [Fact]
+    [Trait("Category", "Unit")]
+    public async Task GetByIdAsync_NamingAGroupsIdentity_ServesTheGroup()
+    {
+        const string identity = "507f1f77bcf86cd799439011";
+        var named = MakeSg(Now, 118, legacyId: identity, dataSource: "glooko-connector");
+        var primary = MakeSg(Now, 121, dataSource: "dexcom-connector");
+        var served = MakeSg(Now, 121, primary.Id, legacyId: identity, dataSource: "dexcom-connector");
+        _sgRepo.Setup(r => r.GetByLegacyIdAsync(identity, It.IsAny<CancellationToken>())).ReturnsAsync(named);
+        _sgRepo.Setup(r => r.GetServedPrimaryIdAsync(named.Id, It.IsAny<CancellationToken>())).ReturnsAsync(primary.Id);
+        _sgRepo.Setup(r => r.GetByIdAsync(primary.Id, It.IsAny<CancellationToken>())).ReturnsAsync(primary);
+        _sgRepo.Setup(r => r.GetServedForEntriesAsync(primary, It.IsAny<CancellationToken>())).ReturnsAsync(served);
+
+        var result = await _sut.GetByIdAsync(identity);
+
+        result!.Id.Should().Be(identity);
+        result.Sgv.Should().Be(121);
+    }
+
+    /// <summary>An edit naming a group's identity is written onto the group's primary.</summary>
+    [Fact]
+    [Trait("Category", "Unit")]
+    public async Task GetForEditAsync_NamingAGroupsIdentity_NamesThePrimaryTheEditIsWrittenOnto()
+    {
+        const string identity = "507f1f77bcf86cd799439011";
+        var named = MakeSg(Now, 118, legacyId: identity, dataSource: "glooko-connector");
+        var primary = MakeSg(Now, 121, dataSource: "dexcom-connector");
+        var served = MakeSg(Now, 121, primary.Id, legacyId: identity, dataSource: "dexcom-connector");
+        _sgRepo.Setup(r => r.GetByLegacyIdAsync(identity, It.IsAny<CancellationToken>())).ReturnsAsync(named);
+        _sgRepo.Setup(r => r.GetServedPrimaryIdAsync(named.Id, It.IsAny<CancellationToken>())).ReturnsAsync(primary.Id);
+        _sgRepo.Setup(r => r.GetByIdAsync(primary.Id, It.IsAny<CancellationToken>())).ReturnsAsync(primary);
+        _sgRepo.Setup(r => r.GetServedForEntriesAsync(primary, It.IsAny<CancellationToken>())).ReturnsAsync(served);
+
+        var edited = await _sut.GetForEditAsync(identity);
+
+        edited!.StoredFor("sgv").Should().BeSameAs(primary);
+        edited.StoredFor("SGV").Should().BeSameAs(primary);
+        edited.StoredFor("mbg").Should().BeSameAs(named, "a move leaves the group's other copies where they are");
+        edited.Entry.Id.Should().Be(identity);
+        edited.Entry.Sgv.Should().Be(121);
+        (await _sut.GetForEditAsync("507f1f77bcf86cd7994390ff")).Should().BeNull();
     }
 
     [Fact]
@@ -671,11 +741,34 @@ public class EntryReadServiceTests
     [Trait("Category", "Unit")]
     [InlineData("SGV")]
     [InlineData("Sgv")]
-    [InlineData("sgv ")]
-    public async Task CheckDuplicatesAsync_TypeIsNotExactlySgv_NeverReachesTheBatchRead(string type)
+    public async Task CheckDuplicatesAsync_SgvInAnyCase_FindsTheStoredReading(string type)
     {
-        // Type matching is ordinal, as in the per-entry probe: anything but exactly "sgv" is not a
-        // sensor reading and is never its duplicate.
+        var stored = MakeSg(Now, 120);
+        stored.Device = "xdrip";
+        _sgRepo.Setup(r => r.FindStoredDuplicateCandidatesAsync(
+                It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(),
+                It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([stored]);
+        _sgRepo.Setup(r => r.FindStoredDuplicateAsync(
+                "xdrip", It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(stored);
+        var mills = new DateTimeOffset(Now, TimeSpan.Zero).ToUnixTimeMilliseconds();
+
+        var results = await _sut.CheckDuplicatesAsync([new EntryDuplicateProbe("xdrip", type, mills)]);
+
+        Assert.Equal(stored.Id, Assert.Single(results)!.Entry.RecordId);
+        Assert.Equal(stored.Id, (await _sut.CheckDuplicateAsync("xdrip", type, mills))!.RecordId);
+        _sgRepo.Verify(r => r.FindStoredDuplicateCandidatesAsync(
+            It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(),
+            It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [Trait("Category", "Unit")]
+    [InlineData("sgv ")]
+    [InlineData("etc")]
+    public async Task CheckDuplicatesAsync_TypeNocturneDoesNotStore_NeverReachesTheBatchRead(string type)
+    {
         var mills = new DateTimeOffset(Now, TimeSpan.Zero).ToUnixTimeMilliseconds();
 
         var results = await _sut.CheckDuplicatesAsync(
@@ -808,11 +901,11 @@ public class EntryReadServiceTests
         var realSg = MakeSg(Now.AddMinutes(-1), 120, dataSource: "xdrip");
 
         _sgRepo.Setup(r => r.GetForEntriesAsync(
-                null, null, null, null, 1, 0, true, null, null,
+                null, Now, null, null, 1, 0, true, null, null,
                 It.IsAny<CancellationToken>(), null, GlucoseStreams.CanonicalExcludingEphemeral))
             .ReturnsAsync(new[] { realSg });
 
-        var result = await _sut.GetCurrentAsync();
+        var result = await _sut.GetCurrentAsync(Now);
 
         Assert.NotNull(result);
         Assert.Equal(120, result.Sgv);
@@ -886,7 +979,10 @@ public class EntryReadServiceTests
 
         var result = await _sut.QueryAsync(new EntryQuery
         {
-            Type = "sgv", Count = 2, ReverseResults = true, SortField = ReadSortField.Sgv,
+            Type = "sgv",
+            Count = 2,
+            ReverseResults = true,
+            SortField = ReadSortField.Sgv,
         });
 
         Assert.Equal([60d, 90d], result.Select(e => e.Sgv!.Value));
@@ -900,7 +996,9 @@ public class EntryReadServiceTests
 
         var result = await _sut.QueryAsync(new EntryQuery
         {
-            Type = "sgv", Count = 2, SortField = ReadSortField.Sgv,
+            Type = "sgv",
+            Count = 2,
+            SortField = ReadSortField.Sgv,
         });
 
         Assert.Equal([200d, 150d], result.Select(e => e.Sgv!.Value));
@@ -922,7 +1020,9 @@ public class EntryReadServiceTests
 
         var ascending = await _sut.QueryAsync(new EntryQuery
         {
-            Count = 3, ReverseResults = true, SortField = ReadSortField.Sgv,
+            Count = 3,
+            ReverseResults = true,
+            SortField = ReadSortField.Sgv,
         });
         var descending = await _sut.QueryAsync(new EntryQuery { Count = 3, SortField = ReadSortField.Sgv });
 

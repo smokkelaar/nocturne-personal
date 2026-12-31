@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { wholePercent } from "#lib/utils/formatting.js";
+  import { oneOfOr } from "#lib/utils/type-guards.js";
   import { Label } from "#lib/components/ui/label/index.js";
   import { Input } from "#lib/components/ui/input/index.js";
   import { Slider } from "#lib/components/ui/slider/index.js";
@@ -8,14 +10,16 @@
   import Plus from "@lucide/svelte/icons/plus";
   import X from "@lucide/svelte/icons/x";
   import {
-    COLOR_OPTIONS,
+    COLOR_VALUES,
     CUSTOM_COLOR_OPTION,
     DEFAULT_ELEMENT_COLOR,
     elementInfo,
-    FONT_OPTIONS,
-    FONT_WEIGHT_OPTIONS,
+    elementSize,
+    FONT_VALUES,
+    FONT_WEIGHT_VALUES,
     type InternalElement,
   } from "#lib/clock-builder/index.js";
+  import { colorLabel, fontLabel, fontWeightLabel } from "#lib/clock-builder/labels.svelte.js";
   import type { ClockElement } from "#lib/api/index.js";
 
   interface Props {
@@ -29,11 +33,11 @@
   let { element, onUpdateStyle, onUpdateElement, onUpdateCustomStyle, onRemoveCustomStyle }: Props =
     $props();
 
+  const uid = $props.id();
   const info = $derived(elementInfo(element.type));
 
   const colorOption = $derived(
-    COLOR_OPTIONS.find((o) => o.value === element.style?.color)?.value ??
-      CUSTOM_COLOR_OPTION
+    COLOR_VALUES.find((v) => v === element.style?.color) ?? CUSTOM_COLOR_OPTION
   );
   const customColor = $derived(
     colorOption === CUSTOM_COLOR_OPTION
@@ -47,12 +51,11 @@
   <h5 class="text-sm font-medium">Text style</h5>
 
   <div class="space-y-2">
-    <Label>
-      Size: {element.size || info?.defaultSize || 20}
-    </Label>
+    <p class="text-sm font-medium" aria-hidden="true">Size: {elementSize(element)}</p>
     <Slider
+      thumbLabels={["Size"]}
       type="single"
-      value={element.size || info?.defaultSize || 20}
+      value={elementSize(element)}
       onValueChange={(v: number) => onUpdateElement({ size: v })}
       min={info?.minSize ?? 10}
       max={info?.maxSize ?? 100}
@@ -61,60 +64,58 @@
   </div>
 
   <div class="space-y-2">
-    <Label>Font</Label>
+    <Label for="{uid}-font">Font</Label>
     <Select.Root
       type="single"
       value={element.style?.font || "system"}
       onValueChange={(v) => onUpdateStyle({ font: v })}
     >
-      <Select.Trigger>
-        {FONT_OPTIONS.find((f) => f.value === (element.style?.font || "system"))
-          ?.label ?? "System"}
+      <Select.Trigger id="{uid}-font">
+        {fontLabel(oneOfOr(FONT_VALUES, element.style?.font, "system"))}
       </Select.Trigger>
       <Select.Content>
-        {#each FONT_OPTIONS as opt (opt.value)}
-          <Select.Item value={opt.value}>{opt.label}</Select.Item>
+        {#each FONT_VALUES as value (value)}
+          <Select.Item {value}>{fontLabel(value)}</Select.Item>
         {/each}
       </Select.Content>
     </Select.Root>
   </div>
 
   <div class="space-y-2">
-    <Label>Weight</Label>
+    <Label for="{uid}-weight">Weight</Label>
     <Select.Root
       type="single"
       value={element.style?.fontWeight || "medium"}
       onValueChange={(v) => onUpdateStyle({ fontWeight: v })}
     >
-      <Select.Trigger>
-        {FONT_WEIGHT_OPTIONS.find(
-          (f) => f.value === (element.style?.fontWeight || "medium")
-        )?.label ?? "Medium"}
+      <Select.Trigger id="{uid}-weight">
+        {fontWeightLabel(oneOfOr(FONT_WEIGHT_VALUES, element.style?.fontWeight, "medium"))}
       </Select.Trigger>
       <Select.Content>
-        {#each FONT_WEIGHT_OPTIONS as opt (opt.value)}
-          <Select.Item value={opt.value}>{opt.label}</Select.Item>
+        {#each FONT_WEIGHT_VALUES as value (value)}
+          <Select.Item {value}>{fontWeightLabel(value)}</Select.Item>
         {/each}
       </Select.Content>
     </Select.Root>
   </div>
 
   <div class="space-y-2">
-    <Label>Color</Label>
+    <Label for="{uid}-color">Color</Label>
     <Select.Root
       type="single"
       value={colorOption}
       onValueChange={(v) =>
         onUpdateStyle({
           color: v === CUSTOM_COLOR_OPTION ? customColor : v,
-        })}
+        })
+      }
     >
-      <Select.Trigger>
-        {COLOR_OPTIONS.find((o) => o.value === colorOption)?.label ?? "Custom"}
+      <Select.Trigger id="{uid}-color">
+        {colorLabel(colorOption)}
       </Select.Trigger>
       <Select.Content>
-        {#each COLOR_OPTIONS as opt (opt.value)}
-          <Select.Item value={opt.value}>{opt.label}</Select.Item>
+        {#each COLOR_VALUES as value (value)}
+          <Select.Item {value}>{colorLabel(value)}</Select.Item>
         {/each}
       </Select.Content>
     </Select.Root>
@@ -123,20 +124,24 @@
         <!-- eslint-disable-next-line no-restricted-syntax -- native colour picker -->
         <input
           type="color"
+          aria-label="Custom color"
           value={customColor}
           oninput={(e) =>
             onUpdateStyle({
               color: e.currentTarget.value,
-            })}
+            })
+          }
           class="h-9 w-12 shrink-0 cursor-pointer rounded border"
         />
         <Input
           type="text"
+          aria-label="Custom color code"
           value={customColor}
           oninput={(e: Event & { currentTarget: HTMLInputElement }) =>
             onUpdateStyle({
               color: e.currentTarget.value,
-            })}
+            })
+          }
           placeholder={DEFAULT_ELEMENT_COLOR}
           class="min-w-0 flex-1"
         />
@@ -145,10 +150,11 @@
   </div>
 
   <div class="space-y-2">
-    <Label>
-      Opacity: {Math.round((element.style?.opacity ?? 1.0) * 100)}%
-    </Label>
+    <p class="text-sm font-medium" aria-hidden="true">
+      Opacity: {wholePercent((element.style?.opacity ?? 1.0) * 100)}
+    </p>
     <Slider
+      thumbLabels={["Opacity"]}
       type="single"
       value={Math.round((element.style?.opacity ?? 1.0) * 100)}
       onValueChange={(v: number) => onUpdateStyle({ opacity: v / 100 })}
@@ -161,9 +167,10 @@
   <!-- Custom CSS Properties -->
   <Separator />
   <div class="space-y-2">
-    <Label>Custom CSS</Label>
+    <p class="text-sm font-medium">Custom CSS</p>
     <p class="text-xs text-muted-foreground">
-      Add custom CSS properties (for example, text-shadow, letter-spacing)
+      Add CSS properties, for example text-shadow or letter-spacing. If a value has an address, each
+      screen loads it, and its host can see the IP address of each person who opens the clock.
     </p>
 
     {#if element.style?.custom}
@@ -179,15 +186,18 @@
                 onUpdateCustomStyle(newKey, value);
               }
             }}
-            placeholder="property"
+            placeholder={/* @wc-include */ "property"}
+            aria-label="CSS property"
             class="min-w-0 flex-1"
           />
           <Input
             type="text"
             {value}
             oninput={(e: Event & { currentTarget: HTMLInputElement }) =>
-              onUpdateCustomStyle(key, e.currentTarget.value)}
-            placeholder="value"
+              onUpdateCustomStyle(key, e.currentTarget.value)
+            }
+            placeholder={/* @wc-include */ "value"}
+            aria-label="CSS value"
             class="min-w-0 flex-1"
           />
           <Button
@@ -195,6 +205,7 @@
             size="icon"
             class="shrink-0"
             onclick={() => onRemoveCustomStyle(key)}
+            aria-label="Remove CSS property"
           >
             <X class="size-4" />
           </Button>
@@ -205,26 +216,25 @@
     <div class="flex min-w-0 gap-2">
       <Input
         type="text"
-        placeholder="property"
+        placeholder={/* @wc-include */ "property"}
         id="new-css-prop-{element._id}"
+        aria-label="New CSS property"
         class="min-w-0 flex-1"
       />
       <Input
         type="text"
-        placeholder="value"
+        placeholder={/* @wc-include */ "value"}
         id="new-css-val-{element._id}"
+        aria-label="New CSS value"
         class="min-w-0 flex-1"
       />
       <Button
         variant="outline"
         size="icon"
+        aria-label="Add CSS property"
         onclick={() => {
-          const propInput = document.getElementById(
-            `new-css-prop-${element._id}`
-          );
-          const valInput = document.getElementById(
-            `new-css-val-${element._id}`
-          );
+          const propInput = document.getElementById(`new-css-prop-${element._id}`);
+          const valInput = document.getElementById(`new-css-val-${element._id}`);
           if (
             propInput instanceof HTMLInputElement &&
             valInput instanceof HTMLInputElement &&

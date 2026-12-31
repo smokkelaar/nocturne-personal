@@ -5,10 +5,12 @@ using Nocturne.API.Reports;
 using Nocturne.API.Reports.Datasets;
 using Nocturne.Core.Clinical.Statistics;
 using Nocturne.Core.Constants;
+using Nocturne.Core.Contracts.Analytics;
 using Nocturne.Core.Contracts.Repositories;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Authorization;
+using Nocturne.Core.Models.Services;
 using Nocturne.Core.Models.V4;
 using Xunit;
 
@@ -35,7 +37,7 @@ public class SignalDatasetTests
         new IReportDataset[]
         {
             new DeviceEventsDataset(), new SystemEventsDataset(), new TrackersDataset(), new SleepStagesDataset(), new SleepNightsDataset(),
-            new SleepBiometricsDataset(), new LabHbA1cDataset(), new BodyWeightDataset(), new AlertExcursionsDataset(),
+            new SleepBiometricsDataset(), new LabHbA1cDataset(), new EHbA1cDataset(), new BodyWeightDataset(), new AlertExcursionsDataset(),
             new AlertInstancesDataset(), new DndWindowsDataset(), new SensorDetailDataset(), new MeterGlucoseDataset(),
             new CompressionLowsDataset(), new GlucoseEpisodesDataset(),
         }.ToDictionary(d => d.Name, d => d.RequiredScope).Should().BeEquivalentTo(new Dictionary<string, string>
@@ -47,6 +49,7 @@ public class SignalDatasetTests
             ["sleep_nights"] = Scope.SleepRead,
             ["sleep_biometrics"] = Scope.SleepRead,
             ["lab_hba1c"] = Scope.GlucoseRead,
+            ["ehba1c"] = Scope.GlucoseRead,
             ["body_weight"] = Scope.TherapyRead,
             ["alert_excursions"] = Scope.AlertsRead,
             ["alert_instances"] = Scope.AlertsRead,
@@ -94,7 +97,7 @@ public class SignalDatasetTests
         DeviceEvent[] stored =
         [
             new DeviceEvent { Timestamp = To.AddDays(-2).UtcDateTime, EventType = DeviceEventType.SiteChange },
-            new DeviceEvent { Timestamp = To.AddDays(-1).UtcDateTime, EventType = DeviceEventType.SensorStart, DataSource = DataSources.SensorSessionInference },
+            new DeviceEvent { Timestamp = To.AddDays(-1).UtcDateTime, EventType = DeviceEventType.SensorStart, DataSource = DataSources.SensorSessionInference, IsInferred = true },
             new DeviceEvent { Timestamp = To.AddHours(-5).UtcDateTime, EventType = DeviceEventType.PumpSuspend },
             new DeviceEvent { Timestamp = To.AddHours(-4).UtcDateTime, EventType = DeviceEventType.ProfileSwitch },
         ];
@@ -119,6 +122,27 @@ public class SignalDatasetTests
         log.Datasets.Should().Equal("device_events");
         new DeviceEventsDataset().Validate(new DeviceEventsParameters { Groups = [ReportDeviceEventGroup.Pump, ReportDeviceEventGroup.Pump] })
             .Should().ContainSingle().Which.Field.Should().Be("groups");
+    }
+
+    [Fact]
+    public async Task A_change_estimated_from_a_level_says_so_and_that_its_time_is_approximate()
+    {
+        var events = new Mock<IDeviceEventRepository>();
+        DeviceEvent[] stored =
+        [
+            new DeviceEvent { Timestamp = To.AddDays(-2).UtcDateTime, EventType = DeviceEventType.ReservoirChange, IsInferred = true },
+            new DeviceEvent { Timestamp = To.AddDays(-1).UtcDateTime, EventType = DeviceEventType.PumpBatteryChange, IsInferred = true },
+        ];
+        events.Setup(e => e.GetOfTypesAsync(It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<IReadOnlyCollection<DeviceEventType>>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(stored);
+        var services = new ServiceCollection().AddSingleton(events.Object).BuildServiceProvider();
+
+        var result = await new DeviceEventsDataset().RunAsync(
+            Request(new DeviceEventsParameters(), services, new ReportReadLog(), TimeSpan.FromDays(7)), CancellationToken.None);
+
+        result.Rows.Select(r => (string)r["label"]!).Should().Equal(
+            "Reservoir change (estimated from the reservoir level, at an approximate time)",
+            "Pump battery change (estimated from the battery level, at an approximate time)");
     }
 
     [Fact]
@@ -195,6 +219,25 @@ public class SignalDatasetTests
     }
 
     [Fact]
+    public void A_long_device_message_is_cut_without_splitting_an_emoji_at_the_cut()
+    {
+        var said = new string('a', TreatmentsDataset.MaxDetailLength - 1) + "\U0001F600 after";
+
+        SystemEventsDataset.LabelOf(new SystemEvent { EventType = SystemEventType.Warning, Description = said })
+            .Should().Be($"Warning: {new string('a', TreatmentsDataset.MaxDetailLength - 1)}...");
+    }
+
+    [Fact]
+    public void A_long_treatment_detail_is_cut_without_splitting_an_emoji_at_the_cut()
+    {
+        var note = new string('a', TreatmentsDataset.MaxDetailLength - 1) + "\U0001F600 after";
+
+        TreatmentsDataset.Cut($"  {note}  ").Should().Be(new string('a', TreatmentsDataset.MaxDetailLength - 1) + "...");
+        TreatmentsDataset.Cut("  Felt low ").Should().Be("Felt low");
+        TreatmentsDataset.Cut("   ").Should().BeNull();
+    }
+
+    [Fact]
     public async Task Sleep_stages_lie_in_lanes_awake_first_and_deep_last_whatever_order_they_came_in()
     {
         var start = To.AddHours(-8).UtcDateTime;
@@ -238,6 +281,23 @@ public class SignalDatasetTests
         spans.Select(s => (s.Lane, s.Label)).Should().Equal(("Lows", "Low, lowest 3.3 mmol/L"), ("Highs", "Very high, highest 14.4 mmol/L"));
         spans[0].Start.Should().Be(Ms(new DateTimeOffset(start.AddMinutes(30))));
         spans[0].End.Should().BeGreaterThan(spans[0].Start);
+    }
+
+    [Theory]
+    [InlineData(39, SensorRangeSide.Below, "Very low, lowest LOW")]
+    [InlineData(401, SensorRangeSide.Above, "Very high, highest HIGH")]
+    public void A_glucose_episode_says_that_its_extreme_was_past_the_range_of_the_sensor(double mgdl, SensorRangeSide side, string label)
+    {
+        var start = To.AddHours(-3).UtcDateTime;
+        var readings = Enumerable.Range(0, 36).Select(i => new SensorGlucose
+        {
+            Timestamp = start.AddMinutes(i * 5),
+            Mgdl = i is >= 6 and < 12 ? mgdl : 120,
+            OutsideSensorRange = i is >= 6 and < 12 ? side : null,
+        }).ToList();
+
+        GlucoseEpisodesDataset.Spans(GlucoseEpisodes.Find(readings, new GlycemicThresholds()), useMmol: true)
+            .Should().ContainSingle().Which.Label.Should().Be(label);
     }
 
     [Fact]
@@ -374,6 +434,16 @@ public class SignalDatasetTests
     }
 
     [Fact]
+    public void Data_exclusion_spans_are_audited_under_the_category_the_lows_day_filter_reads_them_by()
+    {
+        var span = new StateSpansDataset.Span(ReportSpanKind.DataExclusion, "Compression low", 0, 1, ChartColor.SystemEventWarning);
+
+        StateSpansDataset.ReadOf(span).Should().Be(ReportReadCategory.DataExclusions);
+        DailyProfileDataset.DayFilterCategories(new ReportDayFilter { Kind = ReportDayKind.Low })
+            .Should().Contain(ReportReadCategory.DataExclusions).And.NotContain(ReportReadCategory.StateSpans);
+    }
+
+    [Fact]
     public void The_state_spans_the_chart_does_not_draw_are_read_under_their_categorys_scope_and_only_when_asked()
     {
         StateSpansDataset.ScopeOf(ReportSpanKind.DataExclusion).Should().Be(Scope.GlucoseRead);
@@ -397,6 +467,36 @@ public class SignalDatasetTests
             ("Pump connection", "Bluetooth off", from, from + 60_000),
             ("Temporary target", "Temporary target", from + 120_000, to));
         spans[0].Color.Should().Be(ChartColor.SystemEventWarning);
+    }
+
+    [Theory]
+    [InlineData(StateSpanCategory.Exercise, 24)]
+    [InlineData(StateSpanCategory.Illness, 72)]
+    public void An_activity_the_chart_sends_with_no_end_runs_to_its_longest_run_in_a_range_that_ends_later(
+        StateSpanCategory category, int hours)
+    {
+        var (from, to) = (Ms(To.AddDays(-3)), Ms(To));
+        var data = new DashboardChartData { ActivitySpans = [new() { Category = category, State = "Active", StartMills = from }] };
+
+        StateSpansDataset.Spans(data, [ReportSpanKind.Activity], from, to)
+            .Should().ContainSingle().Which.End.Should().Be(from + hours * 3_600_000L);
+    }
+
+    [Fact]
+    public void A_stored_pump_connection_problem_with_no_end_is_drawn_for_its_longest_run()
+    {
+        var (from, to) = (Ms(To.AddDays(-3)), Ms(To));
+        static DateTime At(long mills) => DateTimeOffset.FromUnixTimeMilliseconds(mills).UtcDateTime;
+
+        var spans = StateSpansDataset.Stored(
+            [
+                new StateSpan { Category = StateSpanCategory.PumpConnectivity, State = "BluetoothOff", StartTimestamp = At(from) },
+                new StateSpan { Category = StateSpanCategory.Motion, State = "Walking", StartTimestamp = At(from) },
+            ],
+            [ReportSpanKind.PumpConnectivity, ReportSpanKind.Motion], from, to);
+
+        spans.Select(s => (s.Kind, s.End)).Should().Equal(
+            (ReportSpanKind.PumpConnectivity, Ms(To.AddDays(-2))), (ReportSpanKind.Motion, to));
     }
 
     [Theory]
@@ -467,10 +567,94 @@ public class SignalDatasetTests
     }
 
     [Fact]
+    public void A_stored_temporary_target_is_drawn_to_its_cancel()
+    {
+        var (from, to) = (Ms(To.AddDays(-1)), Ms(To));
+        StateSpan Target(string state, long start, long? end) => new()
+        {
+            Category = StateSpanCategory.TemporaryTarget,
+            State = state,
+            StartTimestamp = DateTimeOffset.FromUnixTimeMilliseconds(start).UtcDateTime,
+            EndTimestamp = end is { } e ? DateTimeOffset.FromUnixTimeMilliseconds(e).UtcDateTime : null,
+        };
+
+        var spans = StateSpansDataset.Stored(
+            [Target("Cancelled", from + 120_000, null), Target("Active", from + 60_000, from + 600_000)],
+            [ReportSpanKind.TemporaryTarget], from, to).ToList();
+
+        spans.Select(s => (s.Start, s.End)).Should().Equal((from + 60_000, from + 120_000));
+    }
+
+    [Fact]
     public void A_lane_legend_and_its_tooltip_name_the_signal_and_its_unit()
     {
         ReportNames.Signal(new SleepNightsDataset().Fields.Single(f => f.Name == "avgHeartRate").Label).Should().Be("Heart rate in sleep");
         new IReportDataset[] { new DeviceEventsDataset(), new SleepStagesDataset(), new GlucoseEpisodesDataset() }
             .Should().OnlyContain(d => d.Marks.SequenceEqual(new[] { ReportMark.Spans }) && d.Fields.Count(f => f.Kind != ReportFieldKind.Time) == 3);
+    }
+
+    [Fact]
+    public async Task Estimated_hba1c_reads_the_timeline_of_each_year_the_range_crosses_and_keeps_only_its_days()
+    {
+        var overview = new Mock<IDataOverviewService>();
+        overview.Setup(o => o.GetEHbA1cTimelineAsync(2025, null, It.IsAny<CancellationToken>())).ReturnsAsync(new EHbA1cTimelineResponse
+        {
+            Year = 2025,
+            Points =
+            [
+                new EHbA1cPoint { Date = "2025-12-01", EstimatedA1cPercent = 9.9, WeightedAverageGlucoseMgdl = 230 },
+                new EHbA1cPoint { Date = "2025-12-31", EstimatedA1cPercent = 7.123, WeightedAverageGlucoseMgdl = 157.7 },
+            ],
+        });
+        overview.Setup(o => o.GetEHbA1cTimelineAsync(2026, null, It.IsAny<CancellationToken>())).ReturnsAsync(new EHbA1cTimelineResponse
+        {
+            Year = 2026,
+            Points = [new EHbA1cPoint { Date = "2026-01-02", EstimatedA1cPercent = 6.5, WeightedAverageGlucoseMgdl = 140, OutsideSensorRange = new(0.4, 3) }],
+        });
+        var services = new ServiceCollection().AddSingleton(overview.Object).BuildServiceProvider();
+        var log = new ReportReadLog();
+        var request = new ReportDatasetRequest(new EHbA1cParameters(), ReportPanelKind.Chart,
+            new DateTimeOffset(2025, 12, 31, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 1, 3, 0, 0, 0, TimeSpan.Zero),
+            false, new HashSet<string> { Scope.GlucoseRead }, services, log, Zone: TimeZoneInfo.Utc);
+
+        var output = await new EHbA1cDataset().RunAsync(request, CancellationToken.None);
+
+        output.Rows.Select(r => r["ehba1c"]).Should().Equal(7.12, 6.5);
+        output.Rows[0]["day"].Should().Be(new DateTimeOffset(2025, 12, 31, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds());
+        output.Rows[1]["weightedMean"].Should().Be(140.0);
+        output.Facts.Single(f => f.Label == "Latest").Value.Should().Be("6.5");
+        output.Rows.Select(r => (r["sensorLowPercent"], r["sensorHighPercent"])).Should().Equal((0.0, 0.0), (0.4, 3.0));
+        output.Sentence.Should().EndWith("The mean behind it is an estimate: the sensor showed LOW for less than 1% and HIGH for 3% of the readings.");
+        log.Datasets.Should().Equal("glucose", "meter_glucose");
+    }
+
+    [Fact]
+    public async Task Estimated_hba1c_is_in_mmol_per_mol_for_a_caller_who_reads_hba1c_in_mmol_per_mol()
+    {
+        var overview = new Mock<IDataOverviewService>();
+        overview.Setup(o => o.GetEHbA1cTimelineAsync(2026, null, It.IsAny<CancellationToken>())).ReturnsAsync(new EHbA1cTimelineResponse
+        {
+            Year = 2026,
+            Points = [new EHbA1cPoint { Date = "2026-01-02", EstimatedA1cPercent = 7, WeightedAverageGlucoseMgdl = 154 }],
+        });
+        var services = new ServiceCollection().AddSingleton(overview.Object).BuildServiceProvider();
+        var request = new ReportDatasetRequest(new EHbA1cParameters(), ReportPanelKind.Chart,
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 1, 3, 0, 0, 0, TimeSpan.Zero),
+            false, new HashSet<string> { Scope.GlucoseRead }, services, new ReportReadLog(), Zone: TimeZoneInfo.Utc, A1cMmolMol: true);
+
+        var output = await new EHbA1cDataset().RunAsync(request, CancellationToken.None);
+
+        output.Rows.Single()["ehba1c"].Should().Be(53.0);
+        output.Facts.Single(f => f.Label == "Latest").Should().Match<ReportFact>(f => f.Value == "53.0" && f.Unit == "mmol/mol");
+        output.Sentence.Should().Contain("53.0 mmol/mol");
+    }
+
+    [Theory]
+    [InlineData(false, "%")]
+    [InlineData(true, "mmol/mol")]
+    public void The_hba1c_fields_are_in_the_callers_hba1c_unit(bool mmolMol, string unit)
+    {
+        new EHbA1cDataset().Fields.Single(f => f.Name == "ehba1c").ResolveUnit(false, mmolMol).Unit.Should().Be(unit);
+        new LabHbA1cDataset().Fields.Single(f => f.Name == "hba1c").ResolveUnit(true, mmolMol).Unit.Should().Be(unit);
     }
 }

@@ -15,6 +15,8 @@ using Nocturne.Core.Models.Authorization;
 using Nocturne.Core.Models.Configuration;
 using Nocturne.Infrastructure.Data.Services;
 using Xunit;
+using Nocturne.API.Services.Relay;
+using Nocturne.API.Tests.TestDoubles;
 
 namespace Nocturne.API.Tests.Controllers;
 
@@ -51,6 +53,9 @@ public class OidcControllerLogoutTests
             new Mock<ITenantRepository>().Object,
             new SignInCompletion(new Mock<ITotpService>().Object, tenantMembers.Object,
                 sessions.Object, subjects.Object, new Mock<IAuthAuditService>().Object),
+            new Mock<IOidcProviderGrantService>().Object,
+            Mock.Of<IRelaySignIn>(),
+            PendingIdentityLinks.OfferingNothing(),
             new EphemeralDataProtectionProvider(),
             Options.Create(_options),
             Options.Create(new BaseDomainOptions { BaseDomain = "nocturne.example.com" }),
@@ -63,7 +68,7 @@ public class OidcControllerLogoutTests
             _audit.Object,
             tenantMembers.Object,
             new RecoverySession(new Mock<INocturneDbContextFactory>().Object, new Mock<ILoginCodeService>().Object,
-                tenantMembers.Object, Options.Create(_options), NullLogger<RecoverySession>.Instance),
+                tenantMembers.Object, Options.Create(_options), Mock.Of<IPendingIdentityLinkRepository>(), NullLogger<RecoverySession>.Instance),
             Options.Create(_options),
             Options.Create(new BaseDomainOptions { BaseDomain = "nocturne.example.com" }),
             NullLogger<OidcController>.Instance)
@@ -104,6 +109,7 @@ public class OidcControllerLogoutTests
         _refreshTokens.Setup(r => r.FindOwnerAsync(PresentedToken))
             .ReturnsAsync(new RefreshTokenSession(SubjectId, "presented-session"));
 
+        _refreshTokens.Setup(r => r.RevokeSessionForSubjectAsync(SubjectId, "signed-in-session", "User logout")).ReturnsAsync(1);
         var controller = Controller(Session("signed-in-session"), PresentedToken);
 
         var result = await controller.Logout();
@@ -164,5 +170,21 @@ public class OidcControllerLogoutTests
         result.Result.Should().BeOfType<OkObjectResult>().Which.Value
             .Should().BeOfType<LogoutResponse>().Which.Success.Should().BeTrue();
         _refreshTokens.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(null, 0)]
+    [InlineData("not-a-token", 0)]
+    [InlineData(PresentedToken, 0)]
+    [InlineData(PresentedToken, 1)]
+    public async Task Only_a_sign_out_that_ended_a_session_is_audited(string? refreshCookie, int revoked)
+    {
+        _refreshTokens.Setup(r => r.FindOwnerAsync(PresentedToken)).ReturnsAsync(new RefreshTokenSession(SubjectId, "presented-session"));
+        _refreshTokens.Setup(r => r.RevokeSessionForSubjectAsync(SubjectId, "presented-session", "User logout")).ReturnsAsync(revoked);
+
+        var result = await Controller(caller: null, refreshCookie).Logout();
+
+        result.Result.Should().BeOfType<OkObjectResult>();
+        _audit.Invocations.Should().HaveCount(revoked);
     }
 }

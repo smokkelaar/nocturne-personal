@@ -38,6 +38,13 @@ pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
 }
 
+/// `nocturne_alerts_renotify_limits`: a JSON object.
+#[wasm_bindgen]
+#[must_use]
+pub fn renotify_limits() -> String {
+    nocturne_alerts_core::renotify::limits_json().to_string()
+}
+
 /// `nocturne_alerts_clock_tolerance_ms`, as a JavaScript number.
 #[wasm_bindgen]
 #[must_use]
@@ -51,5 +58,13 @@ pub fn clock_tolerance_ms() -> f64 {
 #[must_use]
 pub fn hold_bound_ms() -> f64 {
     i32::try_from(nocturne_alerts_core::excursion::HOLD_BOUND.num_milliseconds())
+        .map_or(f64::MAX, f64::from)
+}
+
+/// `nocturne_alerts_long_gap_ms`, as a JavaScript number.
+#[wasm_bindgen]
+#[must_use]
+pub fn long_gap_ms() -> f64 {
+    i32::try_from(nocturne_alerts_core::long_gap::LONG_GAP.num_milliseconds())
         .map_or(f64::MAX, f64::from)
 }

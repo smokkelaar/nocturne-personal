@@ -32,7 +32,8 @@ vi.mock("#lib/api/generated/passkeys.generated.remote.js", () => ({
   registerComplete: state.registerComplete,
   removeCredential: vi.fn(),
   regenerateRecoveryCodes: vi.fn(),
-  getRecoveryStatus: () => remoteQuery(() => ({ hasCodes: true, remainingCodes: 5, totalCodes: 10 })),
+  getRecoveryStatus: () =>
+    remoteQuery(() => ({ hasCodes: true, remainingCodes: 5, totalCodes: 10 })),
   listCredentials: () => remoteQuery(() => ({ primaryAuthFactorCount: 1, credentials: [] })),
 }));
 vi.mock("#lib/api/generated/totps.generated.remote.js", () => ({
@@ -48,10 +49,22 @@ vi.mock("#lib/api/generated/oidcs.generated.remote.js", () => ({
 vi.mock("#routes/(unauthenticated)/auth/auth.remote.js", () => ({
   getProvidersInfo: () => remoteQuery(() => ({ providers: [] })),
 }));
-vi.mock("#lib/components/settings/ActiveSessions.svelte", () => import("#lib/test-stubs/Empty.test-stub.svelte"));
-vi.mock("#lib/components/settings/TrustedDevices.svelte", () => import("#lib/test-stubs/Empty.test-stub.svelte"));
-vi.mock("#lib/components/account/UserProfileCard.svelte", () => import("#lib/test-stubs/Empty.test-stub.svelte"));
-vi.mock("#lib/components/account/TotpSetupDialog.svelte", () => import("#lib/test-stubs/Empty.test-stub.svelte"));
+vi.mock(
+  "#lib/components/settings/ActiveSessions.svelte",
+  () => import("#lib/test-stubs/Empty.test-stub.svelte")
+);
+vi.mock(
+  "#lib/components/settings/TrustedDevices.svelte",
+  () => import("#lib/test-stubs/Empty.test-stub.svelte")
+);
+vi.mock(
+  "#lib/components/account/UserProfileCard.svelte",
+  () => import("#lib/test-stubs/Empty.test-stub.svelte")
+);
+vi.mock(
+  "#lib/components/account/TotpSetupDialog.svelte",
+  () => import("#lib/test-stubs/Empty.test-stub.svelte")
+);
 
 import AccountPage from "./+page.svelte";
 
@@ -75,52 +88,64 @@ describe("Naming a new passkey", () => {
 
   it("closes the dialog when the passkey is not added, and a retry asks for new options", async () => {
     state.completeUpdates.mockRejectedValueOnce(new Error("network"));
-    render(AccountPage, { data: { user: { name: "alex" } } } as never);
+    await render(AccountPage, { data: { user: { name: "alex" } } } as never);
 
     await addPasskey();
     await page.getByRole("button", { name: "Save" }).click();
 
     await expect.element(page.getByText("Name your passkey")).not.toBeInTheDocument();
     await expect
-      .element(page.getByText("Nocturne did not add the passkey. To try again, select Add passkey."))
+      .element(
+        page.getByText("Nocturne did not add the passkey. To try again, select Add passkey.")
+      )
       .toBeInTheDocument();
     expect(state.registerComplete).toHaveBeenCalledTimes(1);
 
     await addPasskey();
     expect(state.registerOptions).toHaveBeenCalledTimes(2);
-    expect(state.startRegistration).toHaveBeenLastCalledWith({ optionsJSON: { challenge: "second" } });
+    expect(state.startRegistration).toHaveBeenLastCalledWith({
+      optionsJSON: { challenge: "second" },
+    });
   });
 
   it("shows the next step, not the server's reason, when the server refuses the passkey", async () => {
-    state.completeUpdates.mockImplementationOnce(async () => error(400, "Passkey registration failed"));
-    render(AccountPage, { data: { user: { name: "alex" } } } as never);
+    state.completeUpdates.mockImplementationOnce(async () =>
+      error(400, "Passkey registration failed")
+    );
+    await render(AccountPage, { data: { user: { name: "alex" } } } as never);
 
     await addPasskey();
     await page.getByRole("button", { name: "Save" }).click();
 
     await expect.element(page.getByText("Name your passkey")).not.toBeInTheDocument();
     await expect
-      .element(page.getByText("Nocturne did not add the passkey. To try again, select Add passkey."))
+      .element(
+        page.getByText("Nocturne did not add the passkey. To try again, select Add passkey.")
+      )
       .toBeInTheDocument();
     await expect.element(page.getByText("Passkey registration failed")).not.toBeInTheDocument();
   });
 
   it("shows the rate-limit text when the server limits the attempts", async () => {
     state.completeUpdates.mockImplementationOnce(async () => error(429, "Too Many Requests"));
-    render(AccountPage, { data: { user: { name: "alex" } } } as never);
+    await render(AccountPage, { data: { user: { name: "alex" } } } as never);
 
     await addPasskey();
     await page.getByRole("button", { name: "Save" }).click();
 
-    await expect.element(page.getByText("Too many attempts. Wait a few minutes and try again.")).toBeInTheDocument();
     await expect
-      .element(page.getByText("Nocturne did not add the passkey. To try again, select Add passkey."))
+      .element(page.getByText("Too many attempts. Wait a few minutes and try again."))
+      .toBeInTheDocument();
+    await expect
+      .element(
+        page.getByText("Nocturne did not add the passkey. To try again, select Add passkey.")
+      )
       .not.toBeInTheDocument();
   });
 
   it("closes the dialog when the passkey is added", async () => {
     state.completeUpdates.mockResolvedValueOnce(undefined);
-    render(AccountPage, { data: { user: { name: "alex" } } } as never);
+    await render(AccountPage, { data: { user: { name: "alex" } } } as never);
 
     await addPasskey();
     await page.getByRole("button", { name: "Save" }).click();

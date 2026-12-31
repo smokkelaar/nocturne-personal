@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
@@ -10,9 +11,11 @@ using Nocturne.API.Services.Realtime;
 using Nocturne.API.Services.SetupHub;
 using Nocturne.Core.Contracts.Events;
 using Nocturne.Core.Contracts.Profiles.Resolvers;
+using Nocturne.Core.Contracts.SetupHub;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.SetupHub;
+using Nocturne.Core.Models.Timezones;
 using Nocturne.Core.Models.V4;
 using Nocturne.Infrastructure.Data;
 using Nocturne.Infrastructure.Data.Entities;
@@ -25,15 +28,16 @@ using Xunit;
 
 namespace Nocturne.API.Tests.Services.SetupHub;
 
-public class DeviceSetupServiceTests
+public class DeviceSetupServiceTests : IDisposable
 {
     private static readonly Guid TenantId = Guid.CreateVersion7();
     private const string Owner = "owner-subject";
 
     private readonly FakeTimeProvider _clock = new(new DateTimeOffset(2026, 10, 29, 3, 0, 0, TimeSpan.Zero));
+    private readonly SqliteTestDatabase _sqlite = TestDbContextFactory.CreateSqlite();
     private readonly NocturneDbContext _db;
     private readonly DeviceSetupService _service;
-    private readonly Mock<IDeviceReattributionService> _reattribution = new();
+    private readonly Mock<IPatientDeviceHistory> _deviceHistory = new();
     private readonly Mock<ITrackerAlertRuleSyncService> _ruleSync = new();
     private readonly Mock<ITherapySettingsResolver> _therapySettings = new();
     private readonly Mock<IDeviceEventRepository> _deviceEvents = new();
@@ -42,20 +46,22 @@ public class DeviceSetupServiceTests
 
     public DeviceSetupServiceTests()
     {
-        _db = TestDbContextFactory.CreateInMemoryContext($"device_setup_{Guid.NewGuid()}");
-        _db.TenantId = TenantId;
+        _db = _sqlite.CreateContext(TenantId);
         _db.Tenants.Add(new TenantEntity { Id = TenantId, Slug = "own", DisplayName = "Own" });
         _db.SaveChanges();
 
         var factory = new TestNocturneDbContextFactory(_db);
         _service = new DeviceSetupService(
             factory,
-            new ConnectorConfigurationRepository(factory),
-            new PatientDeviceRepository(factory, NullLogger<PatientDeviceRepository>.Instance),
-            new PatientInsulinRepository(factory, NullLogger<PatientInsulinRepository>.Instance),
-            _reattribution.Object,
-            new TrackerRepository(factory),
-            new TrackerRepository(factory),
+            new ConnectorConfigurationRepository(factory, time: TimeProvider.System),
+            new PatientDeviceRepository(factory, NullLogger<PatientDeviceRepository>.Instance, time: TimeProvider.System),
+            new PatientInsulinRepository(factory, NullLogger<PatientInsulinRepository>.Instance, time: TimeProvider.System),
+            new PatientRecordRepository(factory, NullLogger<PatientRecordRepository>.Instance),
+            _deviceHistory.Object,
+            DeviceDateClockDoubles.Resolver(profileZone: "America/Los_Angeles", timeline:
+                [new TimezoneTimelineEntry { Id = Guid.NewGuid(), EffectiveFrom = DateTime.MinValue, Timezone = "Pacific/Auckland" }]),
+            new TrackerRepository(factory, timeProvider: TimeProvider.System),
+            new TrackerRepository(factory, timeProvider: TimeProvider.System),
             _ruleSync.Object,
             _therapySettings.Object,
             new ConsumableTrackerWriter(
@@ -67,6 +73,12 @@ public class DeviceSetupServiceTests
         _therapySettings.Setup(t => t.GetActionTimeAsync(It.IsAny<long>(), null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(Profile5h);
         _therapySettings.Setup(t => t.GetTimezoneAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync("Pacific/Auckland");
+    }
+
+    public void Dispose()
+    {
+        _db.Dispose();
+        _sqlite.Dispose();
     }
 
     private Task<DeviceSetup> Setup() => _service.GetAsync(CancellationToken.None);
@@ -152,6 +164,44 @@ public class DeviceSetupServiceTests
         cgm.ModelKnown.Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData("Eversense")]
+    [InlineData("Senseonics")]
+    public async Task ASenseonicsConnector_NamesTheMaker_SoTheGuessIsEversense365_Unconfirmed(string connector)
+    {
+        Connector(connector);
+        await _db.SaveChangesAsync();
+
+        var cgm = Slot(await Setup(), DeviceCategory.CGM);
+
+        cgm.Guess!.Id.Should().Be("eversense-365");
+        cgm.ModelKnown.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("Sequel", "Pump", false)]
+    [InlineData("twiist", "Pump", true)]
+    [InlineData("Acme", "twiist", true)]
+    public async Task ATwiistPumpStatus_GuessesTheTwiist(string manufacturer, string model, bool modelKnown)
+    {
+        PumpStatus(manufacturer, model);
+        await _db.SaveChangesAsync();
+
+        var pump = Slot(await Setup(), DeviceCategory.InsulinPump);
+
+        pump.Guess!.Id.Should().Be("twiist");
+        pump.ModelKnown.Should().Be(modelKnown);
+    }
+
+    [Fact]
+    public async Task APumpOfAnUnlistedMaker_IsNotGuessed()
+    {
+        PumpStatus("Acme", "Unknown");
+        await _db.SaveChangesAsync();
+
+        Slot(await Setup(), DeviceCategory.InsulinPump).Guess.Should().BeNull();
+    }
+
     [Fact]
     public async Task ADisabledConnector_IsNotEvidence()
     {
@@ -222,12 +272,16 @@ public class DeviceSetupServiceTests
     [InlineData("FreeStyle Libre 3+", "libre-3-plus")]
     [InlineData("FreeStyle Libre 3", "libre-3")]
     [InlineData("xDrip-LibreReceiver FreeStyle Libre 2", "libre-2")]
+    [InlineData("Eversense 365", "eversense-365")]
+    [InlineData("Eversense E3", "eversense-e3")]
     public async Task XDripAndTrioReadingLabels_NameTheSensor(string label, string expected)
     {
         Reading(label);
         await _db.SaveChangesAsync();
 
-        Slot(await Setup(), DeviceCategory.CGM).Guess!.Id.Should().Be(expected);
+        var cgm = Slot(await Setup(), DeviceCategory.CGM);
+        cgm.Guess!.Id.Should().Be(expected);
+        cgm.ModelKnown.Should().BeTrue();
     }
 
     [Fact]
@@ -266,8 +320,28 @@ public class DeviceSetupServiceTests
             DeviceCategory = DeviceCategory.InsulinPump, Manufacturer = "Insulet", Model = "Omnipod DASH",
             CatalogId = "omnipod-dash", AidAlgorithm = (AidAlgorithm?)AidAlgorithm.Loop, IsCurrent = true,
         });
-        _reattribution.Verify(r => r.ReattributeForDeviceAsync(
-            It.Is<PatientDevice>(d => d.CatalogId == "omnipod-dash"), It.IsAny<CancellationToken>()), Times.Once);
+        _deviceHistory.Verify(h => h.ExplainAsync(
+            null, It.Is<PatientDevice>(d => d.CatalogId == "omnipod-dash"), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ConfirmingAnotherCgm_ExplainsTheRecordsOfBoth_OnceBothAreStored()
+    {
+        await _service.ConfirmDeviceAsync("dexcom-g6", null, CancellationToken.None);
+        _deviceHistory.Invocations.Clear();
+        List<(string? Before, DateOnly? EndedBefore, string? Now, DateOnly? EndsNow, int Stored)> explained = [];
+        _deviceHistory
+            .Setup(h => h.ExplainAsync(It.IsAny<PatientDevice?>(), It.IsAny<PatientDevice>(), It.IsAny<CancellationToken>()))
+            .Returns(async (PatientDevice? previous, PatientDevice current, CancellationToken _) =>
+                explained.Add((previous?.CatalogId, previous?.EndDate, current.CatalogId, current.EndDate, await _db.PatientDevices.CountAsync())));
+
+        await _service.ConfirmDeviceAsync("dexcom-g7", null, CancellationToken.None);
+
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(
+            _clock.GetUtcNow(), TimeZoneInfo.FindSystemTimeZoneById("Pacific/Auckland")).DateTime);
+        explained.Should().Equal(
+            ("dexcom-g6", null, "dexcom-g6", today, 2),
+            (null, null, "dexcom-g7", null, 2));
     }
 
     [Fact]
@@ -312,6 +386,29 @@ public class DeviceSetupServiceTests
         (g7.IsCurrent, g7.StartDate, g7.EndDate).Should().Be((true, (DateOnly?)today, (DateOnly?)null));
     }
 
+    /// <summary>It is still 29 October in UTC when the patient's day is the 30th.</summary>
+    [Theory]
+    [InlineData("2026-10-01", "2026-10-30")]
+    [InlineData("2026-10-30", "2026-10-30")]
+    [InlineData("2026-11-05", "2026-11-05")]
+    public async Task AReplacedDevice_EndsOnTheLaterOfThePatientsTodayAndItsStart(string start, string end)
+    {
+        _clock.Advance(TimeSpan.FromHours(10));
+        await _service.ConfirmDeviceAsync("dexcom-g6", null, CancellationToken.None);
+        _db.ChangeTracker.Clear();
+        _db.PatientDevices.Single().StartDate = DateOnly.Parse(start, CultureInfo.InvariantCulture);
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        await _service.ConfirmDeviceAsync("dexcom-g7", null, CancellationToken.None);
+
+        _db.ChangeTracker.Clear();
+        var replaced = _db.PatientDevices.Single(d => d.CatalogId == "dexcom-g6");
+        (replaced.IsCurrent, replaced.EndDate).Should()
+            .Be((false, (DateOnly?)DateOnly.Parse(end, CultureInfo.InvariantCulture)));
+        _db.PatientDevices.Single(d => d.CatalogId == "dexcom-g7").StartDate.Should().Be(new DateOnly(2026, 10, 30));
+    }
+
     [Fact]
     public async Task TheActionTimeShown_IsTheOneTheResolverUses()
     {
@@ -327,7 +424,7 @@ public class DeviceSetupServiceTests
     public async Task Confirm_RefusesWhatIsNotInTheCatalogue()
     {
         await _service.Invoking(s => s.ConfirmDeviceAsync("dexcom-g99", null, CancellationToken.None))
-            .Should().ThrowAsync<ArgumentException>();
+            .Should().ThrowAsync<InputRefusedException>().WithMessage("'dexcom-g99' is not a CGM or pump in the device catalogue.");
     }
 
     [Fact]
@@ -408,7 +505,7 @@ public class DeviceSetupServiceTests
         setup.OtherInsulins.Select(i => i.Name).Should().Equal("Humalog U10");
 
         await _service.Invoking(s => s.RemoveInsulinAsync("novorapid", CancellationToken.None))
-            .Should().ThrowAsync<DeviceSetupConflictException>();
+            .Should().ThrowAsync<ConflictRefusedException>().WithMessage("This insulin was on record before; change it in patient settings.");
         (await Setup()).Insulins.Should().HaveCount(2);
     }
 
@@ -416,7 +513,7 @@ public class DeviceSetupServiceTests
     public async Task AddInsulin_RefusesWhatIsNotOnTheList()
     {
         await _service.Invoking(s => s.AddInsulinAsync("humalog-u10", CancellationToken.None))
-            .Should().ThrowAsync<ArgumentException>();
+            .Should().ThrowAsync<InputRefusedException>().WithMessage("'humalog-u10' is not on the insulin list.");
     }
 
     [Fact]
@@ -429,7 +526,7 @@ public class DeviceSetupServiceTests
         (await Setup()).TakesNoInsulin.Should().BeFalse();
 
         await _service.Invoking(s => s.SetTakesNoInsulinAsync(true, CancellationToken.None))
-            .Should().ThrowAsync<DeviceSetupConflictException>();
+            .Should().ThrowAsync<ConflictRefusedException>().WithMessage("An insulin is on record; remove it before answering none.");
     }
 
     [Fact]
@@ -525,7 +622,7 @@ public class DeviceSetupServiceTests
 
         _db.TrackerDefinitions.Should().BeEmpty();
         (await Setup()).Trackers.Single().State.Should().Be(TrackerOfferState.Off);
-        _ruleSync.Verify(r => r.DeleteRulesForDefinitionAsync(definition.Id, It.IsAny<CancellationToken>()), Times.Once);
+        _ruleSync.Verify(r => r.DeleteRulesAsync(It.IsAny<DbUnitOfWork>(), definition.Id, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -540,7 +637,7 @@ public class DeviceSetupServiceTests
         });
 
         await _service.Invoking(s => s.RemoveTrackerAsync(TrackerOfferKind.Sensor, CancellationToken.None))
-            .Should().ThrowAsync<DeviceSetupConflictException>();
+            .Should().ThrowAsync<ConflictRefusedException>().WithMessage("This tracker was there before; change it in tracker settings.");
         await _service.AddTrackerAsync(TrackerOfferKind.Sensor, "Another", Owner, CancellationToken.None);
 
         _db.TrackerDefinitions.Should().ContainSingle().Which.Id.Should().Be(mine.Id);
@@ -594,7 +691,7 @@ public class DeviceSetupServiceTests
             Id = Guid.NewGuid(), EventType = DeviceEventType.SensorStart, Timestamp = _clock.GetUtcNow().UtcDateTime.AddDays(-2),
         };
         _deviceEvents.Setup(r => r.GetLatestByEventTypesAsync(
-                It.IsAny<DeviceEventType[]>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<DeviceEventType[]>(), It.IsAny<Guid?>(), It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(latest);
 
         await _service.AddTrackerAsync(TrackerOfferKind.Sensor, "Libre 3 sensor", Owner, CancellationToken.None);
@@ -609,7 +706,7 @@ public class DeviceSetupServiceTests
     {
         await _service.ConfirmDeviceAsync("libre-3", null, CancellationToken.None);
         _deviceEvents.Setup(r => r.GetLatestByEventTypesAsync(
-                It.IsAny<DeviceEventType[]>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<DeviceEventType[]>(), It.IsAny<Guid?>(), It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new DeviceEvent
             {
                 Id = Guid.NewGuid(), EventType = DeviceEventType.SensorStart, Timestamp = _clock.GetUtcNow().UtcDateTime.AddDays(-60),
@@ -699,7 +796,7 @@ public class DeviceSetupServiceTests
     public async Task ATrackerForADeviceNotOnRecord_IsRefused()
     {
         await _service.Invoking(s => s.AddTrackerAsync(TrackerOfferKind.Pod, "Pod", Owner, CancellationToken.None))
-            .Should().ThrowAsync<ArgumentException>();
+            .Should().ThrowAsync<InputRefusedException>().WithMessage("No Pod tracker is offered for the recorded devices.");
     }
 
     [Fact]

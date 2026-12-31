@@ -3,11 +3,14 @@ using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using Nocturne.API.Services.Audit;
+using Nocturne.API.Services.Profiles;
 using Nocturne.API.Services.V4;
 using Nocturne.API.Tests.Integration.Infrastructure;
 using Nocturne.Core.Contracts.Audit;
 using Nocturne.Core.Contracts.Profiles;
 using Nocturne.Core.Contracts.V4;
+using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.V4;
 using Nocturne.Infrastructure.Data.Interceptors;
@@ -338,7 +341,7 @@ public class RawMmolProfileDetectorTests : IClassFixture<RawMmolProfileStoresFix
 
     private static ProfileDecomposer DecomposerOver(INocturneDbContextFactory contexts)
     {
-        var audit = SystemAuditContext.ForService("test");
+        var audit = new AuditContext { IsSystem = true };
         return new ProfileDecomposer(
             new TherapySettingsRepository(contexts, audit, NullLogger<TherapySettingsRepository>.Instance),
             new BasalScheduleRepository(contexts, audit, NullLogger<BasalScheduleRepository>.Instance),
@@ -347,9 +350,14 @@ public class RawMmolProfileDetectorTests : IClassFixture<RawMmolProfileStoresFix
             new TargetRangeScheduleRepository(contexts, audit, NullLogger<TargetRangeScheduleRepository>.Instance),
             Mock.Of<ITempBasalRateReresolver>(),
             Mock.Of<ILoopClosedLoopStamper>(),
+            Mock.Of<IProfileMoveStamper>(s => s.BeforeWriteAsync(
+                It.IsAny<Nocturne.Core.Models.V4.TherapySettings>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>())
+                == Task.FromResult(ProfileMove.None)),
             Mock.Of<IProfileProjectionService>(),
             audit,
-            NullLogger<ProfileDecomposer>.Instance);
+            NullLogger<ProfileDecomposer>.Instance,
+            Mock.Of<IRemoteControlRegistrationRepository>(),
+            TimeProvider.System);
     }
 
     private static Profile MgdlProfile(string id, string name, double isf) => new()

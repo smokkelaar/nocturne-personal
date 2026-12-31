@@ -147,6 +147,28 @@ public class GitHubTranslationServiceTests : IDisposable
     }
 
     [Fact]
+    public void PrBody_Drops_Carriage_Returns_And_Backticks_From_An_Unmatched_MsgId()
+    {
+        var body = GitHubTranslationService.BuildPrBody(
+            Request(),
+            new PoEditResult { Text = "", Applied = 1, Unmatched = [new TranslationUnmatchedEntry { MsgId = "a`b\r\nc" }] });
+
+        body.Should().Contain("`ab\\nc`");
+    }
+
+    [Fact]
+    public void PrBody_Cuts_A_Long_Unmatched_MsgId_Without_Splitting_A_Surrogate_Pair()
+    {
+        string Body(string msgId) => GitHubTranslationService.BuildPrBody(
+            Request(),
+            new PoEditResult { Text = "", Applied = 1, Unmatched = [new TranslationUnmatchedEntry { MsgId = msgId }] });
+
+        Body(new string('a', 119) + "\U0001F600tail").Should().Contain($"`{new string('a', 119)}…`");
+        Body(new string('a', 118) + "\U0001F600tail").Should().Contain($"`{new string('a', 118)}\U0001F600…`");
+        Body(new string('a', 120)).Should().Contain($"`{new string('a', 120)}`");
+    }
+
+    [Fact]
     public void PrBody_Lists_Contributor_Note_And_Unmatched()
     {
         var body = GitHubTranslationService.BuildPrBody(
@@ -160,9 +182,24 @@ public class GitHubTranslationServiceTests : IDisposable
 
         body.Should().Contain("**Contributor:** Jane Doe (@janedoe)");
         body.Should().Contain("**Messages updated:** 2");
-        body.Should().Contain("`Gone message` (context: page-title)");
+        body.Should().Contain("`Gone message` (context: `page-title`)");
         body.Should().Contain("## Contributor note");
         NoteFence(body).Body.Should().Be("Reviewed against the app UI");
+    }
+
+    [Fact]
+    public void PrBody_Renders_The_Context_As_Code()
+    {
+        var body = GitHubTranslationService.BuildPrBody(
+            Request(),
+            new PoEditResult
+            {
+                Text = "",
+                Applied = 0,
+                Unmatched = [new TranslationUnmatchedEntry { MsgId = "Gone", Context = "` cc @nightscout [x](//y.example)\n# z" }],
+            });
+
+        body.Should().Contain(@"- `Gone` (context: ` cc @nightscout [x](//y.example)\n# z`)");
     }
 
     [Fact]
@@ -319,12 +356,12 @@ public class GitHubTranslationServiceTests : IDisposable
     [Fact]
     public async Task RelayAsync_Forwards_The_Relays_Own_Rejection_Reason()
     {
-        // A relay 422 is not always an unmatched catalog: contributor
+        // A relay 400 is not always an unmatched catalog: contributor
         // validation on the far side rejects with the same status, and a
         // hardcoded message would tell the contributor to refresh and retry
         // when refreshing cannot help.
-        var service = RelayService(HttpStatusCode.UnprocessableEntity,
-            """{"detail":"Invalid GitHub username","status":422}""");
+        var service = RelayService(HttpStatusCode.BadRequest,
+            """{"detail":"Invalid GitHub username","status":400}""");
 
         var act = () => service.RelayAsync(Request(), CancellationToken.None);
 
@@ -335,7 +372,7 @@ public class GitHubTranslationServiceTests : IDisposable
     [Fact]
     public async Task RelayAsync_Falls_Back_When_The_Rejection_Carries_No_Detail()
     {
-        var service = RelayService(HttpStatusCode.UnprocessableEntity, "not problem details");
+        var service = RelayService(HttpStatusCode.BadRequest, "not problem details");
 
         var act = () => service.RelayAsync(Request(), CancellationToken.None);
 

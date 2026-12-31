@@ -33,6 +33,12 @@ public class PostgreSqlConfiguration
     public bool EnableDetailedErrors { get; set; } = false;
 
     /// <summary>
+    /// Whether a lock taken out of order is logged and taken instead of refused; see
+    /// <see cref="Extensions.LockOrder"/>.
+    /// </summary>
+    public bool LogLocksOutOfOrder { get; set; } = false;
+
+    /// <summary>
     /// Maximum number of retry attempts for transient failures
     /// </summary>
     public int MaxRetryCount { get; set; } = 3;
@@ -102,10 +108,16 @@ public class PostgreSqlConfiguration
     public int IdleInTransactionTimeoutSeconds { get; set; } = 600;
 
     /// <summary>
-    /// How far v3 history stays behind its newest deliverable stamp, in milliseconds; see
-    /// <see cref="HistoryCommitMargin"/>.
+    /// The <see cref="HistoryCommitMargin"/>, in milliseconds: how far v3 history, and <c>Last-Modified</c> on v1 profile
+    /// reads and on v3 reads of one food or settings document, stay behind the newest write.
     /// </summary>
     public int HistoryCommitMarginMilliseconds { get; set; } = (int)HistoryCommitMargin.Default.TotalMilliseconds;
+
+    /// <summary>
+    /// Whether startup applies the pending migrations or only checks that none are pending; see
+    /// <see cref="Configuration.StartupMigrations"/>.
+    /// </summary>
+    public StartupMigrations StartupMigrations { get; set; } = StartupMigrations.Apply;
 
     /// <summary>
     /// Resolves the options the runtime pool is built from: the compiled-in defaults on this type,
@@ -143,7 +155,8 @@ public class PostgreSqlConfiguration
     /// <summary>
     /// Resolves the options the API itself runs on: <see cref="Resolve"/> plus the EF diagnostics
     /// the host derives from its environment. Both put query parameters — patient data — into logs
-    /// and exception text, so they follow development and nothing a deployment can set.
+    /// and exception text, so they follow development and nothing a deployment can set. So does the
+    /// refusal of a lock out of order, which would fail a deployment's write.
     /// </summary>
     public static PostgreSqlConfiguration ResolveForEnvironment(
         string connectionString,
@@ -156,6 +169,7 @@ public class PostgreSqlConfiguration
         {
             config.EnableDetailedErrors = isDevelopment;
             config.EnableSensitiveDataLogging = isDevelopment;
+            config.LogLocksOutOfOrder = !isDevelopment;
         });
     }
 }

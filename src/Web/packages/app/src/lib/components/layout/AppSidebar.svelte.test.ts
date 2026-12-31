@@ -5,9 +5,11 @@ import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { page as pageState } from "$app/state";
+import { GLUCOSE_NEUTRAL_COLOR } from "@nocturne/charts/core";
 import { createQueryResource, remoteQuery } from "#lib/test-stubs/remote-resource.js";
 import { flushIdle, resetIdle } from "#lib/test-stubs/when-idle.js";
 import { chartLineColorMode } from "#lib/stores/appearance-store.svelte.js";
+import { illustrations } from "#lib/stores/illustrations.svelte.js";
 
 vi.mock("#lib/utils/when-idle.js", () => import("#lib/test-stubs/when-idle.js"));
 
@@ -31,8 +33,7 @@ vi.mock("#lib/api/generated/wrappeds.generated.remote.js", async () => {
 // Switching tenant is a document navigation, which would take the test runner with it.
 const visited: { urls: string[] } = vi.hoisted(() => ({ urls: [] }));
 vi.mock("#lib/utils/tenant-host.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("#lib/utils/tenant-host.js")>();
+  const actual = await importOriginal<typeof import("#lib/utils/tenant-host.js")>();
   return {
     ...actual,
     goToTenant: (slug: string, baseDomain: string) => {
@@ -57,9 +58,9 @@ const TENANTS = [
 ];
 
 /** The sidebar as a member of every tenant above sees it, viewing one that is not the first. */
-function renderViewingBravo() {
+async function renderViewingBravo() {
   pageState.data = { effectivePermissions: ["*"] };
-  render(Harness, {
+  await render(Harness, {
     user: MEMBER,
     currentSlug: "bravo",
     baseDomain: "example.com",
@@ -184,7 +185,7 @@ describe("AppSidebar", () => {
   it("offers a public share the dashboard and a way to sign in, and nothing the owner acts on", async () => {
     pageState.data = { effectivePermissions: ["glucose.read"] };
 
-    render(Harness, {});
+    await render(Harness, {});
 
     await expect.element(link("Dashboard")).toBeVisible();
     await expect.element(link("Sign in")).toBeVisible();
@@ -196,16 +197,37 @@ describe("AppSidebar", () => {
   it("offers a public share its reports when the share grants them", async () => {
     pageState.data = { effectivePermissions: ["glucose.read", "reports.read"] };
 
-    render(Harness, {});
+    await render(Harness, {});
 
     await expect.element(group("Reports")).toBeVisible();
     await expect.element(group("My settings")).not.toBeInTheDocument();
   });
 
+  it("renders the active page's selection edge with the menu, and none with illustrations off", async () => {
+    pageState.data = { effectivePermissions: ["*"] };
+
+    const view = await render(Harness, { user: MEMBER });
+
+    await expect.element(link("Dashboard")).toBeVisible();
+    const edge = link("Dashboard").element().querySelector(".watercolour-incidental");
+    expect(edge).not.toBeNull();
+    expect(edge!.querySelector("canvas")).not.toBeNull();
+    view.unmount();
+
+    illustrations.current = "off";
+    try {
+      await render(Harness, { user: MEMBER });
+      await expect.element(link("Dashboard")).toBeVisible();
+      await expect.poll(() => document.querySelector(".watercolour-incidental")).toBeNull();
+    } finally {
+      illustrations.current = "animated";
+    }
+  });
+
   it("offers a member the surfaces they own", async () => {
     pageState.data = { effectivePermissions: ["*"] };
 
-    render(Harness, { user: MEMBER });
+    await render(Harness, { user: MEMBER });
 
     await expect.element(group("My settings")).toBeVisible();
     await expect.element(link("Food")).toBeVisible();
@@ -213,26 +235,22 @@ describe("AppSidebar", () => {
   });
 
   it("names the tenant on screen by its name and slug, before the switcher opens", async () => {
-    renderViewingBravo();
+    await renderViewingBravo();
 
     await expect.element(group("Bravo (bravo)")).toBeVisible();
   });
 
   it("holds the tenant on screen as the switcher's selection", async () => {
-    renderViewingBravo();
+    await renderViewingBravo();
 
     await group("Bravo (bravo)").click();
 
-    await expect
-      .element(option("Bravo (bravo)"))
-      .toHaveAttribute("aria-selected", "true");
-    await expect
-      .element(option("Alpha (alpha)"))
-      .not.toHaveAttribute("aria-selected");
+    await expect.element(option("Bravo (bravo)")).toHaveAttribute("aria-selected", "true");
+    await expect.element(option("Alpha (alpha)")).not.toHaveAttribute("aria-selected");
   });
 
   it("lists every tenant the moment the switcher opens", async () => {
-    renderViewingBravo();
+    await renderViewingBravo();
 
     await group("Bravo (bravo)").click();
 
@@ -241,7 +259,7 @@ describe("AppSidebar", () => {
   });
 
   it("goes to the host of the tenant the visitor picks", async () => {
-    renderViewingBravo();
+    await renderViewingBravo();
 
     await group("Bravo (bravo)").click();
     await option("Charlie (charlie)").click();
@@ -251,7 +269,7 @@ describe("AppSidebar", () => {
   it("offers the member's own data on the apex host, where no tenant is on screen", async () => {
     pageState.data = { effectivePermissions: ["*"] };
 
-    render(Harness, { user: MEMBER, baseDomain: "example.com", tenantTargets: TENANTS });
+    await render(Harness, { user: MEMBER, baseDomain: "example.com", tenantTargets: TENANTS });
 
     await group("My data").click();
 
@@ -260,7 +278,7 @@ describe("AppSidebar", () => {
   });
 
   it("shows a multi-tenant member the switcher and the Tenants item", async () => {
-    renderViewingBravo();
+    await renderViewingBravo();
 
     await expect.element(page.getByText("Viewing data for")).toBeVisible();
     await expect.element(link("People")).toBeVisible();
@@ -269,7 +287,7 @@ describe("AppSidebar", () => {
   it("offers a single-tenant member no switcher and no Tenants item", async () => {
     pageState.data = { effectivePermissions: ["*"] };
 
-    render(Harness, {
+    await render(Harness, {
       user: MEMBER,
       currentSlug: "alpha",
       baseDomain: "example.com",
@@ -283,9 +301,9 @@ describe("AppSidebar", () => {
 
   it("offers Wrapped, marked new, just above Goals while the year in review is open", async () => {
     pageState.data = { effectivePermissions: ["*"] };
-    wrapped.availability = { available: true, year: 2026, final: false };
+    wrapped.availability = { available: true, year: 2026 };
 
-    render(Harness, { user: MEMBER });
+    await render(Harness, { user: MEMBER });
     await expect.element(link("Goals")).toBeVisible();
     await expect.element(page.getByRole("link", { name: "Wrapped New" })).not.toBeInTheDocument();
     flushIdle();
@@ -294,24 +312,40 @@ describe("AppSidebar", () => {
     await expect.element(entry).toHaveAttribute("href", "/wrapped");
     await expect.element(entry.getByText("New", { exact: true })).toBeVisible();
     const items = [...document.querySelectorAll("[data-sidebar=menu-item]")];
-    const at = (name: string) => items.findIndex((item) => item.contains(page.getByRole("link", { name }).element()));
+    const at = (name: string) =>
+      items.findIndex((item) => item.contains(page.getByRole("link", { name }).element()));
     expect(at("Wrapped New")).toBe(at("Goals") - 1);
   });
 
   it("offers no Wrapped while the year in review is closed", async () => {
     pageState.data = { effectivePermissions: ["*"] };
 
-    render(Harness, { user: MEMBER });
+    await render(Harness, { user: MEMBER });
     flushIdle();
 
     await expect.element(link("Goals")).toBeVisible();
     await expect.element(page.getByRole("link", { name: "Wrapped New" })).not.toBeInTheDocument();
   });
 
+  it("renders a group's items once it is opened, and keeps them when it closes", async () => {
+    pageState.data = { effectivePermissions: ["*"] };
+    await render(Harness, { user: MEMBER });
+    await expect.element(group("Reports")).toBeVisible();
+    const items = () => document.querySelectorAll('[data-slot="sidebar-menu-sub-item"]').length;
+    expect(items()).toBe(0);
+
+    await group("Reports").click();
+    await expect.poll(items).toBeGreaterThan(0);
+    const opened = items();
+
+    await group("Reports").click();
+    expect(items()).toBe(opened);
+  });
+
   it("reads the Do not disturb state the first time the alerts group opens", async () => {
     pageState.data = { effectivePermissions: ["*"] };
 
-    render(Harness, { user: MEMBER });
+    await render(Harness, { user: MEMBER });
     flushIdle();
 
     await expect.element(group("Alerts")).toBeVisible();
@@ -320,9 +354,7 @@ describe("AppSidebar", () => {
 
     await group("Alerts").click();
 
-    await expect
-      .element(page.getByRole("switch", { name: "Toggle Do not disturb" }))
-      .toBeVisible();
+    await expect.element(page.getByRole("switch", { name: "Toggle Do not disturb" })).toBeVisible();
     await vi.waitFor(() => expect(getDnd).toHaveBeenCalledOnce());
 
     await group("Alerts").click();
@@ -334,8 +366,13 @@ describe("AppSidebar", () => {
   it("never offers the switcher to a guest or a signed-out viewer", async () => {
     pageState.data = { effectivePermissions: ["*"] };
 
-    render(Harness, { user: MEMBER, isGuestSession: true, baseDomain: "example.com", tenantTargets: TENANTS });
-    render(Harness, { baseDomain: "example.com" });
+    await render(Harness, {
+      user: MEMBER,
+      isGuestSession: true,
+      baseDomain: "example.com",
+      tenantTargets: TENANTS,
+    });
+    await render(Harness, { baseDomain: "example.com" });
 
     await expect.element(link("Dashboard").first()).toBeVisible();
     await expect.element(page.getByText("Viewing data for")).not.toBeInTheDocument();
@@ -345,11 +382,9 @@ describe("AppSidebar", () => {
     pageState.data = { effectivePermissions: ["*"] };
     (pageState.url as URL).pathname = "/alerts/dnd";
 
-    render(Harness, { user: MEMBER });
+    await render(Harness, { user: MEMBER });
 
-    await expect
-      .element(page.getByRole("switch", { name: "Toggle Do not disturb" }))
-      .toBeVisible();
+    await expect.element(page.getByRole("switch", { name: "Toggle Do not disturb" })).toBeVisible();
     await vi.waitFor(() => expect(getDnd).toHaveBeenCalledOnce());
   });
 
@@ -357,12 +392,10 @@ describe("AppSidebar", () => {
     pageState.data = { effectivePermissions: ["*"] };
     let resolveRead: (settings: unknown) => void = () => {};
     getDnd.mockImplementation(() =>
-      createQueryResource(
-        () => new Promise((resolve) => (resolveRead = resolve)),
-      ),
+      createQueryResource(() => new Promise((resolve) => (resolveRead = resolve)))
     );
 
-    render(Harness, { user: MEMBER });
+    await render(Harness, { user: MEMBER });
     flushIdle();
     await group("Alerts").click();
 
@@ -380,22 +413,20 @@ describe("AppSidebar", () => {
 
     await vi.waitFor(() =>
       expect(updateDnd).toHaveBeenCalledWith(
-        expect.objectContaining({ dndManualActive: true, dndScheduleEnabled: true }),
-      ),
+        expect.objectContaining({ dndManualActive: true, dndScheduleEnabled: true })
+      )
     );
   });
 
-  it("draws the glucose sparkline in the viewer's line colour mode", async () => {
+  it("draws the glucose sparkline in one neutral colour, with no therapy state in the store", async () => {
     chartLineColorMode.current = "threshold";
     try {
-      const { container } = render(Harness, {});
+      const { container } = await render(Harness, {});
 
-      await vi.waitFor(() => {
-        const stopColors = [...container.querySelectorAll("linearGradient stop")].map(
-          (stop) => stop.getAttribute("stop-color")
-        );
-        expect(stopColors).toContain("var(--glucose-in-range)");
-      });
+      await vi.waitFor(() =>
+        expect(container.querySelector(`path[stroke="${GLUCOSE_NEUTRAL_COLOR}"]`)).not.toBeNull()
+      );
+      expect(container.querySelectorAll("linearGradient")).toHaveLength(0);
     } finally {
       chartLineColorMode.current = "continuous";
     }
@@ -410,12 +441,16 @@ describe("AppSidebar", () => {
       pageState.data = { effectivePermissions: ["*"] };
       (pageState.url as URL).pathname = "/alerts/dnd";
       getDnd.mockImplementation(() => remoteQuery(() => settings));
-      render(Harness, { user: MEMBER });
+      await render(Harness, { user: MEMBER });
       await vi.waitFor(() => expect(getDnd).toHaveBeenCalledOnce());
     }
 
     it("marks a schedule that is in effect", async () => {
-      await renderWith({ dndManualActive: false, dndScheduleEnabled: true, dndScheduleActiveNow: true });
+      await renderWith({
+        dndManualActive: false,
+        dndScheduleEnabled: true,
+        dndScheduleActiveNow: true,
+      });
 
       await expect
         .element(dndLink())
@@ -424,7 +459,11 @@ describe("AppSidebar", () => {
     });
 
     it("says only that a schedule is configured while it is not in effect", async () => {
-      await renderWith({ dndManualActive: false, dndScheduleEnabled: true, dndScheduleActiveNow: false });
+      await renderWith({
+        dndManualActive: false,
+        dndScheduleEnabled: true,
+        dndScheduleActiveNow: false,
+      });
 
       await expect
         .element(dndLink())
@@ -433,7 +472,11 @@ describe("AppSidebar", () => {
     });
 
     it("shows nothing when there is neither a schedule nor a mute", async () => {
-      await renderWith({ dndManualActive: false, dndScheduleEnabled: false, dndScheduleActiveNow: false });
+      await renderWith({
+        dndManualActive: false,
+        dndScheduleEnabled: false,
+        dndScheduleActiveNow: false,
+      });
 
       await expect
         .element(page.getByRole("switch", { name: "Toggle Do not disturb" }))
@@ -443,13 +486,21 @@ describe("AppSidebar", () => {
     });
 
     it("reads the settings again when the tab becomes visible", async () => {
-      await renderWith({ dndManualActive: false, dndScheduleEnabled: true, dndScheduleActiveNow: false });
+      await renderWith({
+        dndManualActive: false,
+        dndScheduleEnabled: true,
+        dndScheduleActiveNow: false,
+      });
       await expect
         .element(dndLink())
         .toHaveAttribute("title", "Scheduled Do not disturb window configured");
 
       getDnd.mockImplementation(() =>
-        remoteQuery(() => ({ dndManualActive: false, dndScheduleEnabled: true, dndScheduleActiveNow: true })),
+        remoteQuery(() => ({
+          dndManualActive: false,
+          dndScheduleEnabled: true,
+          dndScheduleActiveNow: true,
+        }))
       );
       document.dispatchEvent(new Event("visibilitychange"));
 
@@ -460,4 +511,3 @@ describe("AppSidebar", () => {
     });
   });
 });
-

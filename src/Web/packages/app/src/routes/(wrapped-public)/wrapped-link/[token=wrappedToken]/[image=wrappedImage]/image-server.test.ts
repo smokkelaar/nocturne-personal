@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("$app/env/private", () => ({ INSTANCE_KEY: undefined }));
+vi.mock("$app/env/private", () => ({
+  ForwardedHeaders__ForwardLimit: undefined,
+  ForwardedHeaders__KnownNetworks: undefined,
+  ForwardedHeaders__KnownProxies: undefined,
+  INSTANCE_KEY: undefined,
+}));
 vi.mock("#lib/server/api-client-factory.js", () => ({ getApiBaseUrl: () => "http://api.test" }));
 
 const { GET } = await import("./+server");
@@ -12,13 +17,19 @@ function request(image: "card.png" | "preview.png", headers: Record<string, stri
   return {
     params: { token: TOKEN, image },
     request: new Request(url, {
-      headers: { "x-forwarded-host": "wrapped.nocturne.run", "x-forwarded-proto": "https", cookie: "nocturne-at=secret", ...headers },
+      headers: {
+        "x-forwarded-host": "wrapped.nocturne.run",
+        "x-forwarded-proto": "https",
+        cookie: "nocturne-at=secret",
+        ...headers,
+      },
     }),
     getClientAddress: () => "203.0.113.9",
   };
 }
 
-const call = (event: ReturnType<typeof request>) => (GET as unknown as (e: typeof event) => Promise<Response>)(event);
+const call = (event: ReturnType<typeof request>) =>
+  (GET as unknown as (e: typeof event) => Promise<Response>)(event);
 
 let upstream: ReturnType<typeof vi.fn>;
 beforeEach(() => {
@@ -40,7 +51,7 @@ describe("the public image route", () => {
           "set-cookie": "x=y",
           server: "kestrel",
         },
-      }),
+      })
     );
 
     const response = await call(request("preview.png"));
@@ -83,7 +94,10 @@ describe("the public image route", () => {
   });
 
   it("answers an unreachable API or an aborted request with an empty 502", async () => {
-    for (const failure of [new TypeError("fetch failed"), new DOMException("aborted", "AbortError")]) {
+    for (const failure of [
+      new TypeError("fetch failed"),
+      new DOMException("aborted", "AbortError"),
+    ]) {
       upstream.mockRejectedValue(failure);
       const response = await call(request("card.png"));
       expect(response.status, failure.name).toBe(502);

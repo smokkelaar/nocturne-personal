@@ -1,11 +1,6 @@
 <script lang="ts">
   import { formatNumber } from "#lib/utils/formatting.js";
-  import {
-    Card,
-    CardContent,
-    CardHeader,
-    CardTitle,
-  } from "#lib/components/ui/card/index.js";
+  import { Card, CardContent, CardHeader, CardTitle } from "#lib/components/ui/card/index.js";
   import TimeZoneNote from "#lib/components/reports/TimeZoneNote.svelte";
   import Footprints from "@lucide/svelte/icons/footprints";
   import FigureStrip from "#lib/components/reports/FigureStrip.svelte";
@@ -16,6 +11,7 @@
     pointsInRange,
     type ActogramRowContext,
   } from "#lib/components/actogram/index.js";
+  import { PrintMode } from "#lib/components/charts/print/print-mode.svelte.js";
   import { MS_PER_HOUR } from "#lib/components/actogram/actogram.js";
   import { useActogramReport } from "#lib/hooks/actogram-report.svelte.js";
 
@@ -25,6 +21,13 @@
   const { resource: actogramResource } = report;
 
   const dayTotals = $derived(actogramResource.current?.stepDayTotals ?? {});
+  const untimedDays = $derived(new Set(actogramResource.current?.daysWithUntimedSteps ?? []));
+  const print = new PrintMode();
+  // A print carries only the rows of the range, not the rows a reader can scroll back to.
+  const reachableDays = $derived(
+    print.active ? report.days.slice(0, report.rangeDayCount) : report.days
+  );
+  const showUntimedKey = $derived(reachableDays.some((day) => untimedDays.has(day.date)));
   const noZoneReason = $derived(actogramResource.current?.timeZoneUnavailableReason);
 
   // Step data as ActogramPoints
@@ -34,7 +37,11 @@
 
   // BG data as GlucosePoints
   const bgPoints = $derived(
-    (actogramResource.current?.glucoseData ?? []).map((g) => ({ mills: g.mills, sgv: g.sgv, color: g.color }))
+    (actogramResource.current?.glucoseData ?? []).map((g) => ({
+      mills: g.mills,
+      sgv: g.sgv,
+      color: g.color,
+    }))
   );
 
   const stepSummary = $derived(actogramResource.current?.stepSummary);
@@ -49,16 +56,29 @@
 
 <div class="@container space-y-6">
   <div class="print:hidden">
-    <p class="text-muted-foreground">
-      Daily step patterns with glucose overlay
-    </p>
+    <p class="text-muted-foreground">Daily step patterns with glucose overlay</p>
   </div>
 
   <FigureStrip
     figures={[
-      { label: "Total steps", value: stepSummary ? formatNumber(stepSummary.totalSteps ?? 0) : "--", unit: "steps" },
-      { label: "Daily average", value: stepSummary ? formatNumber(stepSummary.dailyAverage ?? 0) : "--", unit: "steps/day" },
-      { label: "Period", value: stepSummary ? String(stepSummary.dayCount ?? 0) : "--", unit: "days" },
+      {
+        label: "Total steps",
+        value: stepSummary ? formatNumber(stepSummary.totalSteps ?? 0) : "--",
+        // @wc-include
+        unit: "steps",
+      },
+      {
+        label: "Daily average",
+        value: stepSummary ? formatNumber(stepSummary.dailyAverage ?? 0) : "--",
+        // @wc-include
+        unit: "steps/day",
+      },
+      {
+        label: "Period",
+        value: stepSummary ? String(stepSummary.dayCount ?? 0) : "--",
+        // @wc-include
+        unit: "days",
+      },
     ]}
   />
 
@@ -83,6 +103,7 @@
         bgData={bgPoints}
         days={report.days}
         thresholds={actogramResource.current?.thresholds}
+        glucoseMax={actogramResource.current?.glucoseMax}
         rowHeight={64}
         visibleCount={VISIBLE_DAYS}
         printCount={report.rangeDayCount}
@@ -92,7 +113,13 @@
           <div class="text-right pr-2">
             <div class="text-xs text-muted-foreground">{formatActogramDay(day)}</div>
             <div class="text-xs font-medium tabular-nums" data-testid="day-total">
-              {formatNumber(dayTotals[day.date])} <span class="text-muted-foreground font-normal @max-md/actogram:sr-only">steps</span>
+              {formatNumber(dayTotals[day.date])}{#if untimedDays.has(day.date)}
+                <span data-testid="untimed-mark" aria-hidden="true">*</span>
+              {/if}
+              <span class="text-muted-foreground font-normal @max-md/actogram:sr-only">steps</span>
+              {#if untimedDays.has(day.date)}
+                <span class="sr-only">Day total, no times sent</span>
+              {/if}
             </div>
           </div>
         {/snippet}
@@ -120,6 +147,11 @@
           {/each}
         {/snippet}
       </Actogram>
+      {#if showUntimedKey}
+        <p class="mt-1 text-xs text-muted-foreground" data-testid="untimed-key">
+          <span aria-hidden="true">*</span> Day total, no times sent
+        </p>
+      {/if}
     </CardContent>
   </Card>
 </div>

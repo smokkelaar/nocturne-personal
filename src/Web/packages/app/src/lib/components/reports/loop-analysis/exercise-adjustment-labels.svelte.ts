@@ -3,7 +3,7 @@ import {
   type AppliedExerciseAdjustments,
   type ExerciseAdjustmentRow,
 } from "#lib/api/index.js";
-import { bgLabel, bgRange, bgText, formatList } from "#lib/utils/formatting.js";
+import { bgLabel, bgRange, bgText, typedPercent } from "#lib/utils/formatting.js";
 import { formatMinutesDuration } from "#lib/utils/duration.svelte.js";
 import { plural } from "#lib/utils/plural.js";
 
@@ -17,8 +17,9 @@ export function adjustmentValues(row: ExerciseAdjustmentRow): string | null {
   const parts: string[] = [];
   const low = row.targetLowMgdl ?? row.targetHighMgdl;
   const high = row.targetHighMgdl ?? row.targetLowMgdl;
-  if (low != null && high != null) parts.push(low === high ? `${bgText(low)} ${bgLabel()}` : bgRange(low, high));
-  if (row.insulinPercent != null) parts.push(`${row.insulinPercent}% insulin`);
+  if (low != null && high != null)
+    parts.push(low === high ? `${bgText(low)} ${bgLabel()}` : bgRange(low, high));
+  if (row.insulinPercent != null) parts.push(`${typedPercent(row.insulinPercent)} insulin`);
   return parts.length > 0 ? parts.join(", ") : null;
 }
 
@@ -35,17 +36,32 @@ export function adjustmentUse(row: ExerciseAdjustmentRow): string {
   return `${plural(uses, ["Used # time", "Used # times"])}, ${total} in total`;
 }
 
-/** The exercise spans, whatever app, device or entry wrote them. */
-export function exerciseRecords(): string {
-  return "exercise records from connected apps and devices";
+/** Why an override named like exercise is ticked, or that it is not counted. */
+export function nameReason(counts: boolean): string {
+  return counts
+    ? "Counts as exercise because of its name."
+    : "Its name is like an exercise name, but it does not count.";
+}
+
+function countedExercise(targetCount: number, overrideCount: number): string {
+  const targets = plural(targetCount, ["# marked temporary target", "# marked temporary targets"]);
+  const overrides = plural(overrideCount, ["# marked override", "# marked overrides"]);
+  if (targetCount > 0 && overrideCount > 0)
+    return `Exercise is the time of exercise records from connected apps and devices, overrides with an exercise word in the name, ${targets}, and ${overrides}.`;
+  if (targetCount > 0)
+    return `Exercise is the time of exercise records from connected apps and devices, overrides with an exercise word in the name, and ${targets}.`;
+  if (overrideCount > 0)
+    return `Exercise is the time of exercise records from connected apps and devices, overrides with an exercise word in the name, and ${overrides}.`;
+  return "Exercise is the time of exercise records from connected apps and devices and overrides with an exercise word in the name.";
 }
 
 /** What a Loop Analysis request counted as exercise, as one fact line. */
 export function exerciseDefinition(applied: AppliedExerciseAdjustments | null | undefined): string {
-  const targets = applied?.markedTemporaryTargets ?? 0;
-  const overrides = applied?.markedOverrides ?? 0;
-  const parts = [exerciseRecords()];
-  if (targets > 0) parts.push(plural(targets, ["# marked temporary target", "# marked temporary targets"]));
-  if (overrides > 0) parts.push(plural(overrides, ["# marked override", "# marked overrides"]));
-  return `Exercise is the time of ${formatList(parts)}.`;
+  const cleared = applied?.clearedOverrides ?? 0;
+  const line = countedExercise(applied?.markedTemporaryTargets ?? 0, applied?.markedOverrides ?? 0);
+  if (cleared === 0) return line;
+  return `${line} ${plural(cleared, [
+    "# override with an exercise word in the name is cleared and does not count.",
+    "# overrides with an exercise word in the name are cleared and do not count.",
+  ])}`;
 }

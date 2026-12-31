@@ -1,19 +1,25 @@
-using FluentAssertions;
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
-using Moq;
 using Nocturne.API.Multitenancy;
 using Nocturne.API.Services.Identity;
+using Nocturne.API.Tests.Infrastructure;
+using Nocturne.API.Tests.TestDoubles;
 using Nocturne.Connectors.Core.Utilities;
-using Nocturne.Core.Contracts.Auth;
 using Nocturne.Core.Contracts.Multitenancy;
+using Nocturne.Core.Models.Identity;
 using Nocturne.Infrastructure.Data;
 using Nocturne.Infrastructure.Data.Entities;
 using Nocturne.Infrastructure.Data.Repositories;
+using Nocturne.Infrastructure.Data.Services;
 using Nocturne.Tests.Shared.Infrastructure;
-using Xunit;
+using Nocturne.Tests.Shared.Logging;
+using Npgsql;
 
 namespace Nocturne.API.Tests.Services.Identity;
 
@@ -41,21 +47,97 @@ public class TenantCreationInviteServiceTests : IDisposable
             .Setup(t => t.ValidateSlugAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SlugValidationResult(true));
         _tenantService
-            .Setup(t => t.CreateWithOwnerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((string slug, string name, Guid _, string? _, CancellationToken _) => AddTenant(slug, name));
+            .Setup(t => t.CreateWithOwnerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string slug, string name, Guid _, CancellationToken _) => AddTenant(slug, name));
     }
 
     public void Dispose() => _db.Dispose();
 
-    private TenantCreationInviteService Service(string baseDomain = BaseDomain) =>
+    private TenantCreationInviteService Service(
+        string baseDomain = BaseDomain,
+        TenantCreationInviteRepository? invites = null,
+        ILogger<TenantCreationInviteService>? logger = null,
+        ITenantService? tenantService = null,
+        TenantRepository? tenants = null) =>
         new(
-            new TenantCreationInviteRepository(_context.AsFactory()),
-            new TenantRepository(_context.AsFactory()),
-            _tenantService.Object,
+            invites ?? new TenantCreationInviteRepository(_context.AsFactory()),
+            tenants ?? new TenantRepository(_context.AsFactory()),
+            tenantService ?? _tenantService.Object,
             _jwt.Object,
             Options.Create(new BaseDomainOptions { BaseDomain = baseDomain }),
             _time,
-            NullLogger<TenantCreationInviteService>.Instance);
+            logger ?? NullLogger<TenantCreationInviteService>.Instance);
+
+    /// <summary>The store, except that recording a use throws <paramref name="failure"/>.</summary>
+    private sealed class UseRecordFails(INocturneDbContextFactory contexts, Exception failure)
+        : TenantCreationInviteRepository(contexts)
+    {
+        public override Task RecordUseAsync(Guid inviteId, Guid tenantId, DateTime redeemedAt, CancellationToken ct) =>
+            throw failure;
+    }
+
+    /// <summary>
+    /// The real tenant service, committing its tenant through <paramref name="units"/> and reading
+    /// tenants after it through <paramref name="tenants"/>.
+    /// </summary>
+    private TenantService RealTenantService(INocturneDbContextFactory units, TenantRepository? tenants = null)
+    {
+        var factory = _context.AsFactory();
+        return TestTenantService.Build(units, factory, tenants: tenants);
+    }
+
+    /// <summary>The tenant store, except that finding a tenant by its slug throws.</summary>
+    private sealed class SlugLookupFails(INocturneDbContextFactory contexts) : TenantRepository(contexts)
+    {
+        public override Task<TenantRecord?> FindBySlugAsync(string slug, CancellationToken ct) =>
+            throw new NpgsqlException("the database stayed unreachable");
+    }
+
+    /// <summary>
+    /// Fails the first query run once <paramref name="after"/> has fired: the check of a commit whose
+    /// acknowledgement was lost.
+    /// </summary>
+    private sealed class FailsTheCheckAfter(FirstTransactionFault after) : DbCommandInterceptor
+    {
+        private int _remaining = 1;
+
+        public bool Fired => Volatile.Read(ref _remaining) <= 0;
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default) =>
+            after.Fired && Interlocked.Decrement(ref _remaining) == 0
+                ? throw new NpgsqlException("the check could not reach the database")
+                : ValueTask.FromResult(result);
+    }
+
+    /// <summary>The tenant store, except that reading a tenant throws.</summary>
+    private sealed class TenantReadFails(INocturneDbContextFactory contexts) : TenantRepository(contexts)
+    {
+        public override Task<TenantRecord?> GetAsync(Guid id, CancellationToken ct) =>
+            throw new RetryLimitExceededException("the database stayed unreachable", new TimeoutException());
+    }
+
+    private Guid SeedOwner()
+    {
+        var owner = new SubjectEntity { Id = Guid.CreateVersion7(), Name = "Sam" };
+        _context.Subjects.Add(owner);
+        _context.SaveChanges();
+        return owner.Id;
+    }
+
+    private async Task ShouldAnswerWithTheTenantMadeAsync(
+        TenantInviteOutcome<TenantCreationInviteRedeemed> created, Guid ownerId, string token)
+    {
+        created.Refusal.Should().BeNull();
+        var tenant = await _context.Tenants.AsNoTracking().SingleAsync(t => t.Slug == "sam");
+        created.Value!.TenantId.Should().Be(tenant.Id);
+        (await _context.TenantMembers.IgnoreQueryFilters().AsNoTracking()
+                .AnyAsync(m => m.TenantId == tenant.Id && m.SubjectId == ownerId))
+            .Should().BeTrue();
+        (await Service().ClaimAsync(token, default)).Refusal!.Code.Should().Be(
+            TenantInviteRefusalCode.UsedUp, "the tenant was made, so its use is not given back");
+    }
 
     private TenantCreatedDto AddTenant(string slug, string name)
     {
@@ -133,7 +215,7 @@ public class TenantCreationInviteServiceTests : IDisposable
         var claim = await Service().ClaimAsync(token, default);
         claim.Refusal.Should().BeNull();
 
-        var created = await Service().CreateTenantAsync(claim.Value, "sam", "Sam", owner, null, default);
+        var created = await Service().CreateTenantAsync(claim.Value, "sam", "Sam", owner, default);
         created.Refusal.Should().BeNull();
         created.Value!.Address.Should().Be("https://sam.nocturne.example");
 
@@ -166,7 +248,7 @@ public class TenantCreationInviteServiceTests : IDisposable
             .ReturnsAsync(new SlugValidationResult(false, "This name is already taken"));
 
         var claim = await Service().ClaimAsync(token, default);
-        var created = await Service().CreateTenantAsync(claim.Value, "taken", "Sam", Guid.CreateVersion7(), null, default);
+        var created = await Service().CreateTenantAsync(claim.Value, "taken", "Sam", Guid.CreateVersion7(), default);
 
         created.Refusal!.Code.Should().Be(TenantInviteRefusalCode.InvalidSlug);
         (await Service().ClaimAsync(token, default)).Refusal.Should().BeNull();
@@ -181,7 +263,7 @@ public class TenantCreationInviteServiceTests : IDisposable
         {
             var claim = await Service().ClaimAsync(token, default);
             claim.Refusal.Should().BeNull();
-            (await Service().CreateTenantAsync(claim.Value, $"site{i}", "Site", Guid.CreateVersion7(), null, default))
+            (await Service().CreateTenantAsync(claim.Value, $"site{i}", "Site", Guid.CreateVersion7(), default))
                 .Refusal.Should().BeNull();
         }
 
@@ -222,14 +304,146 @@ public class TenantCreationInviteServiceTests : IDisposable
     {
         var token = await CreateLinkAsync(maxUses: 1);
         _tenantService
-            .Setup(t => t.CreateWithOwnerAsync("boom", It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .Setup(t => t.CreateWithOwnerAsync("boom", It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("seeding failed"));
 
         var claim = await Service().ClaimAsync(token, default);
-        var act = () => Service().CreateTenantAsync(claim.Value, "boom", "Sam", Guid.CreateVersion7(), null, default);
+        var act = () => Service().CreateTenantAsync(claim.Value, "boom", "Sam", Guid.CreateVersion7(), default);
 
         await act.Should().ThrowAsync<InvalidOperationException>();
         (await Service().ClaimAsync(token, default)).Refusal.Should().BeNull();
+    }
+
+    public static TheoryData<Exception> UseRecordFailures() => new()
+    {
+        new DbUpdateException("the insert failed"),
+        new RetryLimitExceededException("the database stayed unreachable", new TimeoutException()),
+        new Npgsql.PostgresException("the connection was refused", "FATAL", "FATAL", "28P01"),
+    };
+
+    [Theory]
+    [MemberData(nameof(UseRecordFailures))]
+    public async Task A_use_that_cannot_be_recorded_still_answers_with_the_tenant_and_keeps_the_use_taken(Exception failure)
+    {
+        var token = await CreateLinkAsync(maxUses: 1);
+        var logger = new Mock<ILogger<TenantCreationInviteService>>();
+        var service = Service(invites: new UseRecordFails(_context.AsFactory(), failure), logger: logger.Object);
+        var claim = await service.ClaimAsync(token, default);
+
+        var created = await service.CreateTenantAsync(claim.Value, "sam", "Sam", Guid.CreateVersion7(), default);
+
+        created.Refusal.Should().BeNull();
+        created.Value!.Slug.Should().Be("sam");
+        (await _context.Tenants.AsNoTracking().AnyAsync(t => t.Id == created.Value.TenantId)).Should().BeTrue();
+        (await Service().ClaimAsync(token, default)).Refusal!.Code.Should().Be(
+            TenantInviteRefusalCode.UsedUp, "the tenant was made, so its use is not given back");
+        (await _context.TenantCreationInviteUses.AsNoTracking().AnyAsync()).Should().BeFalse();
+        logger.Verify(
+            l => l.Log(
+                LogLevel.Error, It.IsAny<EventId>(),
+                It.Is<It.IsAnyType>((state, _) =>
+                    LoggedState.Text(state).Contains("invite_use_unrecorded")
+                    && LoggedState.Text(state).Contains($"invite_id={claim.Value}")
+                    && LoggedState.Text(state).Contains($"tenant_id={created.Value.TenantId}")),
+                failure, It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task A_create_whose_commit_landed_but_reported_failure_answers_with_the_tenant_it_made()
+    {
+        var token = await CreateLinkAsync(maxUses: 1);
+        var ownerId = SeedOwner();
+        var fault = new FirstTransactionFault(TransactionFault.AfterCommit);
+        var service = Service(tenantService: RealTenantService(
+            TestDbContextFactory.ForOptions(TransactionFaultOptions.RetryingSqlite(_db.Connection, fault))));
+        var claim = await service.ClaimAsync(token, default);
+
+        var created = await service.CreateTenantAsync(claim.Value, "sam", "Sam", ownerId, default);
+
+        fault.Fired.Should().BeTrue();
+        await ShouldAnswerWithTheTenantMadeAsync(created, ownerId, token);
+    }
+
+    [Fact]
+    public async Task A_create_whose_commit_failed_before_it_landed_answers_with_the_tenant_its_retry_made()
+    {
+        var token = await CreateLinkAsync(maxUses: 1);
+        var ownerId = SeedOwner();
+        var fault = new FirstTransactionFault(TransactionFault.BeforeCommit);
+        var service = Service(tenantService: RealTenantService(
+            TestDbContextFactory.ForOptions(TransactionFaultOptions.RetryingSqlite(_db.Connection, fault))));
+        var claim = await service.ClaimAsync(token, default);
+
+        var created = await service.CreateTenantAsync(claim.Value, "sam", "Sam", ownerId, default);
+
+        fault.Fired.Should().BeTrue();
+        await ShouldAnswerWithTheTenantMadeAsync(created, ownerId, token);
+    }
+
+    [Fact]
+    public async Task A_create_whose_commit_landed_but_could_not_be_checked_answers_with_the_tenant_it_made()
+    {
+        var token = await CreateLinkAsync(maxUses: 1);
+        var ownerId = SeedOwner();
+        var fault = new FirstTransactionFault(TransactionFault.AfterCommit);
+        var check = new FailsTheCheckAfter(fault);
+        var service = Service(tenantService: RealTenantService(
+            TestDbContextFactory.ForOptions(TransactionFaultOptions.RetryingSqlite(_db.Connection, fault, check))));
+        var claim = await service.ClaimAsync(token, default);
+
+        var created = await service.CreateTenantAsync(claim.Value, "sam", "Sam", ownerId, default);
+
+        check.Fired.Should().BeTrue();
+        await ShouldAnswerWithTheTenantMadeAsync(created, ownerId, token);
+    }
+
+    [Fact]
+    public async Task A_create_that_fails_in_a_way_that_cannot_be_checked_keeps_the_use()
+    {
+        var token = await CreateLinkAsync(maxUses: 1);
+        _tenantService
+            .Setup(t => t.CreateWithOwnerAsync("sam", It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new RetryLimitExceededException("the database stayed unreachable", new TimeoutException()));
+        var service = Service(tenants: new SlugLookupFails(_context.AsFactory()));
+        var claim = await service.ClaimAsync(token, default);
+
+        var act = () => service.CreateTenantAsync(claim.Value, "sam", "Sam", Guid.CreateVersion7(), default);
+
+        await act.Should().ThrowAsync<NpgsqlException>();
+        (await Service().ClaimAsync(token, default)).Refusal!.Code.Should().Be(
+            TenantInviteRefusalCode.UsedUp, "the tenant may have been made, so its use is not given back");
+    }
+
+    [Fact]
+    public async Task A_create_that_fails_while_another_owner_holds_the_slug_is_refused_and_gives_the_use_back()
+    {
+        var token = await CreateLinkAsync(maxUses: 1);
+        AddTenant("sam", "Someone else");
+        _tenantService
+            .Setup(t => t.CreateWithOwnerAsync("sam", It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new RetryLimitExceededException("the database stayed unreachable", new TimeoutException()));
+        var claim = await Service().ClaimAsync(token, default);
+
+        var created = await Service().CreateTenantAsync(claim.Value, "sam", "Sam", Guid.CreateVersion7(), default);
+
+        created.Refusal!.Code.Should().Be(TenantInviteRefusalCode.InvalidSlug);
+        created.Refusal.Message.Should().Be("This name is already taken");
+        (await Service().ClaimAsync(token, default)).Refusal.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_create_whose_tenant_cannot_be_read_after_the_commit_answers_with_the_tenant_it_made()
+    {
+        var token = await CreateLinkAsync(maxUses: 1);
+        var ownerId = SeedOwner();
+        var service = Service(tenantService: RealTenantService(
+            _context.AsFactory(), new TenantReadFails(_context.AsFactory())));
+        var claim = await service.ClaimAsync(token, default);
+
+        var created = await service.CreateTenantAsync(claim.Value, "sam", "Sam", ownerId, default);
+
+        await ShouldAnswerWithTheTenantMadeAsync(created, ownerId, token);
     }
 
     [Fact]
@@ -240,10 +454,66 @@ public class TenantCreationInviteServiceTests : IDisposable
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
 
-        var created = await Service().CreateTenantAsync(claim.Value, "sam", "Sam", Guid.CreateVersion7(), "sam", cancelled.Token);
+        var created = await Service().CreateTenantAsync(claim.Value, "sam", "Sam", Guid.CreateVersion7(), cancelled.Token);
 
         created.Refusal.Should().BeNull();
         _tenantService.Verify(t => t.ValidateSlugAsync("sam", CancellationToken.None), Times.Once);
-        _tenantService.Verify(t => t.CreateWithOwnerAsync("sam", "Sam", It.IsAny<Guid>(), "sam", CancellationToken.None), Times.Once);
+        _tenantService.Verify(t => t.CreateWithOwnerAsync("sam", "Sam", It.IsAny<Guid>(), CancellationToken.None), Times.Once);
+    }
+
+    private Guid SeedOwnerNamed(string? username)
+    {
+        var owner = new SubjectEntity { Id = Guid.CreateVersion7(), Name = "Sam", Username = username };
+        _context.Subjects.Add(owner);
+        _context.SaveChanges();
+        return owner.Id;
+    }
+
+    private async Task<TenantCreationInviteRedeemed> RedeemAsync(string slug, Guid ownerId)
+    {
+        var service = Service(tenantService: RealTenantService(_db.ContextFactory.AsNocturneFactory()));
+        var claim = await service.ClaimAsync(await CreateLinkAsync(maxUses: 1), default);
+        return (await service.CreateTenantAsync(claim.Value, slug, "Sam", ownerId, default)).Value!;
+    }
+
+    private async Task<string?> OwnerMembershipUsernameAsync(Guid tenantId, Guid ownerId) =>
+        await _context.TenantMembers.IgnoreQueryFilters().AsNoTracking()
+            .Where(m => m.TenantId == tenantId && m.SubjectId == ownerId)
+            .Select(m => m.Username)
+            .SingleAsync();
+
+    [Fact]
+    public async Task A_new_account_from_the_passkey_ceremony_owns_its_tenant_under_its_own_username()
+    {
+        var ownerId = SeedOwnerNamed("sam.owner");
+
+        var created = await RedeemAsync("sam", ownerId);
+
+        (await OwnerMembershipUsernameAsync(created.TenantId, ownerId)).Should().Be("sam.owner");
+    }
+
+    [Fact]
+    public async Task A_signed_in_account_redeeming_a_link_owns_the_tenant_under_its_own_username_not_another_sites()
+    {
+        var ownerId = SeedOwnerNamed("sam.owner");
+        var first = await RedeemAsync("first", ownerId);
+        var elsewhere = await _context.TenantMembers.IgnoreQueryFilters()
+            .SingleAsync(m => m.TenantId == first.TenantId && m.SubjectId == ownerId);
+        elsewhere.Username = "sam-elsewhere";
+        await _context.SaveChangesAsync();
+
+        var created = await RedeemAsync("second", ownerId);
+
+        (await OwnerMembershipUsernameAsync(created.TenantId, ownerId)).Should().Be("sam.owner");
+    }
+
+    [Fact]
+    public async Task The_owner_of_a_tenant_made_from_a_link_with_no_username_has_none_on_the_membership()
+    {
+        var ownerId = SeedOwnerNamed(username: null);
+
+        var created = await RedeemAsync("sam", ownerId);
+
+        (await OwnerMembershipUsernameAsync(created.TenantId, ownerId)).Should().BeNull();
     }
 }

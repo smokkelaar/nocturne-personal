@@ -71,11 +71,9 @@ public class HeartRate : ProcessableDocumentBase
     /// Device identifier that recorded this reading
     /// </summary>
     [JsonPropertyName("device")]
-    [Sanitizable]
     public string? Device { get; set; }
 
     [JsonPropertyName("enteredBy")]
-    [Sanitizable]
     public string? EnteredBy { get; set; }
 
     /// <summary>
@@ -84,6 +82,14 @@ public class HeartRate : ProcessableDocumentBase
     [JsonPropertyName("data_source")]
     [NocturneOnly]
     public string? DataSource { get; set; }
+
+    /// <summary>
+    /// The source this record has on the Nocturne instance it was copied from, or null for a record that is no copy.
+    /// Only the Nocturne Remote connector gives one.
+    /// </summary>
+    [JsonPropertyName("originSource")]
+    [NocturneOnly]
+    public string? OriginSource { get; set; }
 
     /// <summary>
     /// Stable per-source identifier for synchronization. When paired with <see cref="DataSource"/>,

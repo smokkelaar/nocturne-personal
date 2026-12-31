@@ -21,10 +21,10 @@ public class LoopAnalysisMasks
 
     public bool ExcludeIllness { get; set; } = true;
 
-    /// <summary>Masks time the pump was in manual mode or had no AID algorithm.</summary>
+    /// <summary>Masks time the pump was in manual mode or had no AID algorithm, or the loop app had its loop suspended.</summary>
     public bool ExcludeOpenLoop { get; set; } = true;
 
-    /// <summary>Limits the analysis to time this profile was active.</summary>
+    /// <summary>Limits the analysis to time a profile shown by this name was active (<see cref="ProfileDisplayName.Of"/>).</summary>
     public string? ProfileName { get; set; }
 }
 
@@ -56,6 +56,12 @@ public class LoopAnalysisFilter
     /// them for <see cref="LoopAnalysisResponse.ProfileNames"/>.
     /// </summary>
     public bool ReadProfileNames { get; set; }
+
+    /// <summary>
+    /// The caller may see when a loop app suspended its loop, so <see cref="LoopAnalysisMasks.ExcludeOpenLoop"/> takes
+    /// that time out too.
+    /// </summary>
+    public bool ReadLoopSuspensions { get; set; }
 
     /// <summary>
     /// The earliest instant the caller may read, for a history-clamped caller: rows before it are
@@ -230,7 +236,7 @@ public class LoopAnalysisResponse
 
     /// <summary>
     /// What this request counted as exercise besides exercise spans. A share reads no marks, so for
-    /// it both counts are 0.
+    /// it all counts are 0.
     /// </summary>
     public AppliedExerciseAdjustments AppliedExercise { get; set; } = new();
 
@@ -245,7 +251,7 @@ public class LoopAnalysisResponse
     public List<LoopAnalysisSeries> WithheldSeries { get; set; } = [];
 
     /// <summary>
-    /// Profiles active at some point in the primary or the comparison range, the oldest activation
+    /// The names to show for the profiles active at some point in the primary or the comparison range, the oldest activation
     /// first: what the <c>profileName</c> filter can be set to. Empty without a timezone, and
     /// withheld as <see cref="LoopAnalysisSeries.ProfileNames"/>.
     /// </summary>
@@ -268,10 +274,18 @@ public class AppliedExerciseAdjustments
 
     public int MarkedOverrides { get; set; }
 
-    public static AppliedExerciseAdjustments Of(IEnumerable<AdjustmentIdentity> marks)
+    /// <summary>How many overrides the tenant opted out, which their names would otherwise count as exercise.</summary>
+    public int ClearedOverrides { get; set; }
+
+    /// <param name="marks">The tenant's saved marks.</param>
+    /// <param name="clearedOverrides">
+    /// How many of <paramref name="marks"/>' opt-outs are named like exercise; an opt-out whose name no keyword
+    /// matches changes nothing, so it is not counted.
+    /// </param>
+    public static AppliedExerciseAdjustments Of(ExerciseMarks marks, int clearedOverrides)
     {
-        var applied = new AppliedExerciseAdjustments();
-        foreach (var mark in marks)
+        var applied = new AppliedExerciseAdjustments { ClearedOverrides = clearedOverrides };
+        foreach (var mark in marks.Marked)
         {
             if (mark.Kind == AdjustmentKind.TemporaryTarget)
                 applied.MarkedTemporaryTargets++;

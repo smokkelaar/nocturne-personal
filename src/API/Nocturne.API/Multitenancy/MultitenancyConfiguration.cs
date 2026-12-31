@@ -32,6 +32,12 @@ public class BaseDomainOptions
     public string? TenantOrigin(string slug) =>
         string.IsNullOrEmpty(BaseDomain) ? null : $"https://{slug}.{BaseDomain}";
 
+    /// <summary>Public origin of the share host for <paramref name="token"/>, or null when no base domain is configured.</summary>
+    public string? ShareOrigin(string token) => TenantOrigin($"{token}.{SubdomainParser.ShareSubdomainLabel}");
+
+    /// <summary>Public origin of the year-in-review host, or null when no base domain is configured.</summary>
+    public string? WrappedOrigin => TenantOrigin(SubdomainParser.WrappedHostLabel);
+
     /// <summary>
     /// Splits <see cref="BaseDomain"/> into host and optional port. Returns a null host when the
     /// value is empty, carries more than one colon without being a bracketed IPv6 literal, or
@@ -52,6 +58,21 @@ public class BaseDomainOptions
         if (baseHost is null || string.IsNullOrEmpty(requestHost.Host))
             return false;
         return SubdomainParser.Extract(requestHost.Host, baseHost) is { } slug && SubdomainParser.IsWrappedHost(slug);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="uri"/> is on the apex or a subdomain of the base domain, on its port.
+    /// True for any address when no base domain is configured.
+    /// </summary>
+    public bool Covers(Uri uri)
+    {
+        if (string.IsNullOrWhiteSpace(BaseDomain))
+            return true;
+        var (host, port) = SplitHostPort();
+        return host is not null
+            && (port is { } own ? uri.Port == own : uri.IsDefaultPort)
+            && (uri.Host.Equals(host, StringComparison.OrdinalIgnoreCase)
+                || uri.Host.EndsWith("." + host, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <inheritdoc cref="SplitHostPort()"/>

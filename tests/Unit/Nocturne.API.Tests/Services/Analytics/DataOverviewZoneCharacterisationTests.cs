@@ -5,7 +5,9 @@ using Nocturne.API.Services.Analytics;
 using Nocturne.Core.Contracts.Analytics;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Contracts.Profiles.Resolvers;
+using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
+using Nocturne.Core.Models.V4;
 using Nocturne.Infrastructure.Cache.Abstractions;
 using Nocturne.Infrastructure.Data;
 using Nocturne.Infrastructure.Data.Entities.V4;
@@ -69,13 +71,14 @@ public class DataOverviewZoneCharacterisationTests : IDisposable
         var cacheService = new Mock<ITenantCache>();
 
         _service = new DataOverviewService(
-            factory.Object,
+            DataOverviewReaders.Over(factory.Object),
             new TenantClockResolver(
                 _therapySettings.Object,
                 new CategoryReadContext(),
                 new ShareClockDouble(_therapySettings.Object),
                 NullLogger<TenantClockResolver>.Instance),
             statistics.Object,
+            Mock.Of<IPatientRecordRepository>(),
             InsulinDeliveryReaders.OverFactory(factory.Object),
             cacheService.Object,
             TimeProvider.System, NullLogger<DataOverviewService>.Instance
@@ -160,14 +163,14 @@ public class DataOverviewZoneCharacterisationTests : IDisposable
         var start = new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc);
         var readings = Enumerable
             .Range(0, 72)
-            .Select(i => (Timestamp: start.AddMinutes(i * 5), Mgdl: 120d))
-            .Append((Timestamp: start.AddMinutes(72 * 5), Mgdl: double.NaN))
+            .Select(i => new OverviewReading(start.AddMinutes(i * 5), 120d, null))
+            .Append(new OverviewReading(start.AddMinutes(72 * 5), double.NaN, null))
             .ToList();
 
         var period = _service.BuildGriPeriod(
             3, 2026, 72,
-            new Dictionary<int, List<(DateTime Timestamp, double Mgdl)>> { [3] = readings },
-            [], [], [], []
+            new Dictionary<int, List<OverviewReading>> { [3] = readings },
+            [], [], new DateOnly(2027, 1, 1)
         );
 
         period.Should().NotBeNull();
@@ -189,14 +192,14 @@ public class DataOverviewZoneCharacterisationTests : IDisposable
         var start = new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc);
         var readings = Enumerable
             .Range(0, 60)
-            .Select(i => (Timestamp: start.AddMinutes(i), Mgdl: 120d))
-            .Concat(Enumerable.Range(0, 12).Select(i => (Timestamp: start.AddMinutes(60 + i * 5), Mgdl: 220d)))
+            .Select(i => new OverviewReading(start.AddMinutes(i), 120d, null))
+            .Concat(Enumerable.Range(0, 12).Select(i => new OverviewReading(start.AddMinutes(60 + i * 5), 220d, null)))
             .ToList();
 
         _service.BuildGriPeriod(
             3, 2026, 72,
-            new Dictionary<int, List<(DateTime Timestamp, double Mgdl)>> { [3] = readings },
-            [], [], [], []
+            new Dictionary<int, List<OverviewReading>> { [3] = readings },
+            [], [], new DateOnly(2027, 1, 1)
         );
 
         var percentages = _griInputs.Should().ContainSingle().Subject.Percentages;

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Nocturne.Core.Contracts.V4;
 using Nocturne.Core.Contracts.V4.Repositories;
+using Nocturne.Core.Models;
 using Nocturne.Core.Models.V4;
 
 namespace Nocturne.Infrastructure.Data.Tests.V4Goldens;
@@ -21,8 +22,9 @@ public class OwnIdAdoptionGoldenTests(V4GoldenFixture fx)
     private static SensorGlucose Reading(string? legacyId, int minute = 0) =>
         new() { Timestamp = T0.AddMinutes(minute), Mgdl = 120, DataSource = "dexcom-connector", LegacyId = legacyId };
 
+    /// <summary>The connector's copy of <see cref="Reading"/>, with another value, so that writing it changes the row.</summary>
     private static SensorGlucose Echo(string legacyId, int minute = 0) =>
-        new() { Timestamp = T0.AddMinutes(minute), Mgdl = 120, DataSource = "nightscout-connector", LegacyId = legacyId };
+        new() { Timestamp = T0.AddMinutes(minute), Mgdl = 125, DataSource = "nightscout-connector", LegacyId = legacyId };
 
     private Task<List<(Guid Id, string? LegacyId, bool Deleted)>> ReadingsAsync(Guid tenant) =>
         fx.QueryAsync(tenant, ctx => ctx.SensorGlucose.IgnoreQueryFilters([NocturneDbContext.SoftDeleteFilterKey])
@@ -30,6 +32,10 @@ public class OwnIdAdoptionGoldenTests(V4GoldenFixture fx)
             .OrderBy(e => e.Id)
             .Select(e => new ValueTuple<Guid, string?, bool>(e.Id, e.LegacyId, e.DeletedAt != null))
             .ToListAsync());
+
+    private Task<(double Mgdl, string? DataSource)> ValueAndSourceAsync(Guid tenant, Guid id) =>
+        fx.QueryAsync(tenant, ctx => ctx.SensorGlucose.AsNoTracking()
+            .Where(e => e.Id == id).Select(e => new ValueTuple<double, string?>(e.Mgdl, e.DataSource)).SingleAsync());
 
     private Task DeleteByUserAsync(Guid tenant, Guid id) =>
         fx.QueryAsync(tenant, ctx => ctx.Database.ExecuteSqlInterpolatedAsync(
@@ -54,6 +60,7 @@ public class OwnIdAdoptionGoldenTests(V4GoldenFixture fx)
 
         adopted.Should().ContainSingle().Which.Should().Match<SensorGlucose>(r => r.Id == stored.Id && r.LegacyId == wireId);
         written.Updated.Should().ContainSingle().Which.Id.Should().Be(stored.Id);
+        (await ValueAndSourceAsync(tenant, stored.Id)).Should().Be((125, "dexcom-connector"));
         (await ReadingsAsync(tenant)).Should().Equal((stored.Id, wireId, false));
     }
 
@@ -107,6 +114,7 @@ public class OwnIdAdoptionGoldenTests(V4GoldenFixture fx)
 
         adopted.Should().BeEmpty();
         written.Updated.Should().ContainSingle().Which.Id.Should().Be(stored.Id);
+        (await ValueAndSourceAsync(tenant, stored.Id)).Should().Be((125, "dexcom-connector"));
         (await ReadingsAsync(tenant)).Should().Equal((stored.Id, uuidLegacyId, false));
     }
 
@@ -174,7 +182,7 @@ public class OwnIdAdoptionGoldenTests(V4GoldenFixture fx)
     /// Write-back sends a uuid-shaped legacy id upstream as its 24-hex prefix, dashed or not and in
     /// either case. The pull-back resolves that prefix to the legacy id, live or deleted, through the
     /// legacy-id index ranges, and the legacy-id upsert then updates the record, or is withheld by
-    /// the user's deletion.
+    /// the user's deletion. The legacy id resolves in the case it is stored in, lower case.
     /// </summary>
     [Theory]
     [InlineData("0198c2a4-1f3b-7c2d-9e55-6a1b2c3d4e5f")]
@@ -192,8 +200,9 @@ public class OwnIdAdoptionGoldenTests(V4GoldenFixture fx)
         var resolved = (await repo.ResolveUuidLegacyIdsAsync([prefix, "0198c2a41f3b7c2d9e55ffff", "dexcom_x"], CancellationToken.None)).ToList();
         var written = await repo.BulkUpsertAsync([Echo(resolved.Single().LegacyId)], WriteOrigin.Live, CancellationToken.None);
 
-        resolved.Should().Equal(new WireLegacyId(prefix, legacyId));
+        resolved.Should().Equal(new WireLegacyId(prefix, LegacyIdCase.Stored(legacyId)!));
         written.Updated.Should().ContainSingle().Which.Id.Should().Be(stored.Id);
+        (await ValueAndSourceAsync(tenant, stored.Id)).Should().Be((125, "dexcom-connector"));
     }
 
     [Fact]
@@ -345,9 +354,8 @@ public class OwnIdAdoptionGoldenTests(V4GoldenFixture fx)
 
     /// <summary>
     /// Treatment write-back sends a legacy id that is neither an ObjectId nor a uuid as the hash
-    /// <see cref="MongoObjectId.Coerce"/> gives it. The legacy ids timed within the window resolve by
-    /// it, live rows and deleted alike, tenant-scoped; a uuid or an ObjectId never answers for one,
-    /// nor does a record outside the window.
+    /// <see cref="MongoObjectId.Coerce"/> gives it. The legacy ids resolve by it, live rows and
+    /// deleted alike and whatever their time, tenant-scoped; a uuid or an ObjectId never answers for one.
     /// </summary>
     [Fact]
     public async Task HashedLegacyIds_ResolveToTheLegacyIdTheirHashNames()
@@ -380,6 +388,7 @@ public class OwnIdAdoptionGoldenTests(V4GoldenFixture fx)
             new WireLegacyId(MongoObjectId.Coerce("5F1A2B3C4D5E6F7A8B9C0D1E")!, "5F1A2B3C4D5E6F7A8B9C0D1E"),
             new WireLegacyId(MongoObjectId.Coerce("café-ü-1")!, "café-ü-1"),
             new WireLegacyId(MongoObjectId.Coerce("deleted-bolus")!, "deleted-bolus"),
+            new WireLegacyId(MongoObjectId.Coerce("outside-the-window")!, "outside-the-window"),
         });
     }
 
@@ -399,7 +408,31 @@ public class OwnIdAdoptionGoldenTests(V4GoldenFixture fx)
         var resolved = await repo.ResolveKeyedOwnIdsAsync(
             [MongoObjectId.FromGuid(keyed.Id), MongoObjectId.FromGuid(unkeyed.Id), keyed.Id.ToString()], CancellationToken.None);
 
-        resolved.Should().Equal(new WireLegacyId(MongoObjectId.FromGuid(keyed.Id), "65a1b2c3d4e5f60718293a4b"));
+        resolved.Should().BeEquivalentTo(new[]
+        {
+            new WireLegacyId(MongoObjectId.FromGuid(keyed.Id), "65a1b2c3d4e5f60718293a4b"),
+            new WireLegacyId(keyed.Id.ToString(), "65a1b2c3d4e5f60718293a4b"),
+        });
+    }
+
+    /// <summary>A record is found under each of its names, whichever comes first, and takes one of them.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnkeyedOwnIds_AreFoundUnderTheUuidAndUnderItsPrefix(bool uuidFirst)
+    {
+        var tenant = Guid.NewGuid();
+        using var scope = await fx.BeginTenantScopeAsync(tenant);
+        var repo = scope.ServiceProvider.GetRequiredService<ISensorGlucoseRepository>();
+        var reading = await repo.CreateAsync(Reading(null), WriteOrigin.Live, CancellationToken.None);
+        string[] names = [reading.Id.ToString(), MongoObjectId.FromGuid(reading.Id)];
+        if (!uuidFirst)
+            Array.Reverse(names);
+
+        var found = await repo.FindUnkeyedOwnIdsAsync(names, "nightscout-connector", CancellationToken.None);
+
+        found.Select(f => f.WireId).Should().BeEquivalentTo(names);
+        (await repo.AdoptOwnIdsAsync(names, CancellationToken.None)).Should().ContainSingle().Which.LegacyId.Should().BeOneOf(names);
     }
 
     /// <summary>

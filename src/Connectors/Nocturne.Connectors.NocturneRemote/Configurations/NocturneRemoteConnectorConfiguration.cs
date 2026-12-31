@@ -15,12 +15,16 @@ namespace Nocturne.Connectors.NocturneRemote.Configurations;
     ConnectorCategory.Sync,
     "Import data from a remote Nocturne instance",
     "Nocturne Remote",
+    Manufacturer = null, Relay = true,
+    LegacyIdPrefix = "nocturneremote",
     SupportsHistoricalSync = true,
     SupportsManualSync = true,
     SupportedDataTypes = [
         SyncDataType.Glucose,
         SyncDataType.ManualBG,
         SyncDataType.Boluses,
+        SyncDataType.TempBasals,
+        SyncDataType.BasalInjections,
         SyncDataType.CarbIntake,
         SyncDataType.BolusCalculations,
         SyncDataType.Notes,
@@ -31,7 +35,9 @@ namespace Nocturne.Connectors.NocturneRemote.Configurations;
         SyncDataType.Activity,
         SyncDataType.Food,
         SyncDataType.HeartRate,
-        SyncDataType.Sleep
+        SyncDataType.Sleep,
+        SyncDataType.PatientInsulins,
+        SyncDataType.PatientDevices
     ]
 )]
 public class NocturneRemoteConnectorConfiguration : BaseConnectorConfiguration

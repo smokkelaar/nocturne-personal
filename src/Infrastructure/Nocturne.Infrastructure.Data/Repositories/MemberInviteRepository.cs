@@ -1,6 +1,9 @@
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
+using Nocturne.Core.Contracts.Auth;
 using Nocturne.Core.Contracts.Identity;
+using Nocturne.Core.Contracts.Multitenancy;
+using Nocturne.Core.Models;
 using Nocturne.Core.Models.Identity;
 using Nocturne.Infrastructure.Data.Entities;
 using Nocturne.Infrastructure.Data.Extensions;
@@ -39,31 +42,58 @@ public class MemberInviteRepository : IMemberInviteRepository
     }
 
     private INocturneDbContextFactory Standalone => _contexts ?? throw new InvalidOperationException(
-        "A repository over a unit of work serves only the use claim and the revocation of a maker's invites.");
+        "A repository over a unit of work serves only the use claim, the read of a removal and the revocation of a maker's invites.");
 
     /// <inheritdoc/>
-    public virtual async Task<Guid> CreateAsync(NewMemberInvite invite, CancellationToken ct)
+    /// <remarks>
+    /// The maker's locks (<see cref="MemberCreations.LockMakerInForceAsync"/>) are held to the commit, so a removal or a
+    /// lowered end either commits first and is read here, or waits; a removal then revokes this invite. A team reason
+    /// keeps a membership in force when its direct reason goes, and a longer team reason hides the direct one's end, so
+    /// the direct reason is read by itself: what a member gives is bounded by it alone. The rest of what
+    /// <paramref name="maker"/> may give is read there too (<see cref="TenantMembershipRepository.RequireCallerAsync"/>).
+    /// </remarks>
+    public virtual async Task<MemberInviteCreation> CreateAsync(NewMemberInvite invite, CallerStanding? maker, CancellationToken ct)
     {
-        await using var db = await Standalone.CreateAsync(ct);
-        var entity = new MemberInviteEntity
-        {
-            Id = Guid.CreateVersion7(),
-            TenantId = invite.TenantId,
-            CreatedBySubjectId = invite.CreatedBySubjectId,
-            TokenHash = invite.TokenHash,
-            RoleIds = invite.RoleIds.ToList(),
-            DirectPermissions = invite.DirectPermissions?.ToList(),
-            Label = invite.Label,
-            LimitTo24Hours = invite.LimitTo24Hours,
-            AccessEndsAt = invite.AccessEndsAt,
-            ExpiresAt = invite.ExpiresAt,
-            MaxUses = invite.MaxUses,
-            UseCount = 0,
-            CreatedAt = invite.CreatedAt,
-        };
-        db.MemberInvites.Add(entity);
-        await db.SaveChangesAsync(ct);
-        return entity.Id;
+        await using var unit = await DbUnitOfWork.OpenForTenantAsync(Standalone, invite.TenantId, ct);
+        var db = unit.Context;
+        return await unit.CommitAsync(
+            async token =>
+            {
+                if (!await MemberCreations.LockMakerInForceAsync(db, invite.CreatedBySubjectId, invite.CreatedAt, token))
+                    return new MemberInviteCreation(null, MemberInviteCreationRefusal.MakerNotInForce);
+                if (await TenantMembershipRepository.DirectReasonInForceAsync(
+                        db, invite.TenantId, invite.CreatedBySubjectId, invite.CreatedAt, token) is not { } direct)
+                    return new MemberInviteCreation(null, MemberInviteCreationRefusal.MakerAccessFromTeam);
+                await TenantMembershipRepository.RequireCallerAsync(unit, invite.TenantId, maker, token);
+
+                var accessEndsAt = TimeBounds.Earlier(invite.AccessEndsAt, direct.AccessEndsAt);
+                if (accessEndsAt is not null
+                    && await TenantMembershipRepository.GivesOwnerAsync(db, invite.TenantId, invite.RoleIds, token))
+                    return new MemberInviteCreation(null, MemberInviteCreationRefusal.OwnerAccessEnds);
+
+                var entity = new MemberInviteEntity
+                {
+                    Id = Guid.CreateVersion7(),
+                    TenantId = invite.TenantId,
+                    CreatedBySubjectId = invite.CreatedBySubjectId,
+                    TokenHash = invite.TokenHash,
+                    RoleIds = invite.RoleIds.ToList(),
+                    DirectPermissions = invite.DirectPermissions?.ToList(),
+                    Label = invite.Label,
+                    LimitTo24Hours = invite.LimitTo24Hours,
+                    AccessEndsAt = accessEndsAt,
+                    ExpiresAt = invite.ExpiresAt,
+                    MaxUses = invite.MaxUses,
+                    UseCount = 0,
+                    CreatedAt = invite.CreatedAt,
+                };
+                db.MemberInvites.Add(entity);
+                MemberAccessAudit.StageMemberInviteCreated(db, invite.TenantId, invite.CreatedBySubjectId, entity.Id);
+                await db.SaveChangesAsync(token);
+                return new MemberInviteCreation(entity.Id, null);
+            },
+            verifySucceeded: (created, token) => db.MemberInvites.AnyAsync(i => i.Id == created.Id, token),
+            ct: ct);
     }
 
     /// <inheritdoc/>
@@ -94,6 +124,25 @@ public class MemberInviteRepository : IMemberInviteRepository
         return await db.MemberInvites.AnyAsync(i => i.Id == inviteId && i.MaxUses != null && i.UseCount >= i.MaxUses, ct)
             ? MemberInviteClaim.Exhausted
             : MemberInviteClaim.Revoked;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Read from the audit row of the removal, the only thing that outlives the membership. The table is not
+    /// tenant-scoped, so the <c>tenant_id</c> predicate is the isolation.
+    /// </remarks>
+    public virtual async Task<bool> WasRemovedSinceAsync(
+        Guid tenantId, Guid subjectId, DateTime since, CancellationToken ct)
+    {
+        await using var lease = await DbContextLease.OpenAsync(_unit, _contexts, ct);
+        var last = await lease.Context.AuthAuditLog.AsNoTracking()
+            .Where(a => a.TenantId == tenantId && a.TargetSubjectId == subjectId
+                && a.EventType == AuthAuditEventType.MemberRemoved && a.TeamId == null && a.CreatedAt > since)
+            .OrderByDescending(a => a.CreatedAt)
+            .ThenByDescending(a => a.Id)
+            .Select(a => a.DetailsJson)
+            .FirstOrDefaultAsync(ct);
+        return MemberAccessAudit.IsRemoval(last);
     }
 
     /// <inheritdoc/>
@@ -156,21 +205,31 @@ public class MemberInviteRepository : IMemberInviteRepository
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// The maker's membership lock is held to the commit, as a removal of the maker holds it while it revokes what
+    /// they made, so each of the two reads what the other stored.
+    /// </remarks>
     public virtual async Task<MemberInviteRevocation> RevokeAsync(
         Guid inviteId, Guid tenantId, DateTime now, CancellationToken ct)
     {
         await using var db = await Standalone.CreateAsync(ct);
-        var entity = await db.MemberInvites
-            .Where(i => i.Id == inviteId && i.TenantId == tenantId)
-            .FirstOrDefaultAsync(ct);
-        if (entity is null)
-            return MemberInviteRevocation.NotFound;
-        if (entity.RevokedAt.HasValue)
-            return MemberInviteRevocation.AlreadyRevoked;
+        return await db.ExecuteInTransactionJudgedByCommitAsync(
+            async token =>
+            {
+                var ofTenant = db.MemberInvites.Where(i => i.Id == inviteId && i.TenantId == tenantId);
+                if (await ofTenant.Select(i => (Guid?)i.CreatedBySubjectId).FirstOrDefaultAsync(token) is not { } maker)
+                    return MemberInviteRevocation.NotFound;
+                await db.LockMembershipAsync(tenantId, maker, token);
+                if (await ofTenant.Where(i => i.RevokedAt == null)
+                        .ExecuteUpdateAsync(s => s.SetProperty(i => i.RevokedAt, now), token) == 0)
+                    return MemberInviteRevocation.AlreadyRevoked;
 
-        entity.RevokedAt = now;
-        await db.SaveChangesAsync(ct);
-        return MemberInviteRevocation.Revoked;
+                MemberAccessAudit.StageMemberInviteRevoked(db, tenantId, maker, inviteId);
+                await db.SaveChangesAsync(token);
+                return MemberInviteRevocation.Revoked;
+            },
+            standsWithoutCheck: revocation => revocation != MemberInviteRevocation.Revoked,
+            ct: ct);
     }
 
     /// <inheritdoc/>
@@ -181,11 +240,8 @@ public class MemberInviteRepository : IMemberInviteRepository
                || await db.MemberInvites.Where(CanBeAcceptedAt(now)).Where(MadeByMemberInForce(db, now)).AnyAsync(ct);
     }
 
-    private static IQueryable<TenantMemberEntity> MembersInForce(NocturneDbContext db, DateTime now) =>
-        db.TenantMembers.Where(MembershipLiveness.IsLive(now));
-
     private static Expression<Func<MemberInviteEntity, bool>> MadeByMemberInForce(NocturneDbContext db, DateTime now) =>
-        i => MembersInForce(db, now).Any(m => m.TenantId == i.TenantId && m.SubjectId == i.CreatedBySubjectId);
+        MembershipLiveness.MadeByMemberInForce<MemberInviteEntity>(db.TenantMembers, now, i => i.TenantId, i => i.CreatedBySubjectId);
 
     private static Expression<Func<MemberInviteEntity, bool>> CanBeAcceptedAt(DateTime now) =>
         i => i.RevokedAt == null && i.ExpiresAt > now && (i.MaxUses == null || i.UseCount < i.MaxUses);

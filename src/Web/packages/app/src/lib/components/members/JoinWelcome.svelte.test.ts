@@ -15,10 +15,10 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("$app/state", () => ({ page: state.page }));
-vi.mock("$app/navigation", () => ({
+vi.mock("$app/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("$app/navigation")>()),
   replaceState: state.replaceState,
-  afterNavigate: (cb: (typeof state.afterNavigate)[number]) =>
-    state.afterNavigate.push(cb),
+  afterNavigate: (cb: (typeof state.afterNavigate)[number]) => state.afterNavigate.push(cb),
 }));
 
 function navigate(url: string) {
@@ -45,22 +45,18 @@ describe("JoinWelcome", () => {
   it("welcomes a new member by the tenant's name and strips the marker", async () => {
     arrive("http://sam.localhost/?welcome=1", ["glucose.read"]);
 
-    render(JoinWelcome);
+    await render(JoinWelcome);
 
-    await expect
-      .element(page.getByText("You are now viewing Sam's data."))
-      .toBeVisible();
+    await expect.element(page.getByText("You are now viewing Sam's data.")).toBeVisible();
     expect(state.replaceState).toHaveBeenCalledOnce();
-    expect(String(state.replaceState.mock.calls[0][0])).toBe(
-      "http://sam.localhost/"
-    );
+    expect(String(state.replaceState.mock.calls[0][0])).toBe("http://sam.localhost/");
   });
 
   it("falls back to a nameless line when no tenant name is known, as for a guest", async () => {
     state.tenants = [];
     arrive("http://sam.localhost/?welcome=1", ["glucose.read"]);
 
-    render(JoinWelcome);
+    await render(JoinWelcome);
 
     await expect
       .element(page.getByText("You are now viewing the data shared with you."))
@@ -70,48 +66,40 @@ describe("JoinWelcome", () => {
   it("shows nothing without the marker", async () => {
     arrive("http://sam.localhost/", ["glucose.read"]);
 
-    render(JoinWelcome);
+    await render(JoinWelcome);
 
-    await expect
-      .element(page.getByTestId("join-welcome"))
-      .not.toBeInTheDocument();
+    await expect.element(page.getByTestId("join-welcome")).not.toBeInTheDocument();
     expect(state.replaceState).not.toHaveBeenCalled();
   });
 
   it("never welcomes the owner, but still strips the marker", async () => {
     arrive("http://sam.localhost/?welcome=1", ["*"]);
 
-    render(JoinWelcome);
+    await render(JoinWelcome);
 
     await vi.waitFor(() => expect(state.replaceState).toHaveBeenCalledOnce());
-    await expect
-      .element(page.getByTestId("join-welcome"))
-      .not.toBeInTheDocument();
+    await expect.element(page.getByTestId("join-welcome")).not.toBeInTheDocument();
   });
 
   it("dismisses", async () => {
     arrive("http://sam.localhost/?welcome=1", ["glucose.read"]);
 
-    render(JoinWelcome);
+    await render(JoinWelcome);
 
     await page.getByRole("button", { name: "Dismiss" }).click();
-    await expect
-      .element(page.getByTestId("join-welcome"))
-      .not.toBeInTheDocument();
+    await expect.element(page.getByTestId("join-welcome")).not.toBeInTheDocument();
   });
 
   it("stays through its own arrival but leaves on the next navigation", async () => {
     arrive("http://sam.localhost/?welcome=1", ["glucose.read"]);
 
-    render(JoinWelcome);
+    await render(JoinWelcome);
 
     await expect.element(page.getByTestId("join-welcome")).toBeVisible();
     navigate("http://sam.localhost/?welcome=1");
     await expect.element(page.getByTestId("join-welcome")).toBeVisible();
 
     navigate("http://sam.localhost/reports");
-    await expect
-      .element(page.getByTestId("join-welcome"))
-      .not.toBeInTheDocument();
+    await expect.element(page.getByTestId("join-welcome")).not.toBeInTheDocument();
   });
 });

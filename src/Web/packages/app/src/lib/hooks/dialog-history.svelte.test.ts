@@ -5,9 +5,13 @@ vi.mock("$app/state", async () => {
   const fake = await import("./dialog-history.test-fake.svelte");
   return { page: fake.page };
 });
-vi.mock("$app/navigation", async () => {
+vi.mock("$app/navigation", async (importOriginal) => {
   const fake = await import("./dialog-history.test-fake.svelte");
-  return { pushState: fake.pushState, replaceState: fake.replaceState };
+  return {
+    ...(await importOriginal<typeof import("$app/navigation")>()),
+    pushState: fake.pushState,
+    replaceState: fake.replaceState,
+  };
 });
 
 import * as fake from "./dialog-history.test-fake.svelte";
@@ -39,7 +43,7 @@ function dialog(initiallyOpen: boolean, options?: DialogHistoryOptions) {
   cleanups.push(
     $effect.root(() => {
       useDialogHistory(() => state.open, close, options);
-    }),
+    })
   );
   flushSync();
   return {
@@ -71,6 +75,24 @@ describe("useDialogHistory", () => {
     await settle();
 
     expect(d.close).toHaveBeenCalledOnce();
+  });
+
+  it.each<{ kind: string; options?: DialogHistoryOptions }>([
+    { kind: "a state flag" },
+    { kind: "a param", options: { param: { name: "edit", value: () => "bolus:1" } } },
+  ])("closes on a second back when the first was refused, with $kind", async ({ options }) => {
+    const d = dialog(true, options);
+    await settle();
+    d.close.mockImplementationOnce(() => {});
+
+    history.back();
+    await settle();
+    expect(d.open).toBe(true);
+
+    history.back();
+    await settle();
+    expect(d.close).toHaveBeenCalledTimes(2);
+    expect(d.open).toBe(false);
   });
 
   it("pops its entry when closed another way", async () => {

@@ -1,4 +1,7 @@
+using Nocturne.API.Services.Audit;
 using Nocturne.API.Tests.Infrastructure;
+using Nocturne.API.Tests.TestDoubles;
+using Nocturne.Core.Contracts.Legacy;
 using Nocturne.Infrastructure.Data.Repositories.Health;
 using Nocturne.API.Services.ProfileActivations;
 using Nocturne.API.Services.Caching;
@@ -18,7 +21,6 @@ using Nocturne.Core.Contracts.Connectors;
 using Nocturne.Core.Contracts.Events;
 using Nocturne.Core.Contracts.Identity;
 using Nocturne.Core.Contracts.Infrastructure;
-using Nocturne.Core.Contracts.Legacy;
 using Nocturne.Core.Contracts.Profiles;
 using Nocturne.Core.Contracts.Repositories;
 using Nocturne.Core.Contracts.Sleep;
@@ -89,17 +91,17 @@ public class ActivityWatermarkSourceScopeTests(ActivityWatermarkSourceScopeTests
         var stateSpanRepository = new StateSpanRepository(
             _context.AsFactory(),
             Mock.Of<IDuplicateLinker>(),
-            Mock.Of<IAuditContext>(),
+            new AuditContext(),
             NullLogger<StateSpanRepository>.Instance);
 
         _stateSpanService = new StateSpanService(
             stateSpanRepository, NullLogger<StateSpanService>.Instance);
 
         var heartRateService = new HeartRateService(
-            new HeartRateRepository(_context.AsFactory(), TimeProvider.System), processing.Object, Mock.Of<ISignalRBroadcastService>());
+            new HeartRateRepository(_context.AsFactory(), TimeProvider.System), processing.Object, Mock.Of<ISignalRBroadcastService>(), new NoHiddenSources());
 
         var stepCountService = new StepCountService(
-            new StepCountRepository(_context.AsFactory(), TimeProvider.System), processing.Object, Mock.Of<ISignalRBroadcastService>());
+            new StepCountRepository(_context.AsFactory(), TimeProvider.System), processing.Object, Mock.Of<ISignalRBroadcastService>(), new NoHiddenSources());
 
         var sleepService = Mock.Of<ISleepService>();
         var activityService = new ActivityService(
@@ -108,8 +110,8 @@ public class ActivityWatermarkSourceScopeTests(ActivityWatermarkSourceScopeTests
             processing.Object,
             Mock.Of<ISignalRBroadcastService>(),
             Mock.Of<IDataEventSink<Activity>>(),
-            new ActivityDecomposer(
-                new ActivityRecordRepository(_context.AsFactory(), TimeProvider.System), stateSpanRepository, sleepService, TimeProvider.System, NullLogger<ActivityDecomposer>.Instance),
+            ActivityDecomposerDoubles.Build(
+                new ActivityRecordRepository(_context.AsFactory(), TimeProvider.System), stateSpanRepository, sleepService),
             heartRateService,
             stepCountService,
             NullLogger<ActivityService>.Instance);
@@ -119,6 +121,7 @@ public class ActivityWatermarkSourceScopeTests(ActivityWatermarkSourceScopeTests
             Mock.Of<IFoodService>(),
             Mock.Of<IConnectorFoodEntryService>(),
             activityService,
+            ActivityDecomposerDoubles.Build(),
             _stateSpanService,
             Mock.Of<ISystemEventRepository>(),
             Mock.Of<INoteRepository>(),
@@ -128,12 +131,15 @@ public class ActivityWatermarkSourceScopeTests(ActivityWatermarkSourceScopeTests
             Mock.Of<ISleepService>(),
             Mock.Of<ITenantOwnerResolver>(),
             new SettableTenantAccessor(),
-            new ActivityDedupRepository(_context.AsFactory()),
+            new DecomposedActivityKeys(_context.AsFactory(), TimeProvider.System),
             Mock.Of<IProfileActivationRepository>(),
             new ProfileActivationWriter(Mock.Of<IProfileActivationRepository>(), TempBasalTestDeps.NoReresolution()),
-            Mock.Of<IAuditContext>(),
+            Mock.Of<IBasalScheduleRepository>(),
+            Mock.Of<ITherapySettingsRepository>(),
+            TestAuditHorizon.NeverPurged(),
+            new AuditContext(),
             new PublishSkipTally(),
-            NullLogger<MetadataPublisher>.Instance);
+            Mock.Of<IDocumentProcessingService>(), NullLogger<MetadataPublisher>.Instance);
     }
 
     public async Task DisposeAsync() => await _context.DisposeAsync();

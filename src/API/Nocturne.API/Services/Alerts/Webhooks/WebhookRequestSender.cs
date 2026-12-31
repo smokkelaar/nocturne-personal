@@ -1,4 +1,8 @@
 using System.Text;
+using Microsoft.Extensions.Options;
+using Nocturne.API.Configuration;
+using Nocturne.API.Helpers;
+using Nocturne.Connectors.Core.Utilities;
 using Nocturne.Infrastructure.Outbound;
 
 namespace Nocturne.API.Services.Alerts.Webhooks;
@@ -12,15 +16,17 @@ namespace Nocturne.API.Services.Alerts.Webhooks;
 /// answer, a transport failure, or when its attempt (the destination check and the POST together)
 /// outlasts <see cref="AlertDeliveryClient.Timeout"/>; failed URLs are collected and returned so that
 /// partial success is possible. The caller's own cancellation is not a failure and propagates.
-/// A URL that is not a publicly routable http(s) destination is reported as failed without
-/// being requested; see <see cref="OutboundDestination"/>.
+/// The destination policy is applied before the POST and at connection time by the named client.
 /// </remarks>
 public class WebhookRequestSender(
     IHttpClientFactory httpClientFactory,
     ILogger<WebhookRequestSender> logger,
     TimeProvider timeProvider,
+    IOptions<WebhookDeliveryOptions> deliveryOptions,
     OutboundDestination.AddressResolver? resolver = null)
 {
+    private readonly OutboundAddressPolicy _addressPolicy = deliveryOptions.Value.AddressPolicy;
+
     /// <summary>
     /// Name of the HTTP client used for webhook delivery. Configured not to follow
     /// redirects, so <see cref="OutboundDestination"/>'s verdict on the URL cannot be
@@ -61,23 +67,29 @@ public class WebhookRequestSender(
         var urlList = urls.Where(url => !string.IsNullOrWhiteSpace(url)).ToList();
 
         var delivered = await Task.WhenAll(
-            urlList.Select(url => SendOneAsync(httpClient, url, payload, secret, cancellationToken)));
+            urlList.Select((url, i) =>
+                SendOneAsync(httpClient, url, new Shown(LoggedOrigin(url), i + 1, urlList.Count), payload, secret, cancellationToken)));
 
         return [.. urlList.Where((_, i) => !delivered[i])];
     }
 
     private async Task<bool> SendOneAsync(
-        HttpClient httpClient, string url, string payload, string? secret, CancellationToken cancellationToken)
+        HttpClient httpClient, string url, Shown shown, string payload, string? secret, CancellationToken cancellationToken)
     {
         using var limit = new CancellationTokenSource(AlertDeliveryClient.Timeout, timeProvider);
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token);
 
         try
         {
-            if (!await OutboundDestination.IsPubliclyRoutableAsync(url, attempt.Token, resolver))
+            if (!await OutboundDestination.IsAllowedAsync(url, _addressPolicy, attempt.Token, resolver))
             {
                 logger.LogWarning(
-                    "Refusing to send webhook to {Url}: not a publicly routable http(s) destination", url);
+                    "Refusing to send webhook to {Origin}, address {Position} of {Count}: destination is not allowed under the {Policy} policy",
+                    shown.Origin,
+                    shown.Position,
+                    shown.Count,
+                    _addressPolicy
+                );
                 return false;
             }
 
@@ -96,11 +108,16 @@ public class WebhookRequestSender(
                 content.Headers.Add("X-Nocturne-Signature-Version", "v1");
             }
 
-            using var response = await httpClient.PostAsync(url, content, attempt.Token);
+            // The status is the whole answer: the body is not read.
+            using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
+            using var response = await httpClient.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, attempt.Token);
             if (response.IsSuccessStatusCode) return true;
             logger.LogWarning(
-                "Webhook delivery failed for {Url} with status {StatusCode}",
-                url,
+                "Webhook delivery failed for {Origin}, address {Position} of {Count}, status {StatusCode}",
+                shown.Origin,
+                shown.Position,
+                shown.Count,
                 response.StatusCode
             );
             return false;
@@ -108,14 +125,36 @@ public class WebhookRequestSender(
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             logger.LogWarning(
-                "Webhook to {Url} timed out after {Timeout} seconds", url, AlertDeliveryClient.Timeout.TotalSeconds);
+                "Webhook to {Origin}, address {Position} of {Count}, timed out after {Timeout} seconds",
+                shown.Origin,
+                shown.Position,
+                shown.Count,
+                AlertDeliveryClient.Timeout.TotalSeconds);
             return false;
         }
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException
                                       or NotSupportedException or UriFormatException)
         {
-            logger.LogWarning(ex, "Failed to send webhook to {Url}", url);
+            logger.LogWarning(
+                ex,
+                "Failed to send webhook to {Origin}, address {Position} of {Count}",
+                shown.Origin,
+                shown.Position,
+                shown.Count);
             return false;
         }
     }
+
+    /// <summary>
+    /// What a log line may name of a webhook URL: for many chat and automation services its path or
+    /// query is the only credential. The position, counted from 1 over the URLs that are not blank,
+    /// tells apart two on one host.
+    /// </summary>
+    private readonly record struct Shown(string Origin, int Position, int Count);
+
+    private static string LoggedOrigin(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+            ? LogText.Sanitize(ConnectorAddress.OriginOf(uri))
+            : "(not an http or https URL)";
 }

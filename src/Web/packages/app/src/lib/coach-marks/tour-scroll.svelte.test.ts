@@ -8,16 +8,15 @@ import Harness from "./TourScrollHarness.test.svelte";
 
 vi.mock("svelte/motion", async (importOriginal) => ({
   ...(await importOriginal<typeof import("svelte/motion")>()),
-  prefersReducedMotion: (
-    await import("#lib/test-stubs/reduced-motion.svelte.js")
-  ).prefersReducedMotion,
+  prefersReducedMotion: (await import("#lib/test-stubs/reduced-motion.svelte.js"))
+    .prefersReducedMotion,
 }));
 
 type Layout = "tour" | "far-only" | "two-tours" | "parts";
 
 async function open(layout: Layout): Promise<CoachMarkContext> {
   let ctx: CoachMarkContext | undefined;
-  render(Harness, { layout, oncontext: (c: CoachMarkContext) => (ctx = c) });
+  await render(Harness, { layout, oncontext: (c: CoachMarkContext) => (ctx = c) });
   await vi.waitFor(() => expect(ctx).toBeDefined());
   return ctx!;
 }

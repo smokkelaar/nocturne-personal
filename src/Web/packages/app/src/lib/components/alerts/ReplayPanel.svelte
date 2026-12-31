@@ -1,11 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import {
-    type DateValue,
-    getLocalTimeZone,
-    parseDate,
-    today,
-  } from "@internationalized/date";
+  import { type DateValue, getLocalTimeZone, parseDate, today } from "@internationalized/date";
   import { timeDay } from "d3-time";
   import { Button } from "#lib/components/ui/button/index.js";
   import { Input } from "#lib/components/ui/input/index.js";
@@ -16,10 +11,7 @@
   import AlertCircle from "@lucide/svelte/icons/circle-alert";
   import CalendarIcon from "@lucide/svelte/icons/calendar";
   import CalendarDays from "@lucide/svelte/icons/calendar-days";
-  import {
-    replay,
-    replayDryRun,
-  } from "#lib/api/generated/alertReplays.generated.remote.js";
+  import { replay, replayDryRun } from "#lib/api/generated/alertReplays.generated.remote.js";
   import { getRules } from "#lib/api/generated/alertRules.generated.remote.js";
   import { describeSubmitError } from "#lib/forms/submit-error.js";
   import type {
@@ -31,40 +23,39 @@
   import { formatMediumDate } from "#lib/utils/formatting.js";
   import { createChartDataEngine } from "#lib/components/dashboard/glucose-chart/engine/chart-data-engine.svelte.js";
   import ReplayView from "./ReplayView.svelte";
-  import { openDayInReview } from "#lib/components/dashboard/glucose-chart/day-in-review.js";
+  import {
+    chartTimeHref,
+    dayInReviewHref,
+  } from "#lib/components/dashboard/glucose-chart/day-in-review.js";
   import type { ConditionNode } from "./types";
   import { fresh } from "#lib/api/fresh-query.js";
 
   interface Props {
     /**
-     * Sibling rules used to seed the rule sidebar before the panel runs its own
-     * fresh fetch in {@link handleRun}. The fresh fetch picks up rules created
-     * since the parent loaded.
+     * Sibling rules used to seed the rule sidebar before the panel runs its own fresh fetch in
+     * {@link handleRun}. The fresh fetch picks up rules created since the parent loaded.
      */
     availableRules?: AlertRuleResponse[];
     /**
-     * When set, pre-fills the date picker with this YYYY-MM-DD date — lets
-     * callers (e.g. clicking a historic firing) jump straight to that day's
-     * replay. When omitted, the panel defaults to a rolling last-24-hours
-     * window.
+     * When set, pre-fills the date picker with this YYYY-MM-DD date — lets callers (e.g. clicking a
+     * historic firing) jump straight to that day's replay. When omitted, the panel defaults to a
+     * rolling last-24-hours window.
      */
     initialCustomDate?: string | undefined;
     /**
-     * When provided, replays use the dry-run endpoint with this in-memory rule
-     * definition layered over saved rules — lets the editor test unsaved
-     * changes before persisting them. The function form is re-evaluated on each
-     * Run so edits made between presses are picked up.
+     * When provided, replays use the dry-run endpoint with this in-memory rule definition layered
+     * over saved rules — lets the editor test unsaved changes before persisting them. The function
+     * form is re-evaluated on each Run so edits made between presses are picked up.
      */
     rule?: ReplayRuleDefinition | (() => ReplayRuleDefinition);
     /**
-     * Pinned to the top of the sidebar with an "(editing)" marker. For a rule not saved yet, the
-     * id `rule` carries: the replay lists that rule beside the saved ones under it.
+     * Pinned to the top of the sidebar with an "(editing)" marker. For a rule not saved yet, the id
+     * `rule` carries: the replay lists that rule beside the saved ones under it.
      */
     editingRuleId?: string;
     /**
-     * Live tree of the rule under edit. Used when building the per-rule tree
-     * map so leaves the user is currently typing reflect back into the
-     * sidebar's truth pips at the next replay tick.
+     * Live tree of the rule under edit. Used when building the per-rule tree map so leaves the user
+     * is currently typing reflect back into the sidebar's truth pips at the next replay tick.
      */
     editingTree?: ConditionNode;
   }
@@ -91,9 +82,7 @@
     }
   }
   // svelte-ignore state_referenced_locally
-  let selectedDate = $state<DateValue | undefined>(
-    parseInitialDate(initialCustomDate)
-  );
+  let selectedDate = $state<DateValue | undefined>(parseInitialDate(initialCustomDate));
   let datePickerOpen = $state(false);
 
   // <input type="time"> values: "HH:mm". Empty string = unset. The day comes
@@ -109,9 +98,28 @@
   let brushDomain = $state<[Date, Date] | null>(null);
 
   const browserTimezone =
-    typeof Intl !== "undefined"
-      ? Intl.DateTimeFormat().resolvedOptions().timeZone
-      : "UTC";
+    typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "UTC";
+
+  // A person's switches last from one replay to the next, within the tab.
+  const DISABLED_RULES_KEY = "nocturne.alertSim.disabledRules";
+
+  function storedDisabledRules(): Set<string> {
+    try {
+      const parsed: unknown = JSON.parse(sessionStorage.getItem(DISABLED_RULES_KEY) ?? "[]");
+      return new Set(Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  let disabledRuleIds = $state.raw(storedDisabledRules());
+  $effect(() => {
+    try {
+      sessionStorage.setItem(DISABLED_RULES_KEY, JSON.stringify([...disabledRuleIds]));
+    } catch {
+      // No storage, or none left: the switches last as long as the panel.
+    }
+  });
 
   let running = $state(false);
   let runError = $state<string | null>(null);
@@ -154,7 +162,7 @@
   /** `saved` with the rule under test first, when that rule is not one of them yet. */
   function withUnsavedRule(
     saved: AlertRuleResponse[],
-    tested: ReplayRuleDefinition | undefined,
+    tested: ReplayRuleDefinition | undefined
   ): AlertRuleResponse[] {
     if (!tested?.id || saved.some((r) => r.id === tested.id)) return saved;
     let conditionParams: unknown;
@@ -184,19 +192,9 @@
   // Link to the Day in Review report for the day under replay. Prefers the
   // explicitly picked date; falls back to the day of the result window so the
   // link still works for a rolling last-24h / brushed window.
-  let dayInReviewHref = $derived.by<string | undefined>(() => {
-    let ymd: string | undefined;
-    if (selectedDate) {
-      ymd = selectedDate.toString();
-    } else if (result?.windowStart) {
-      const d = new Date(result.windowStart);
-      if (!Number.isNaN(d.getTime())) {
-        const pad = (n: number) => String(n).padStart(2, "0");
-        ymd = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-      }
-    }
-    return ymd ? `/reports/day-in-review?date=${ymd}` : undefined;
-  });
+  const replayDay = $derived(
+    selectedDate?.toString() ?? (result?.windowStart ? new Date(result.windowStart) : undefined)
+  );
 
   function clearDate(): void {
     selectedDate = undefined;
@@ -235,13 +233,25 @@
     toTime = toHHmm(to);
   }
 
-  async function handleRun(): Promise<void> {
+  /** The switches `result` was run with. */
+  let shownDisabledRuleIds = new Set<string>();
+
+  const excludedKeyOf = (ids: Set<string>) => [...ids].sort().join();
+
+  /** `again` replays the window on screen, which stays there meanwhile, playhead included. */
+  async function handleRun(again: boolean): Promise<void> {
     if (running) return;
     running = true;
     runError = null;
-    result = null;
+    const shown = again ? result : null;
+    if (!shown) result = null;
     try {
-      const range = computeRange();
+      const range =
+        shown?.windowStart && shown.windowEnd
+          ? { from: new Date(shown.windowStart), to: new Date(shown.windowEnd) }
+          : computeRange();
+      const disabled = disabledRuleIds;
+      const excludedRuleIds = disabled.size > 0 ? [...disabled] : undefined;
       const date = !range && selectedDate ? selectedDate.toString() : undefined;
       // Fetched alongside the replay rather than after it; falls back to the seeded
       // availableRules prop on error. A microtask later, so the effect below that calls this
@@ -260,17 +270,25 @@
             from: range?.from.toISOString(),
             to: range?.to.toISOString(),
             rule: tested,
+            excludedRuleIds,
           })
         : await replay({
             date,
             timezone: browserTimezone,
             from: range?.from.toISOString(),
             to: range?.to.toISOString(),
+            excludedRuleIds,
           });
 
       allRules = withUnsavedRule(await rulesList, tested);
       result = replayResult ?? null;
+      shownDisabledRuleIds = disabled;
     } catch (err) {
+      // The old replay stays, so the switches have to say again what it was run with.
+      if (shown) {
+        disabledRuleIds = shownDisabledRuleIds;
+        lastExcludedKey = excludedKeyOf(shownDisabledRuleIds);
+      }
       runError = describeSubmitError(err, "Failed to run replay. Try again.");
     } finally {
       running = false;
@@ -279,42 +297,38 @@
 
   let hasRun = $derived(result !== null);
 
-  // Auto-run on mount and on every window-selection change. We track the
-  // serialised window inputs so a re-pick of the same value doesn't re-fire,
+  // Auto-run on mount, on every window-selection change and on every switch
+  // of a rule. We track the serialised window inputs so a re-pick of the same value doesn't re-fire,
   // but any actual change (date, from, to) triggers a fresh replay without
   // the user clicking anything. Runs that error out clear `running` in the
   // finally block, so the next change still fires.
   let lastRunKey = $state<string | null>(null);
+  let lastExcludedKey = "";
   $effect(() => {
-    const brushKey = brushDomain
-      ? `${brushDomain[0].getTime()}-${brushDomain[1].getTime()}`
-      : "";
+    const brushKey = brushDomain ? `${brushDomain[0].getTime()}-${brushDomain[1].getTime()}` : "";
     const key = `${selectedDate?.toString() ?? ""}|${fromTime}|${toTime}|${brushKey}`;
+    const excludedKey = excludedKeyOf(disabledRuleIds);
     if (running) return;
-    if (key === lastRunKey) return;
+    const sameWindow = key === lastRunKey;
+    if (sameWindow && excludedKey === lastExcludedKey) return;
     // Partial range — wait until the user has filled both endpoints rather
-    // than firing a half-baked replay every keystroke.
-    if (!brushDomain && ((fromTime && !toTime) || (!fromTime && toTime))) {
-      return;
-    }
-    lastRunKey = key;
-    untrack(() => handleRun());
+    // than firing a half-baked replay every keystroke. A switch still replays
+    // the window on screen.
+    const partial = !brushDomain && !fromTime !== !toTime;
+    const switched = excludedKey !== lastExcludedKey && untrack(() => result !== null);
+    if (partial && !switched) return;
+    if (!partial) lastRunKey = key;
+    lastExcludedKey = excludedKey;
+    untrack(() => handleRun(sameWindow || partial));
   });
 </script>
 
-<div
-  class="@container flex h-full min-h-0 flex-col gap-4 overflow-y-auto @2xl:overflow-y-hidden"
->
+<div class="@container flex h-full min-h-0 flex-col gap-4 overflow-y-auto @2xl:overflow-y-hidden">
   <div class="flex flex-wrap items-center gap-2">
     <Popover.Root bind:open={datePickerOpen}>
       <Popover.Trigger>
         {#snippet child({ props }: { props: Record<string, unknown> })}
-          <Button
-            {...props}
-            variant="combobox"
-            size="sm"
-            class="justify-start"
-          >
+          <Button {...props} variant="combobox" size="sm" class="justify-start">
             <CalendarIcon class="h-3.5 w-3.5 text-muted-foreground" />
             {dateLabel(selectedDate)}
           </Button>
@@ -322,12 +336,7 @@
       </Popover.Trigger>
       <Popover.Content class="w-auto overflow-hidden p-0" align="start">
         <div class="border-b p-2">
-          <Button
-            variant="ghost"
-            size="xs"
-            class="w-full justify-start"
-            onclick={clearDate}
-          >
+          <Button variant="ghost" size="xs" class="w-full justify-start" onclick={clearDate}>
             Last 24 hours
           </Button>
         </div>
@@ -361,18 +370,16 @@
     </label>
 
     {#if running}
-      <span
-        class="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
-      >
+      <span class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
         <Loader2 class="h-3.5 w-3.5 animate-spin" />
         Running…
       </span>
     {/if}
 
-    {#if dayInReviewHref}
+    {#if replayDay}
       <Button
         variant="outline"
-        href={dayInReviewHref}
+        href={dayInReviewHref(replayDay)}
         size="sm"
         class="ml-auto"
         title="Open day in review for this day"
@@ -405,10 +412,12 @@
       rules={allRules}
       {editingRuleId}
       {editingTree}
+      bind:disabledRuleIds
       onSelectionChange={handleBrushSelection}
-      onTimeClick={openDayInReview}
-      chartEngine={({ range, onDataReady }) =>
-        createChartDataEngine({ dateRange: range, enablePredictions: false, onDataReady })}
+      timeHref={chartTimeHref()}
+      chartEngine={({ range, onSettled }) =>
+        createChartDataEngine({ dateRange: range, enablePredictions: false, onSettled })
+      }
     />
 
     <div

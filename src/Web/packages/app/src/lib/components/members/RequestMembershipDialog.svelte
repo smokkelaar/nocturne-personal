@@ -51,7 +51,7 @@
         message: message.trim() || undefined,
       });
       const optionsJSON = parseCeremonyOptions<PublicKeyCredentialCreationOptionsJSON>(
-        response.options,
+        response.options
       );
       const attestation = await startRegistration({ optionsJSON });
       await accessRequestComplete({
@@ -97,8 +97,8 @@
       <Dialog.Header>
         <Dialog.Title>Request membership</Dialog.Title>
         <Dialog.Description>
-          Tell the owner who you are. You make a passkey to send the request. The owner must
-          approve the request before you can sign in.
+          Tell the owner who you are. You make a passkey to send the request. The owner must approve
+          the request before you can sign in.
         </Dialog.Description>
       </Dialog.Header>
       <form class="space-y-4" onsubmit={handleSubmit}>
@@ -120,7 +120,7 @@
             <Textarea
               {...field}
               name="message"
-              placeholder="e.g. I'm Sarah's endocrinologist"
+              placeholder="For example, I am Sarah's endocrinologist"
               maxlength={500}
               rows={3}
               bind:value={message}
@@ -128,9 +128,7 @@
             />
           {/snippet}
         </FormField>
-        <p class="text-xs text-muted-foreground text-right">
-          {message.length}/500
-        </p>
+        <p class="text-xs text-muted-foreground text-right">{message.length}/500</p>
         <FormError issues={error} focusOnShow />
         <Dialog.Footer>
           <Button type="button" variant="outline" onclick={() => (open = false)}>Cancel</Button>

@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Nocturne.API.Helpers;
 using Nocturne.Core.Contracts.Translations;
+using Nocturne.Core.Models;
 using Nocturne.Core.Models.Translations;
 
 namespace Nocturne.API.Services;
@@ -90,8 +91,8 @@ public class GitHubTranslationService(
         {
             var error = await response.Content.ReadAsStringAsync(ct);
             logger.LogError("Translation relay error: {StatusCode} {Error}", response.StatusCode, error);
-            if (response.StatusCode == System.Net.HttpStatusCode.UnprocessableEntity)
-                // Forward the relay's own reason: a 422 is just as likely to be
+            if (response.StatusCode == System.Net.HttpStatusCode.BadRequest)
+                // Forward the relay's own reason: a 400 is just as likely to be
                 // a contributor-validation rejection as an unmatched catalog.
                 throw new ContributionRejectedException(
                     GitHubPrClient.RelayRejectionDetail(error)
@@ -137,17 +138,12 @@ public class GitHubTranslationService(
             sb.AppendLine("<details>");
             sb.AppendLine($"<summary>{result.Unmatched.Count} entr{(result.Unmatched.Count == 1 ? "y" : "ies")} no longer in the catalog (skipped)</summary>");
             sb.AppendLine();
-            // Backticks are dropped rather than escaped: a backslash is literal
-            // inside a CommonMark code span, so an escaped backtick would still
-            // close it.
             foreach (var entry in result.Unmatched.Take(50))
             {
-                var display = entry.MsgId.Replace("\r", "").Replace("\n", "\\n").Replace("`", "");
-                if (display.Length > 120)
-                    display = display[..120] + "…";
+                var display = CodeSpanText(entry.MsgId);
                 var context = entry.Context.Length == 0
                     ? ""
-                    : $" (context: {GitHubPrClient.SanitizeMetadata(entry.Context)})";
+                    : $" (context: `{CodeSpanText(entry.Context)}`)";
                 sb.AppendLine($"- `{display}`{context}");
             }
             sb.AppendLine();
@@ -164,4 +160,11 @@ public class GitHubTranslationService(
 
         return sb.ToString();
     }
+
+    /// <summary>
+    /// Backticks are dropped rather than escaped: a backslash is literal inside a CommonMark code
+    /// span, so an escaped backtick would still close it.
+    /// </summary>
+    private static string CodeSpanText(string value) =>
+        ColumnText.Cut(value.Replace("\r", "").Replace("\n", "\\n").Replace("`", ""), 120, "…");
 }

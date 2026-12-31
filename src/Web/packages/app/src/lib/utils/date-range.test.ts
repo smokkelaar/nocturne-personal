@@ -21,15 +21,11 @@ const DENVER = "America/Denver";
 describe("startOfDay / endOfDay", () => {
   it("anchors the start on local midnight, not UTC midnight", () => {
     // 2026-07-25 00:00 AEST (UTC+10) is 2026-07-24 14:00Z.
-    expect(startOfDay("2026-07-25", SYDNEY).toISOString()).toBe(
-      "2026-07-24T14:00:00.000Z"
-    );
+    expect(startOfDay("2026-07-25", SYDNEY).toISOString()).toBe("2026-07-24T14:00:00.000Z");
   });
 
   it("ends the range on the last millisecond of the last day", () => {
-    expect(endOfDay("2026-07-25", SYDNEY).toISOString()).toBe(
-      "2026-07-25T13:59:59.999Z"
-    );
+    expect(endOfDay("2026-07-25", SYDNEY).toISOString()).toBe("2026-07-25T13:59:59.999Z");
   });
 
   it("spans a whole day, so nothing on the final day is lost", () => {
@@ -108,6 +104,13 @@ describe("dayCount", () => {
 });
 
 describe("resolveDayRange", () => {
+  it.each([Infinity, 1e15, NaN, -5, 2.5])("answers at once for a count of %s days", (days) => {
+    const { from, to } = resolveDayRange({ days }, 14, "UTC");
+
+    expect(from <= to).toBe(true);
+    expect(dayCount(from, to)).toBeLessThanOrEqual(36_525);
+  });
+
   it("passes explicit from/to through", () => {
     expect(resolveDayRange({ from: "2026-07-01", to: "2026-07-10" }, 14)).toEqual({
       from: "2026-07-01",
@@ -204,8 +207,12 @@ describe("toDayString", () => {
 
 describe("timeOnDay", () => {
   it("reads the wall-clock time in the given zone, not the viewer's", () => {
-    expect(timeOnDay("2026-10-13", "08:00", "Australia/Sydney")?.toISOString()).toBe("2026-10-12T21:00:00.000Z");
-    expect(timeOnDay("2026-10-13", "08:00", "America/Los_Angeles")?.toISOString()).toBe("2026-10-13T15:00:00.000Z");
+    expect(timeOnDay("2026-10-13", "08:00", "Australia/Sydney")?.toISOString()).toBe(
+      "2026-10-12T21:00:00.000Z"
+    );
+    expect(timeOnDay("2026-10-13", "08:00", "America/Los_Angeles")?.toISOString()).toBe(
+      "2026-10-13T15:00:00.000Z"
+    );
   });
 
   it("refuses a malformed day or time", () => {

@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Nocturne.API.Configuration;
 using Nocturne.API.Controllers.V3;
+using Nocturne.Core.Contracts.Platform;
 using Nocturne.Core.Contracts.Legacy;
 using Nocturne.Core.Contracts.Profiles;
 using Nocturne.Core.Contracts.Repositories;
@@ -42,7 +43,8 @@ public class V3FoodProfileIdentifierTests
             _profiles.Object,
             Mock.Of<IProfileWriteService>(),
             Mock.Of<IDocumentProcessingService>(),
-            NullLogger<ProfileController>.Instance)
+            NullLogger<ProfileController>.Instance,
+            Mock.Of<ICollectionLastModifiedReader>())
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() },
         };
@@ -152,7 +154,7 @@ public class V3FoodProfileIdentifierTests
     public async Task ProfileHistory_ServesTheIdentifier()
     {
         _profiles
-            .Setup(p => p.GetProfilesModifiedSinceAsync(0, 10, It.IsAny<CancellationToken>()))
+            .Setup(p => p.GetProfilesModifiedSinceAsync(0, 1000, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ModifiedSincePage<Profile>([Profile(RowId.ToString())], 1773144000000));
 
         var document = Wire(await ProfileController().GetProfileHistory(0)).GetProperty("result")[0];

@@ -10,10 +10,12 @@
   interface Props {
     art: ArtworkId | IconArtworkSource;
     palette?: PaletteId;
+    /** See `Artwork`'s `sizeHint`. */
+    sizeHint?: number;
     class?: string;
   }
 
-  let { art, palette, class: className }: Props = $props();
+  let { art, palette, sizeHint, class: className }: Props = $props();
 
   const icon = $derived(typeof art === "string" ? undefined : art);
   const artwork = $derived(typeof art === "string" ? art : undefined);
@@ -22,4 +24,12 @@
   );
 </script>
 
-<Artwork {artwork} {icon} palette={resolvedPalette} motion="auto" autoplay="once" class={className} />
+<Artwork
+  {artwork}
+  {icon}
+  palette={resolvedPalette}
+  motion="auto"
+  autoplay="once"
+  {sizeHint}
+  class={className}
+/>

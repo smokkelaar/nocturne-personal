@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Text;
 using FluentAssertions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
@@ -16,7 +17,9 @@ using Nocturne.Core.Contracts.V4;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Timezones;
 using Nocturne.Core.Models.V4;
+using Nocturne.Infrastructure.Outbound;
 using Nocturne.Tests.Shared.Connectors;
+using Nocturne.Tests.Shared.Logging;
 using Xunit;
 
 namespace Nocturne.Connectors.Glooko.Tests.Services;
@@ -45,6 +48,41 @@ public class GlookoDeviceClockProbeTests
         ParseCursor(rig.Handler.FirstUpdatedAtOf(EgvsPath)).Should().Be(Instant.UtcDateTime.AddHours(-48));
         rig.RecordedObservations().Should().Contain(o =>
             o.Source == DeviceClockObservationSource.UploadBatch && o.SampleCount == 3);
+    }
+
+    [Fact]
+    public async Task Probe_WhenARequestIsFinallyRefused_TheRunNamesTheRefusal()
+    {
+        const string reason = "Nocturne will not send requests to that address.";
+        var egvs = Route(egvs: EgvPage(Instant.UtcDateTime.AddHours(-1)));
+        var rig = new Rig(path => path.Contains(UsersPath)
+            ? throw new OutboundRefusedException(reason, isFinal: true)
+            : egvs(path));
+
+        var result = await rig.SyncAsync(ssv2: true);
+
+        result.Success.Should().BeFalse();
+        result.Errors.Should().Contain(reason);
+        rig.Logger.Invocations.Select(i => LoggedState.Text(i.Arguments[2]))
+            .Should().Contain(m => m.Contains("A Glooko request was not sent"));
+    }
+
+    [Fact]
+    public async Task BatchSync_WhenAFinalRefusalEscapesEveryFetch_NamesItAndLogsNoStackTrace()
+    {
+        const string reason = "Nocturne will not send requests to that address.";
+        var rig = new Rig(Route(egvs: EgvPage(Instant.UtcDateTime.AddHours(-1))));
+        rig.Publisher.Setup(p => p.Glucose.PublishSensorGlucoseAsync(
+                It.IsAny<IEnumerable<SensorGlucose>>(), It.IsAny<string>(),
+                It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new OutboundRefusedException(reason, isFinal: true));
+
+        var result = await rig.SyncAsync(ssv2: true);
+
+        result.Success.Should().BeFalse();
+        result.Message.Should().Be(reason);
+        rig.Logger.Invocations.Any(i => i.Arguments[0] is LogLevel.Error && i.Arguments[3] is Exception)
+            .Should().BeFalse("a refusal is not logged with a stack trace");
     }
 
     [Fact]
@@ -91,6 +129,28 @@ public class GlookoDeviceClockProbeTests
 
         rig.Handler.UpdatedAtCursorsOf(BolusesPath).Select(ParseCursor).Should()
             .Contain(Instant.UtcDateTime.AddDays(-IDeviceClockService.RetentionDays));
+    }
+
+    /// <summary>A bulk upload gives its boluses one update time, so only the guid tells the pages apart. The clock is 3 hours ahead.</summary>
+    [Fact]
+    public async Task Probe_WithNoStoredEvidence_ReadsOneUploadOverAllItsPages()
+    {
+        static string Page(string clinical, string guid, bool last) =>
+            $"{{\"normalBoluses\":[{{\"pumpTimestamp\":\"2026-01-10T{clinical}:00.000Z\",\"syncTimestamp\":\"2026-01-10T08:00:00.000Z\",\"insulinDelivered\":4}}],"
+            + $"\"lastPage\":{(last ? "true" : "false")},\"lastUpdatedAt\":\"2026-01-10T08:00:00.000Z\",\"lastGuid\":\"{guid}\"}}";
+        var others = Route(egvs: EgvPage(Instant.UtcDateTime.AddHours(-1)));
+        var rig = new Rig(
+            path => !path.Contains(BolusesPath) ? others(path)
+                : path.Contains("lastGuid=g1") ? Json(Page("07:00", "g2", last: false))
+                : path.Contains("lastGuid=g2") ? Json(Page("03:00", "g3", last: true))
+                : Json(Page("11:00", "g1", last: false)),
+            hasStoredEvidence: false);
+
+        await rig.SyncAsync(ssv2: true);
+
+        rig.RecordedObservations().Should().ContainSingle(o => o.SampleCount == 3 && o.OffsetMinutes == 180);
+        rig.DeviceClock.Verify(s => s.GetObservationsAsync("glooko", It.IsAny<CancellationToken>()), Times.Once,
+            "stored evidence is kept under that id");
     }
 
     private static DateTime ParseCursor(string cursor) =>
@@ -148,6 +208,7 @@ public class GlookoDeviceClockProbeTests
         public Mock<IDeviceClockService> DeviceClock { get; } = new();
         public Mock<ITimezoneTimelineService> Timeline { get; } = new();
         public Mock<IConnectorPublisher> Publisher { get; } = new();
+        public Mock<ILogger<GlookoConnectorService>> Logger { get; } = new();
 
         public Task<SyncResult> SyncAsync(bool ssv2)
         {
@@ -165,14 +226,14 @@ public class GlookoDeviceClockProbeTests
             var service = new GlookoConnectorService(
                 new HttpClient(Handler),
                 new ConnectorServerResolver<GlookoConnectorConfiguration>(null, null, null),
-                NullLogger<GlookoConnectorService>.Instance,
+                Logger.Object,
                 Mock.Of<IRetryDelayStrategy>(),
                 new StaticGlookoTokenProvider(),
+                new FakeTimeProvider(Instant),
                 Publisher.Object,
                 mealMatchLinker: null,
                 timezoneTimelineService: Timeline.Object,
                 deviceClockService: DeviceClock.Object,
-                timeProvider: new FakeTimeProvider(Instant),
                 endpointPause: TimeSpan.Zero);
 
             return service.SyncDataAsync(

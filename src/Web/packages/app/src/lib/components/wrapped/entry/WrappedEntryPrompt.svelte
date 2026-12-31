@@ -1,7 +1,6 @@
 <!--
   The year in review's card on the dashboard, until the person dismisses it. A dismissal is kept
-  with the coach marks, per person per tenant, for one version of one year: the year-to-date story
-  and the final one are each announced.
+  with the coach marks, per person per tenant, for one year.
 -->
 <script lang="ts">
   import { resolve } from "$app/paths";
@@ -14,21 +13,20 @@
 
   interface Props {
     year: number;
-    /** Whether the story is the full year's rather than the year to date. */
-    final: boolean;
   }
 
-  let { year, final }: Props = $props();
+  let { year }: Props = $props();
 
   const marksQuery = getAll();
-  const markKey = $derived(final ? `wrapped.entry.${year}.final` : `wrapped.entry.${year}`);
+  // The dismissals already stored end in ".final".
+  const markKey = $derived(`wrapped.entry.${year}.final`);
 
   /** Hidden at once on dismissal, ahead of the refreshed coach marks that agree. */
   let dismissedHere = $state<string | null>(null);
   const marksKnown = $derived(marksQuery.current !== undefined || marksQuery.error !== undefined);
   const dismissed = $derived(
     dismissedHere === markKey ||
-      !!marksQuery.current?.some((mark) => mark.markKey === markKey && mark.status === "dismissed"),
+      !!marksQuery.current?.some((mark) => mark.markKey === markKey && mark.status === "dismissed")
   );
   const shown = $derived(marksKnown && !dismissed);
 
@@ -49,12 +47,28 @@
 </script>
 
 {#if shown}
-  <section class="flex items-center gap-3 rounded-lg border bg-card p-3 @md:p-4" data-testid="wrapped-entry">
-    <a href={resolve("/(authenticated)/wrapped")} class="group flex min-w-0 flex-1 items-center gap-4">
-      <span class="relative h-16 w-9 shrink-0 overflow-hidden rounded-md bg-(image:--sky)" style:--sky={sky} aria-hidden="true">
+  <section
+    class="flex items-center gap-3 rounded-lg border bg-card p-3 @md:p-4"
+    data-testid="wrapped-entry"
+  >
+    <a
+      href={resolve("/(authenticated)/wrapped")}
+      class="group flex min-w-0 flex-1 items-center gap-4"
+    >
+      <span
+        class="relative h-16 w-9 shrink-0 overflow-hidden rounded-md bg-(image:--sky)"
+        style:--sky={sky}
+        aria-hidden="true"
+      >
         <svg viewBox="0 0 36 64" class="absolute inset-0 size-full">
           {#each stars as star, i (i)}
-            <circle cx={star.u * 36} cy={star.v * 64} r={star.r * 0.8} class="fill-white" opacity={star.a} />
+            <circle
+              cx={star.u * 36}
+              cy={star.v * 64}
+              r={star.r * 0.8}
+              class="fill-white"
+              opacity={star.a}
+            />
           {/each}
         </svg>
       </span>

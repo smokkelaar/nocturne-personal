@@ -38,18 +38,23 @@
   import RecoveryNextStep from "#lib/components/auth/RecoveryNextStep.svelte";
   import FirstRecoveryCodes from "#lib/components/auth/FirstRecoveryCodes.svelte";
   import OidcProviderButtons from "#lib/components/auth/OidcProviderButtons.svelte";
+  import { choiceKey } from "#lib/components/auth/provider-choice.js";
+  import type { OidcProviderInfo } from "@nocturne/api-client";
   import { goToReturnUrl } from "#lib/navigation/return-url.js";
   import { page } from "$app/state";
 
   /**
-   * Where a spent recovery code lands. The account is named by the recovery session the
-   * verify step set, so the username here is only what the new credential is labelled
-   * with; naming someone else changes nothing about which account is enrolled.
+   * Where a spent recovery code lands. The account is named by the recovery session the verify step
+   * set, so the username here is only what the new credential is labelled with; naming someone else
+   * changes nothing about which account is enrolled.
    */
   const username = $derived(page.url.searchParams.get("username") ?? "");
 
   const providersQuery = getOidcProviders();
-  const providers = $derived(providersQuery.current?.providers ?? []);
+  // Recovery is for an owner, who keeps a passkey beside Nocturne Relay sign-in.
+  const providers = $derived(
+    (providersQuery.current?.providers ?? []).filter((p) => !p.isNocturneRelay)
+  );
   const authStatusQuery = getAuthStatus();
   const emailRecoveryOffered = $derived(authStatusQuery.current?.emailRecoveryOffered ?? false);
 
@@ -67,16 +72,19 @@
   const destination = $derived(recoveredDestination(passkeyId));
   const loginUrl = $derived(signInAddress(destination));
 
-  /** A 401 here means this screen's ten minutes ran out or its one enrolment was spent, whatever the call was. */
+  /**
+   * A 401 here means this screen's ten minutes ran out or its one enrolment was spent, whatever the
+   * call was.
+   */
   function refusalMessage(err: unknown, fallback: string): string {
     sessionEnded = errorStatus(err) === 401;
     return sessionEnded ? "The recovery session has ended." : fallback;
   }
 
   /**
-   * Enrols a passkey against the recovery session. The WebAuthn ceremony runs in the browser,
-   * so this step needs JavaScript. The API issues no session for it, so a passkey that was
-   * enrolled goes on to sign in the ordinary way.
+   * Enrols a passkey against the recovery session. The WebAuthn ceremony runs in the browser, so
+   * this step needs JavaScript. The API issues no session for it, so a passkey that was enrolled
+   * goes on to sign in the ordinary way.
    */
   async function handleRegister() {
     if (isRegistering || isLinking) return;
@@ -86,10 +94,9 @@
 
     try {
       const response = await registerOptions({ username });
-      const options =
-        parseCeremonyOptions<PublicKeyCredentialCreationOptionsJSON>(
-          response.options
-        );
+      const options = parseCeremonyOptions<PublicKeyCredentialCreationOptionsJSON>(
+        response.options
+      );
 
       const attestation = await startRegistration({ optionsJSON: options });
 
@@ -140,7 +147,9 @@
     phase = "signing-in";
     let outcome: SignInOutcome | null;
     try {
-      outcome = await settleSignIn(await runPasskeyAssertion(newPasskeyOptions, completePasskeySignIn));
+      outcome = await settleSignIn(
+        await runPasskeyAssertion(newPasskeyOptions, completePasskeySignIn)
+      );
     } catch {
       // The passkey is already saved, so any failure here asks for the sign-in instead.
       outcome = null;
@@ -160,10 +169,11 @@
   }
 
   /** Starts linking a provider. The API refuses a GET for this, so it is a command, not a link. */
-  async function handleLinkProvider(providerId: string) {
-    if (isRegistering || isLinking) return;
+  async function handleLinkProvider(provider: OidcProviderInfo) {
+    const providerId = provider.id;
+    if (isRegistering || isLinking || !providerId) return;
     isLinking = true;
-    selectedProvider = providerId;
+    selectedProvider = choiceKey(provider);
     errorMessage = null;
     sessionEnded = false;
 
@@ -203,9 +213,14 @@
       <Card.Title class="text-xl">Add a way to sign in</Card.Title>
       <Card.Description>
         {#if phase === "choose"}
-          Your recovery code was accepted. It lets you add one way to sign in for
-          {username || "your account"} and nothing else. This screen works for ten
-          minutes.
+          {#if username}
+            Your recovery code was accepted. It lets you add one way to sign in for {username} and
+            nothing else.
+          {:else}
+            Your recovery code was accepted. It lets you add one way to sign in for your account and
+            nothing else.
+          {/if}
+          This screen works for ten minutes.
         {:else if phase === "sign-in-pending"}
           Your passkey is ready. Sign in with it to finish.
         {:else if phase === "second-factor"}
@@ -254,13 +269,9 @@
       {:else if phase === "recovery-codes"}
         <FirstRecoveryCodes codes={issuedRecoveryCodes} onContinue={goToSignedInDestination} />
       {:else}
-        <div
-          class="flex items-start gap-3 rounded-md border border-success/20 bg-success/5 p-3"
-        >
+        <div class="flex items-start gap-3 rounded-md border border-success/20 bg-success/5 p-3">
           <Check class="mt-0.5 h-4 w-4 shrink-0 text-success" />
-          <p class="text-sm text-success">
-            Passkey registered. Your recovery code is now used up.
-          </p>
+          <p class="text-sm text-success">Passkey registered. Your recovery code is now used up.</p>
         </div>
 
         {#if phase === "signing-in"}

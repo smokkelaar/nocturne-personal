@@ -53,7 +53,7 @@ public class MembershipReasonsPostgresTests(MembershipReasonsPostgresTests.Datab
 
         var factory = new SuppliedContextFactory(() => Context(app, tenant));
         var members = new TenantMembershipRepository(factory, AccountLinkRoutes.Off);
-        var owner = await new SubjectRepository(factory, AccountLinkRoutes.Off).CreateAsync(new NewSubject($"{slug}-owner"), Ct);
+        var owner = await new SubjectRepository(factory, AccountLinkRoutes.Off, time: TimeProvider.System).CreateAsync(new NewSubject($"{slug}-owner"), Ct);
         await members.SeedRolesAsync(tenant, Ct);
         var ownerRole = (await members.FindRoleIdBySlugAsync(tenant, RoleSeeds.Owner, Ct))!.Value;
         var viewerRole = (await members.FindRoleIdBySlugAsync(tenant, RoleSeeds.Viewer, Ct))!.Value;
@@ -63,7 +63,7 @@ public class MembershipReasonsPostgresTests(MembershipReasonsPostgresTests.Datab
     }
 
     private async Task<Guid> NewSubjectAsync(Seeded seeded, string name) =>
-        await new SubjectRepository(seeded.Factory, AccountLinkRoutes.Off).CreateAsync(new NewSubject(name), Ct);
+        await new SubjectRepository(seeded.Factory, AccountLinkRoutes.Off, time: TimeProvider.System).CreateAsync(new NewSubject(name), Ct);
 
     private async Task<Guid> MemberIdAsync(Seeded seeded, Guid subject) =>
         (await seeded.Members.FindMemberAsync(seeded.Tenant, subject, Ct))!.Id;
@@ -132,7 +132,7 @@ public class MembershipReasonsPostgresTests(MembershipReasonsPostgresTests.Datab
         (await s.Members.GetMemberAsync(s.Tenant, member, Ct))!.Roles.Select(r => r.RoleId)
             .Should().BeEquivalentTo([s.CaretakerRole, s.ViewerRole]);
 
-        (await s.Members.DeleteRoleAsync(s.Tenant, s.CaretakerRole, Now, Ct)).Should().Be(RoleChangeOutcome.Changed);
+        (await s.Members.DeleteRoleAsync(s.Tenant, s.CaretakerRole, caller: null, Now, Ct)).Should().Be(RoleChangeOutcome.Changed);
         await AssertEveryMemberMatchesAsync(s);
         (await NpgsqlTestCommands.ScalarAsync<long>(database.MigratorConnectionString,
             $"SELECT count(*) FROM tenant_member_reason_roles WHERE tenant_role_id = '{s.CaretakerRole}'")).Should().Be(0);
@@ -141,6 +141,22 @@ public class MembershipReasonsPostgresTests(MembershipReasonsPostgresTests.Datab
         await AssertEveryMemberMatchesAsync(s);
         (await NpgsqlTestCommands.ScalarAsync<long>(database.MigratorConnectionString,
             $"SELECT count(*) FROM tenant_member_reasons WHERE tenant_member_id = '{member}'")).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task OfTwoDeletionsAtOnce_TheOneThatWouldLeaveAMemberWithNothingIsRefused()
+    {
+        var s = await SeedTenantAsync("two-deletions");
+        var subject = await NewSubjectAsync(s, "two-roles");
+        (await s.Members.AddMemberAsync(
+            new NewTenantMember(s.Tenant, subject, [s.ViewerRole, s.CaretakerRole]) { How = MembershipJoinHow.Direct, By = null }, Ct)).Should().BeTrue();
+
+        var outcomes = await Task.WhenAll(
+            s.Members.DeleteRoleAsync(s.Tenant, s.ViewerRole, caller: null, Now, Ct),
+            s.Members.DeleteRoleAsync(s.Tenant, s.CaretakerRole, caller: null, Now, Ct));
+
+        outcomes.Should().BeEquivalentTo([RoleChangeOutcome.Changed, RoleChangeOutcome.LeavesMembersWithNone]);
+        (await s.Members.GetMemberAsync(s.Tenant, await MemberIdAsync(s, subject), Ct))!.EffectivePermissions().Should().NotBeEmpty();
     }
 
     [Fact]
@@ -179,6 +195,7 @@ public class MembershipReasonsPostgresTests(MembershipReasonsPostgresTests.Datab
             var members = new TenantMembershipRepository(unit, AccountLinkRoutes.Off);
             await unit.CommitAsync(async token =>
             {
+                await TenantMembershipRepository.LockOwnerChangeAsync(unit, s.Tenant, subject, token);
                 (await members.RemoveMemberUnlessLastOwnerAsync(s.Tenant, ended, MembershipEndHow.Removed, Now, token)).Outcome.Should().Be(OwnerGuardedChange.Changed);
                 await unit.Context.SaveChangesAsync(token);
                 (await members.AddMemberAsync(new NewTenantMember(s.Tenant, subject, [s.CaretakerRole], ["glucose.read"]) { How = MembershipJoinHow.Direct, By = null }, token))
@@ -391,7 +408,7 @@ public class MembershipReasonsPostgresTests(MembershipReasonsPostgresTests.Datab
                 expected = [AuthAuditEventType.RoleAssigned];
                 break;
             default:
-                (await s.Members.DeleteRoleAsync(s.Tenant, s.CaretakerRole, Now, Ct)).Should().Be(RoleChangeOutcome.Changed);
+                (await s.Members.DeleteRoleAsync(s.Tenant, s.CaretakerRole, caller: null, Now, Ct)).Should().Be(RoleChangeOutcome.Changed);
                 expected = [AuthAuditEventType.RoleRemoved];
                 break;
         }
@@ -436,7 +453,7 @@ public class MembershipReasonsPostgresTests(MembershipReasonsPostgresTests.Datab
         var logger = new ListLogger();
         var check = () => DatabaseInitializationExtensions.ReconcileMembershipReasonsAsync(migrator, Now, TeamWrites.Apply(Now), logger, Ct);
 
-        await check.Should().NotThrowAsync();
+        (await check.Should().NotThrowAsync()).Which.Should().BeFalse("a membership it could not check leaves the step unfinished");
         logger.Entries.Should().ContainSingle(e => e.Level == LogLevel.Error);
     }
 
@@ -457,7 +474,7 @@ public class MembershipReasonsPostgresTests(MembershipReasonsPostgresTests.Datab
         var check = () => DatabaseInitializationExtensions.ReconcileMembershipReasonsAsync(
             migrator, Now, (_, _, _) => throw new NullReferenceException(), logger, Ct);
 
-        await check.Should().NotThrowAsync();
+        (await check.Should().NotThrowAsync()).Which.Should().BeFalse("a membership it could not check leaves the step unfinished");
         logger.Entries.Should().ContainSingle(e => e.Level == LogLevel.Error)
             .Which.Message.Should().StartWith("Could not check memberships against their reasons");
     }

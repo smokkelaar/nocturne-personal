@@ -51,10 +51,19 @@
       const created = await createGroup({ teamId, request: { name: trimmed } });
       adding = false;
       if (created.id) {
-        await goto(resolve("/(authenticated)/people/teams/[teamId]/groups/[groupId]", { teamId, groupId: created.id }));
+        await goto(
+          resolve("/(authenticated)/people/teams/[teamId]/groups/[groupId]", {
+            teamId,
+            groupId: created.id,
+          })
+        );
       }
     } catch (err) {
-      error = describeSubmitError(err, "Could not add the group. Try again.", teamProblemMessages());
+      error = describeSubmitError(
+        err,
+        "Could not add the group. Try again.",
+        teamProblemMessages()
+      );
     } finally {
       creating = false;
     }
@@ -65,14 +74,15 @@
   <div class="flex flex-wrap items-center justify-between gap-2">
     <h2 id={headingId} class="text-lg font-semibold">Groups</h2>
     {#if !adding && groups.length > 0}
-      <Button variant="outline" size="touch-sm" onclick={startAdding}>
+      <Button variant="outline" size="sm" onclick={startAdding}>
         <Plus aria-hidden="true" />
         New group
       </Button>
     {/if}
   </div>
   <p class="text-sm text-muted-foreground">
-    A group puts staff together with the people they look after, for example one group for each cabin or clinic.
+    A group puts staff together with the people they look after, for example one group for each
+    cabin or clinic.
   </p>
   {@render reach?.()}
 
@@ -95,13 +105,19 @@
         class="@md:max-w-sm"
       />
       <div class="flex gap-2">
-        <Button type="submit" size="touch-sm" disabled={creating || name.trim() === ""}>
+        <Button type="submit" size="sm" disabled={creating || name.trim() === ""}>
           {#if creating}
             <Loader2 class="animate-spin" aria-hidden="true" />
           {/if}
           Add group
         </Button>
-        <Button type="button" variant="ghost" size="touch-sm" disabled={creating} onclick={() => (adding = false)}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={creating}
+          onclick={() => (adding = false)}
+        >
           Cancel
         </Button>
       </div>
@@ -135,13 +151,17 @@
           {@const staff = (group.staff ?? []).length}
           <li>
             <a
-              href={resolve("/(authenticated)/people/teams/[teamId]/groups/[groupId]", { teamId, groupId: group.id ?? "" })}
+              href={resolve("/(authenticated)/people/teams/[teamId]/groups/[groupId]", {
+                teamId,
+                groupId: group.id ?? "",
+              })}
               class="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-accent/50 focus-visible:bg-accent/50 focus-visible:outline-none @md:px-6"
             >
               <span class="min-w-0 flex-1">
                 <span class="block truncate font-medium">{group.name}</span>
                 <span class="block text-sm text-muted-foreground">
-                  {plural(people, ["# person", "# people"])} · {plural(staff, ["# staff member", "# staff members"])}
+                  {plural(people, ["# person", "# people"])} ·
+                  {plural(staff, ["# staff member", "# staff members"])}
                   {#if group.hasNobodyCurrent && (people > 0 || staff > 0)}
                     · No one in it has current access
                   {/if}

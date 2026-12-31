@@ -11,7 +11,6 @@
     CardTitle,
   } from "#lib/components/ui/card/index.js";
   import { Button } from "#lib/components/ui/button/index.js";
-  import { Badge } from "#lib/components/ui/badge/index.js";
   import { Input } from "#lib/components/ui/input/index.js";
   import { Label } from "#lib/components/ui/label/index.js";
   import * as Select from "#lib/components/ui/select/index.js";
@@ -32,6 +31,7 @@
     cancelResetJob,
   } from "#lib/api/generated/connectorAdmins.generated.remote.js";
   import {
+    ConnectionStatus,
     ConnectorResetConnectorState,
     ConnectorResetJobState,
     type TenantDto,
@@ -39,6 +39,8 @@
     type ConnectorResetJobStatus,
   } from "#lib/api/index.js";
   import { fresh } from "#lib/api/fresh-query.js";
+  import ConnectionStatusLabel from "#lib/components/connectors/ConnectionStatusLabel.svelte";
+  import { syncReasonText } from "#lib/connectors/connector-sync-reason.svelte.js";
 
   // Tenant list (platform admin)
   let tenants = $state<TenantDto[]>([]);
@@ -76,9 +78,7 @@
   }
   const jobInFlight = $derived(jobStatus !== null && !isTerminal(jobStatus.state));
 
-  const selectedTenant = $derived(
-    tenants.find((t) => t.id === selectedTenantId),
-  );
+  const selectedTenant = $derived(tenants.find((t) => t.id === selectedTenantId));
 
   async function loadTenants() {
     tenantsLoading = true;
@@ -114,10 +114,7 @@
       connectors = await fresh(getTenantConnectors(value));
     } catch (err) {
       console.error("Failed to load connectors:", err);
-      connectorsError = remoteErrorMessage(
-        err,
-        "Failed to load this tenant's connectors."
-      );
+      connectorsError = remoteErrorMessage(err, "Failed to load this tenant's connectors.");
     } finally {
       connectorsLoading = false;
     }
@@ -208,6 +205,19 @@
   // Stop polling when the page is torn down.
   $effect(() => stopPolling);
 
+  function jobErrorText(code: string): string {
+    switch (code) {
+      case "connector_reset_failed":
+        return "One or more connectors failed. Review the connector details and retry the failed range.";
+      case "connector_reset_job_failed":
+        return "The reset did not run. Try again.";
+      case "connector_reset_tenant_missing":
+        return "The tenant no longer exists.";
+      default:
+        return code;
+    }
+  }
+
   function formatTimestamp(value: string | Date | null | undefined): string {
     if (!value) return "Never";
     return formatMediumDateTime(value);
@@ -237,11 +247,10 @@
     <AlertTriangle class="h-4 w-4" />
     <Alert.Title>Heads up</Alert.Title>
     <Alert.Description>
-      This forces a full re-pull of history for every configured connector on
-      the selected tenant. Re-ingested records dedupe on their idempotency keys,
-      so it is safe to re-run. A large re-pull can take several minutes, so it
-      runs as a background job. Progress appears below, and you can leave
-      this page while it finishes.
+      This forces a full re-pull of history for every configured connector on the selected tenant.
+      Re-ingested records dedupe on their idempotency keys, so it is safe to re-run. A large re-pull
+      can take several minutes, so it runs as a background job. Progress appears below, and you can
+      leave this page while it finishes.
     </Alert.Description>
   </Alert.Root>
 
@@ -268,11 +277,7 @@
       {:else}
         <div class="space-y-2">
           <Label for="tenant-select">Tenant</Label>
-          <Select.Root
-            type="single"
-            value={selectedTenantId}
-            onValueChange={onTenantChange}
-          >
+          <Select.Root type="single" value={selectedTenantId} onValueChange={onTenantChange}>
             <Select.Trigger id="tenant-select" class="w-full">
               {selectedTenant
                 ? `${selectedTenant.displayName} (${selectedTenant.slug})`
@@ -289,9 +294,7 @@
         <div class="space-y-2">
           <Label for="from-date">Lower bound (optional)</Label>
           <Input id="from-date" type="date" bind:value={fromDate} class="w-full" />
-          <p class="text-xs text-muted-foreground">
-            Leave empty to re-pull all available history.
-          </p>
+          <p class="text-xs text-muted-foreground">Leave empty to re-pull all available history.</p>
         </div>
       {/if}
     </CardContent>
@@ -310,11 +313,7 @@
         </div>
         <div class="flex items-center gap-2">
           {#if jobInFlight}
-            <Button
-              variant="outline"
-              onclick={cancelJob}
-              disabled={cancelling}
-            >
+            <Button variant="outline" onclick={cancelJob} disabled={cancelling}>
               {#if cancelling}
                 <Loader2 class="mr-2 h-4 w-4 animate-spin" />
               {/if}
@@ -346,9 +345,7 @@
             <Alert.Description>{connectorsError}</Alert.Description>
           </Alert.Root>
         {:else if !hasConnectors}
-          <p class="text-sm text-muted-foreground">
-            This tenant has no configured connectors.
-          </p>
+          <p class="text-sm text-muted-foreground">This tenant has no configured connectors.</p>
         {:else}
           {#if jobStatus}
             {@const jobDone = isTerminal(jobStatus.state)}
@@ -366,9 +363,7 @@
               </span>
               {#if jobStatus.errorMessage}
                 <span class="text-destructive">
-                  {jobStatus.errorMessage === "connector_reset_failed"
-                    ? "One or more connectors failed. Review the connector details and retry the failed range."
-                    : jobStatus.errorMessage}
+                  {jobErrorText(jobStatus.errorMessage)}
                 </span>
               {/if}
             </div>
@@ -376,17 +371,13 @@
 
           {#each connectors?.connectors ?? [] as c (c.connectorName)}
             {@const progress = jobStatus?.connectors?.find(
-              (p) => p.connectorName === c.connectorName,
+              (p) => p.connectorName === c.connectorName
             )}
             <div class="rounded-lg border p-3">
               <div class="flex items-center justify-between">
                 <div class="flex items-center gap-2 font-medium">
                   {c.connectorName}
-                  {#if c.isHealthy}
-                    <Badge variant="secondary">Healthy</Badge>
-                  {:else}
-                    <Badge variant="destructive">Unhealthy</Badge>
-                  {/if}
+                  <ConnectionStatusLabel status={c.status} />
                 </div>
                 {#if progress}
                   {#if progress.state === ConnectorResetConnectorState.Succeeded}
@@ -416,11 +407,19 @@
                   {formatTimestamp(c.lastSyncAttempt)}
                 </div>
               </div>
-              {#if c.lastErrorMessage}
-                <p class="mt-1 text-xs text-destructive">{c.lastErrorMessage}</p>
+              {#if c.lastErrorReason || c.status === ConnectionStatus.Error}
+                <p class="mt-1 text-xs text-destructive">
+                  {syncReasonText(c.lastErrorReason, c.sourceEnd, c.lastErrorRead)}
+                </p>
               {/if}
-              {#if progress?.message}
-                <p class="mt-1 text-xs">{progress.message}</p>
+              {#if progress?.reason}
+                <p class="mt-1 text-xs">
+                  {syncReasonText(
+                    progress.reason,
+                    progress.result?.sourceEnd,
+                    progress.result?.failedRead
+                  )}
+                </p>
               {/if}
             </div>
           {/each}
@@ -452,7 +451,7 @@
       from {fromDate}
     {:else}
       from the beginning
-    {/if}. This starts a background job. You can watch per-connector
-    progress here or leave the page while it runs.
+    {/if}. This starts a background job. You can watch per-connector progress here or leave the page
+    while it runs.
   {/snippet}
 </ConfirmDialog>

@@ -1,8 +1,10 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Mvc;
 using OpenApi.Remote.Attributes;
+using Nocturne.API.Validators.V4;
 using Nocturne.API.Attributes;
 using Nocturne.API.Controllers.V4.Base;
+using Nocturne.API.Extensions;
 using Nocturne.Core.Contracts.Glucose;
 using Nocturne.Core.Contracts.Profiles;
 using Nocturne.Core.Models;
@@ -20,7 +22,8 @@ namespace Nocturne.API.Controllers.V4.TenantAdmin;
 /// glucose category for the reason <c>StateSpanWriteScopeGuard</c> gives, and dismiss, delete and
 /// detection all write the suggestions that propose one. Each write therefore carries its own
 /// <see cref="Scope.GlucoseReadWrite"/> requirement, and the class-level gate gives the reads
-/// the matching <see cref="Scope.GlucoseRead"/>.
+/// the matching <see cref="Scope.GlucoseRead"/>. The span write clears the cached statistics it changes, in
+/// <c>StateSpanService</c>.
 /// <para>
 /// The gate is <see cref="RequireScopeAttribute"/> and not <c>[Authorize]</c> because the data
 /// quality report reads these suggestions: a public share is deliberately
@@ -105,17 +108,15 @@ public class CompressionLowController : ControllerBase
     {
         try
         {
-            var suggestion = await _compressionLowService.GetSuggestionWithEntriesAsync(id, cancellationToken);
+            var suggestion = await _compressionLowService.GetSuggestionWithEntriesAsync(
+                id, HttpContext.HasScope(Scope.TreatmentsRead), cancellationToken);
             if (suggestion == null)
                 return NotFound();
             return Ok(suggestion);
         }
         catch (SettingsUnavailableException)
         {
-            return Problem(
-                detail: SettingsUnavailable,
-                statusCode: StatusCodes.Status503ServiceUnavailable,
-                title: "Settings Unavailable");
+            return this.SettingsUnavailableProblem(SettingsUnavailable);
         }
     }
 
@@ -142,6 +143,9 @@ public class CompressionLowController : ControllerBase
         if (this.ValidateBulkSize(request.Items, "Suggestion", "suggestions", MaxBatchItems) is { } invalid)
             return invalid;
 
+        if (await this.ValidateEachAsync(request.Items, "Suggestion", cancellationToken) is { } rejected)
+            return rejected;
+
         try
         {
             await _compressionLowService.ApplyBatchAsync(
@@ -156,7 +160,7 @@ public class CompressionLowController : ControllerBase
 
     /// <summary>
     /// Manually trigger detection for a date range (for testing)
-    /// Provide either <c>nightOf</c> or a <c>startDate</c> and <c>endDate</c> range (inclusive, one run per night). Each night analysed stores the suggestions it finds.
+    /// Provide either <c>nightOf</c> or a <c>startDate</c> and <c>endDate</c> range (inclusive, one run per night, a year at most). Each night analysed stores the suggestions it finds.
     /// </summary>
     /// <remarks>
     /// Provide either a single `nightOf` date or a range with `startDate` and `endDate`.
@@ -178,13 +182,10 @@ public class CompressionLowController : ControllerBase
             if (!DateOnly.TryParse(request.NightOf, CultureInfo.InvariantCulture, DateTimeStyles.None, out var nightOf))
                 return this.BadRequestProblem("Invalid date format. Use yyyy-MM-dd");
 
-            var count = await _detectionService.DetectForNightAsync(nightOf, cancellationToken);
-            return Ok(new DetectionResult
-            {
-                TotalSuggestionsCreated = count,
-                NightsProcessed = 1,
-                Results = [new NightDetectionResult { NightOf = nightOf.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), SuggestionsCreated = count }]
-            });
+            if (!TimestampRule.IsInCalendar(nightOf.Year))
+                return this.BadRequestProblem($"nightOf {TimestampRule.CalendarMessage}");
+
+            return Ok(DetectionResult.Of([await _detectionService.DetectForNightAsync(nightOf, cancellationToken)]));
         }
 
         // Date range mode
@@ -200,22 +201,16 @@ public class CompressionLowController : ControllerBase
         if (endDate < startDate)
             return this.BadRequestProblem("endDate must be >= startDate");
 
-        var dayCount = endDate.DayNumber - startDate.DayNumber + 1;
+        if (!TimestampRule.IsInCalendar(startDate.Year) || !TimestampRule.IsInCalendar(endDate.Year))
+            return this.BadRequestProblem($"startDate and endDate {TimestampRule.CalendarMessage}");
+
+        if (endDate.DayNumber - startDate.DayNumber + 1 > V4ReadLimits.MaxDateSpanDays)
+            return this.BadRequestProblem($"Date range must not exceed {V4ReadLimits.MaxDateSpanDays} days.");
+
         var results = new List<NightDetectionResult>();
-        var totalCount = 0;
-
         for (var date = startDate; date <= endDate; date = date.AddDays(1))
-        {
-            var count = await _detectionService.DetectForNightAsync(date, cancellationToken);
-            results.Add(new NightDetectionResult { NightOf = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), SuggestionsCreated = count });
-            totalCount += count;
-        }
+            results.Add(await _detectionService.DetectForNightAsync(date, cancellationToken));
 
-        return Ok(new DetectionResult
-        {
-            TotalSuggestionsCreated = totalCount,
-            NightsProcessed = dayCount,
-            Results = results
-        });
+        return Ok(DetectionResult.Of(results));
     }
 }

@@ -22,11 +22,12 @@ internal interface IEntryStore
     Task<IReadOnlyList<Entry>> QueryAsync(EntryQuery query, CancellationToken ct = default);
 
     /// <summary>
-    /// Returns the most recent entry for the current tenant.
+    /// Returns the most recent entry for the current tenant dated at or before <paramref name="notAfter"/>.
     /// </summary>
+    /// <param name="notAfter">The latest an entry may be dated (<see cref="DeviceClockSkew.LatestCredible"/>).</param>
     /// <param name="ct">Cancels the operation.</param>
-    /// <returns>The current <see cref="Entry"/>, or <c>null</c> if no entries exist.</returns>
-    Task<Entry?> GetCurrentAsync(CancellationToken ct = default);
+    /// <returns>The current <see cref="Entry"/>, or <c>null</c> if there is none.</returns>
+    Task<Entry?> GetCurrentAsync(DateTime notAfter, CancellationToken ct = default);
 
     /// <param name="id">The entry identifier (GUID or legacy MongoDB ObjectId).</param>
     /// <param name="ct">Cancels the operation.</param>
@@ -35,12 +36,26 @@ internal interface IEntryStore
 
     /// <summary>
     /// Returns the stored record <see cref="GetByIdAsync"/> projects for <paramref name="id"/>: a
-    /// <see cref="SensorGlucose"/>, <see cref="MeterGlucose"/> or <see cref="Calibration"/>.
+    /// <see cref="SensorGlucose"/>, <see cref="MeterGlucose"/> or <see cref="Calibration"/>. An id
+    /// naming the reading a duplicate group is served under reaches the group's primary
+    /// (<see cref="Nocturne.Core.Contracts.V4.Repositories.ISensorGlucoseRepository.GetServedPrimaryIdAsync"/>).
     /// </summary>
     /// <param name="id">The entry identifier, resolved exactly as <see cref="GetByIdAsync"/> resolves it.</param>
     /// <param name="ct">Cancels the operation.</param>
     /// <returns>The stored record, or <c>null</c>.</returns>
     Task<IV4Record?> GetStoredByIdAsync(string id, CancellationToken ct = default);
+
+    /// <summary>
+    /// <see cref="GetByIdAsync"/> of <paramref name="id"/>, with the stored readings an edit of it is written onto
+    /// (<see cref="EditedEntry.StoredFor"/>).
+    /// </summary>
+    Task<EditedEntry?> GetForEditAsync(string id, CancellationToken ct = default);
+
+    /// <summary>
+    /// The entry an upload stored under <paramref name="id"/>, as <see cref="IEntryService.GetUploadedEntryAsync"/>
+    /// reads it, with the reading the id names as the one to write onto.
+    /// </summary>
+    Task<EditedEntry?> GetUploadAsync(string id, CancellationToken ct = default);
 
     /// <inheritdoc cref="IEntryService.GetEntryTombstonesAsync"/>
     Task<IReadOnlyList<StoredTombstone>> GetTombstonesAsync(string id, CancellationToken ct = default);
@@ -69,4 +84,19 @@ internal interface IEntryStore
 
     /// <inheritdoc cref="IEntryService.GetEntriesModifiedSinceAsync"/>
     Task<ModifiedSincePage<Entry>> GetModifiedSinceAsync(long cursorMills, int limit, CancellationToken ct = default);
+}
+
+/// <summary>An entry as it was read for a write, and the readings its id reached.</summary>
+/// <param name="Entry">The entry read.</param>
+/// <param name="Named">The reading the id names.</param>
+/// <param name="Primary">The primary of the duplicate group served under the named reading's identity, when that is another reading; none for an upload, which is of the named reading alone.</param>
+internal sealed record EditedEntry(Entry Entry, IV4Record Named, SensorGlucose? Primary)
+{
+    /// <summary>
+    /// The reading an edit that leaves the entry of <paramref name="type"/> is written onto: a duplicate group's
+    /// primary. An edit that changes the type moves the named reading alone, and leaves the group's other copies
+    /// where they are.
+    /// </summary>
+    public IV4Record StoredFor(string type) =>
+        Primary is not null && string.Equals(type, "sgv", StringComparison.OrdinalIgnoreCase) ? Primary : Named;
 }

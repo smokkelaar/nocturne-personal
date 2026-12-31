@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Text.Json.Serialization;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Goals;
+using Nocturne.Core.Models.Identity;
 
 namespace Nocturne.Core.Contracts.Reports;
 
@@ -78,10 +79,14 @@ public sealed record GoalPeriod([property: Required] DateTimeOffset From, [prope
 /// The glucose a goal's fact counts, in mg/dL: a null <see cref="Low"/> counts every value below <see cref="High"/>, a
 /// null <see cref="High"/> every value above <see cref="Low"/>.
 /// </summary>
+/// <param name="Low">The lower bound; null when there is none.</param>
+/// <param name="High">The upper bound; null when there is none.</param>
 /// <param name="VariesOverDay">The person's own range changes over the day, so its bounds are its widest edges.</param>
 public sealed record GoalRange(double? Low, double? High, [property: Required] bool VariesOverDay);
 
 /// <summary>The person's own target range an own-range figure was measured against, in mg/dL.</summary>
+/// <param name="Low">The lower edge of the range.</param>
+/// <param name="High">The upper edge of the range.</param>
 /// <param name="VariesOverDay">The range changes over the day, so its low and high are its widest edges.</param>
 public sealed record GoalOwnRange(
     [property: Required] double Low,
@@ -89,6 +94,7 @@ public sealed record GoalOwnRange(
     [property: Required] bool VariesOverDay);
 
 /// <summary>A goal's figure now and over the period before, and how it stands against the goal.</summary>
+/// <param name="Outcome">What the judgement of <see cref="Period"/> found.</param>
 /// <param name="Met">Whether the figure meets the goal; for too little data, whether the data there is meets it.</param>
 /// <param name="Value">The figure over <see cref="Period"/>, in the fact's unit; null when there is none.</param>
 /// <param name="Distance">The figure less the goal's value, in the fact's unit; null when there is no figure.</param>
@@ -97,7 +103,12 @@ public sealed record GoalOwnRange(
 /// The figure less the previous one; null when either is missing, or when <see cref="PreviousOutcome"/> is neither met
 /// nor not met, since a previous period with too little data gives no figure to change from.
 /// </param>
+/// <param name="Period">The days the goal is judged over now.</param>
+/// <param name="PreviousPeriod">The period just before <see cref="Period"/>.</param>
 /// <param name="Coverage">For a fact with a coverage field, the percent of the period the data covers.</param>
+/// <param name="OwnRange">
+/// The person's own range the figure was measured against; null for a figure measured against none.
+/// </param>
 /// <param name="PreviousOutcome">What the judgement of <see cref="PreviousPeriod"/> found.</param>
 /// <param name="PreviousCoverage">For a fact with a coverage field, the percent of the previous period the data covers.</param>
 public sealed record GoalProgress(
@@ -115,11 +126,13 @@ public sealed record GoalProgress(
     double? PreviousCoverage);
 
 /// <summary>One entry of a goal's record.</summary>
+/// <param name="Kind">What happened.</param>
 /// <param name="SubjectId">
 /// Who made the change; null for the system (a reached entry), and when their account was deleted. A member removed from
 /// the site stays named.
 /// </param>
 /// <param name="Name">Their name when the change was read.</param>
+/// <param name="At">When it happened.</param>
 public sealed record GoalRecordEntry(
     [property: Required] GoalEventKind Kind,
     Guid? SubjectId,
@@ -130,6 +143,12 @@ public sealed record GoalRecordEntry(
 public sealed record GoalPerson([property: Required] Guid SubjectId, string? Name);
 
 /// <summary>One step of a goal's chain.</summary>
+/// <param name="GoalId">The goal that is this step.</param>
+/// <param name="Comparison">Whether the figure had to be at least or at most <see cref="Value"/>.</param>
+/// <param name="Value">The value to reach, in the fact's unit.</param>
+/// <param name="State">Its state, limited for the reader as <see cref="GoalView.State"/> is.</param>
+/// <param name="AgreedAt">When an owner put the step in force; null when none has.</param>
+/// <param name="EndedAt">When it was replaced, retired or declined; null when it was not.</param>
 /// <param name="ReachedAt">When the step was first reached; null when it never was, or the reader cannot check its fact.</param>
 public sealed record GoalStep(
     [property: Required] Guid GoalId,
@@ -142,6 +161,7 @@ public sealed record GoalStep(
 
 /// <summary>A goal, its record, its chain of steps, and its progress for the reader.</summary>
 /// <param name="Unit">The unit of <see cref="Value"/>: the fact's own, mg/dL for glucose; null for a fact without one.</param>
+/// <param name="Glucose">What <see cref="Value"/> measures in glucose, so a reader sees it in their own unit.</param>
 /// <param name="ReachedAt">When the daily judging first found it met; null when it never has, or the reader cannot check its fact.</param>
 /// <param name="State">
 /// Its state. For a reader who cannot check its fact, a goal reached or retired by a next step is replaced, since which
@@ -172,6 +192,19 @@ public sealed record GoalStep(
 /// not being one: the goal is not a proposal, it is a next step of a goal no longer active, or it follows none on a fact
 /// that now has an active goal. An owner may still decline it.
 /// </param>
+/// <param name="Id">Names the goal in every request about it.</param>
+/// <param name="Dataset">The dataset of the reports engine that holds the goal's fact.</param>
+/// <param name="Field">The field of <see cref="Dataset"/> that is the fact.</param>
+/// <param name="Days">How many of the last days the fact is read over.</param>
+/// <param name="Comparison">Whether the figure has to be at least or at most <see cref="Value"/>.</param>
+/// <param name="Value">The value to reach, in <see cref="Unit"/>.</param>
+/// <param name="DueOn">The day to reach it by, on the person's calendar; null for a goal without one.</param>
+/// <param name="PreviousGoalId">The goal this one is the next step of; null when it follows none.</param>
+/// <param name="ProposedBy">Who made the goal, an owner who set it at once included.</param>
+/// <param name="AgreedBy">The owner who put it in force; null when none has.</param>
+/// <param name="AgreedAt">When it was put in force; null when it was not.</param>
+/// <param name="EndedAt">When it was replaced, retired or declined; null when it was not.</param>
+/// <param name="CreatedAt">When it was set or proposed.</param>
 public sealed record GoalView(
     [property: Required] Guid Id,
     [property: Required] string Dataset,
@@ -180,6 +213,7 @@ public sealed record GoalView(
     [property: Required] GoalComparison Comparison,
     [property: Required] double Value,
     string? Unit,
+    [property: Required] FlagFactGlucose Glucose,
     DateOnly? DueOn,
     [property: Required] GoalState State,
     Guid? PreviousGoalId,

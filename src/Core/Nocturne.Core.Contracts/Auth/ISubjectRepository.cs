@@ -49,6 +49,13 @@ public interface ISubjectRepository
     Task<IReadOnlyList<SubjectRecord>> FindMembersByConfirmedEmailAsync(Guid tenantId, string email, DateTime now, CancellationToken ct);
 
     /// <summary>
+    /// The active subjects of this server, neither system nor demo subjects, whose confirmed address
+    /// is <paramref name="email"/> by <see cref="EmailAddresses.AreSame"/>, whatever they are members
+    /// of, roles not read.
+    /// </summary>
+    Task<IReadOnlyList<SubjectRecord>> FindByConfirmedEmailAsync(string email, CancellationToken ct);
+
+    /// <summary>
     /// The subject the first-run setup owner step recorded for <paramref name="tenantId"/>
     /// (<see cref="CreateSetupOwnerAsync"/>), roles not read, while it is still safe to hand to
     /// whoever runs setup; otherwise null, and the step creates and records a new one.
@@ -68,8 +75,8 @@ public interface ISubjectRepository
     /// The recorded subject is then checked, because setup is first-come and the subject is about
     /// to pass to whoever runs it. It is refused unless it is active, neither a system subject nor
     /// the demo visitor, and holds none of these, which the step never writes: a passkey, a
-    /// provider link (to any provider, enabled or not, since a provider enabled again signs that
-    /// identity in again), an authenticator, an unexpired session, an unspent and unexpired
+    /// provider link (to any provider, enabled or not, as <c>SetupCredentialFilter</c> counts them),
+    /// an authenticator, an unexpired session, an unspent and unexpired
     /// recovery code from an administrator or the operator, an emailed recovery link, a recovery
     /// session or a login code handed to another browser, or a confirmed address while a recovery
     /// link can be delivered (<see cref="IAccountLinkRoute"/>). The platform-admin flag is not
@@ -85,6 +92,13 @@ public interface ISubjectRepository
     /// in one save, so no subject the step creates is left unrecorded.
     /// </summary>
     Task<Guid> CreateSetupOwnerAsync(Guid tenantId, NewSubject subject, CancellationToken ct);
+
+    /// <summary>
+    /// Names the subject <see cref="CreateSetupOwnerAsync"/> recorded for <paramref name="tenantId"/>, while the record
+    /// still names it. False, with nothing written, once a credential store has claimed the setup.
+    /// </summary>
+    Task<bool> RenameSetupOwnerAsync(
+        Guid tenantId, Guid subjectId, string name, string username, CancellationToken ct);
 
     /// <summary>
     /// The system subject the scope's tenant issues its API tokens to, or null when it has never
@@ -137,6 +151,18 @@ public interface ISubjectRepository
     Task<bool> IsEnrollingSubjectAsync(Guid subjectId, EnrolmentMatch match, CancellationToken ct);
 
     /// <summary>
+    /// Deletes <paramref name="subjectId"/> when it is still what an anonymous enrolment's options
+    /// step left for <paramref name="match"/> and its complete step could not finish: the subject
+    /// <see cref="IsEnrollingSubjectAsync"/> accepts, except that it may hold
+    /// <paramref name="storedPasskeyId"/> and a live session, with no membership in any tenant. That
+    /// passkey and the sessions and recovery codes a failed sign-in left go with it by cascade; audit
+    /// rows naming it are kept. The <see cref="AuthAuditEventType.SubjectDeleted"/> row commits with the
+    /// delete and gives <paramref name="reason"/>. False, with nothing deleted, when it does not qualify.
+    /// </summary>
+    Task<bool> DeleteAbandonedEnrolmentAsync(
+        Guid subjectId, EnrolmentMatch match, Guid storedPasskeyId, string reason, CancellationToken ct);
+
+    /// <summary>
     /// Applies <paramref name="edit"/> to the subject and stamps it updated. A null member of the
     /// edit leaves its field as it is.
     /// </summary>
@@ -161,15 +187,31 @@ public interface ISubjectRepository
     Task<SubjectRecord?> UpdateProfileAsync(Guid subjectId, SubjectProfile profile, CancellationToken ct);
 
     /// <summary>
-    /// Confirms the subject's address at <paramref name="now"/> when <paramref name="email"/> is the
-    /// address it holds, compared trimmed and without regard to case. The address the proof was for
-    /// is named, so a proof for an address the account has since left confirms nothing, including
-    /// when the change commits while this call runs: it is one statement conditional on the stored
-    /// address. An address already confirmed keeps its first time. Besides a provider's verified
-    /// assertion at creation or sign-in (<see cref="NewSubject.EmailConfirmedAt"/>,
-    /// <see cref="SubjectEdit.EmailConfirmedAt"/>), this is the only way an address becomes confirmed.
+    /// <see cref="SetConfirmedEmailAsync"/> with <see cref="EmailReplacement.None"/>: confirms the
+    /// address the subject holds, for a proof that names it.
     /// </summary>
     Task<EmailConfirmation> ConfirmEmailAsync(Guid subjectId, string email, DateTime now, CancellationToken ct);
+
+    /// <summary>
+    /// Stores <paramref name="email"/> as the subject's address, confirmed at <paramref name="now"/>,
+    /// for a caller that holds proof the person controls it. The address the account holds
+    /// (compared trimmed, by <see cref="EmailAddresses.AreSame"/>) keeps its stored spelling and, when
+    /// already confirmed, its first time. A different address, or none, is replaced only as far as
+    /// <paramref name="replace"/> allows; otherwise the answer is
+    /// <see cref="EmailConfirmation.AddressMismatch"/> and nothing changes. The address the proof was
+    /// for is named, so a proof for an address the account has since left confirms nothing.
+    /// Besides a provider's verified assertion at creation (<see cref="NewSubject.EmailConfirmedAt"/>),
+    /// this is the only way an address becomes confirmed.
+    /// </summary>
+    /// <remarks>
+    /// The rule is decided on the row just read, and the write is one statement conditional on the
+    /// address and confirmation read, so a change that commits while this runs is read again rather
+    /// than overwritten; a second one answers <see cref="EmailConfirmation.Contended"/>. A remote
+    /// account stores no address, and a write that would store one answers
+    /// <see cref="EmailConfirmation.RemoteAccount"/>.
+    /// </remarks>
+    Task<EmailConfirmation> SetConfirmedEmailAsync(
+        Guid subjectId, string email, DateTime now, EmailReplacement replace, CancellationToken ct);
 
     /// <summary>Whether the subject is a demo tenant's visitor; null when there is no such subject.</summary>
     /// <remarks>
@@ -238,8 +280,10 @@ public interface ISubjectRepository
     /// <summary>The subject's global roles.</summary>
     Task<IReadOnlyList<Role>> GetRolesAsync(Guid subjectId, CancellationToken ct);
 
-    /// <summary>Assigns the global role named <paramref name="roleName"/> to the subject at <paramref name="now"/>.</summary>
-    /// <param name="assignedBy">The subject who assigned it; null for a system assignment.</param>
+    /// <summary>
+    /// Assigns the global role named <paramref name="roleName"/> to the subject at <paramref name="now"/>.
+    /// <paramref name="assignedBy"/> is the subject who assigned it, null for a system assignment.
+    /// </summary>
     Task<RoleAssignment> AssignRoleAsync(Guid subjectId, string roleName, Guid? assignedBy, DateTime now, CancellationToken ct);
 
     /// <summary>Removes the global role named <paramref name="roleName"/> from the subject; false when it was not assigned.</summary>
@@ -255,7 +299,10 @@ public interface ISubjectRepository
     Task<OidcIdentityMatch?> FindByOidcIdentityAsync(string oidcSubjectId, string issuer, CancellationToken ct);
 
     /// <summary>Links an OIDC identity to an existing subject and returns its id.</summary>
-    Task<Guid> AddOidcIdentityAsync(NewSubjectOidcIdentity identity, CancellationToken ct);
+    /// <param name="identity">The identity to link.</param>
+    /// <param name="ct">The cancellation token.</param>
+    /// <param name="audit">What the link's audit row records beyond the identity, when it is not a plain link of the request's tenant.</param>
+    Task<Guid> AddOidcIdentityAsync(NewSubjectOidcIdentity identity, CancellationToken ct, OidcLinkAudit? audit = null);
 
     /// <summary>
     /// Links the first-run setup owner's provider identity as the first credential store, which
@@ -280,7 +327,8 @@ public interface ISubjectRepository
     /// nothing else could make someone else the owner: it is active, neither a system nor a demo
     /// subject, not a platform admin, a member of no tenant, holds no passkey and no authenticator,
     /// and <paramref name="identityId"/> is the only provider identity it holds. A session and a last
-    /// login are allowed, and the holder's refresh tokens are revoked in the same transaction. The
+    /// login are allowed, and the holder's refresh tokens are revoked in the same transaction and once
+    /// more after it, so a session of the holder issued before this returns does not last. The
     /// owner step can resume an earlier subject, so the created subject is deleted only when it holds
     /// what that step writes and is otherwise unclaimed, by the same rule as
     /// <see cref="TakeUnclaimedOidcIdentityAsync"/>: its one membership is of the tenant
@@ -294,6 +342,16 @@ public interface ISubjectRepository
     /// </para>
     /// </remarks>
     Task<bool> AdoptForSetupAsync(Guid createdId, Guid holderId, Guid identityId, string tenantSlug, CancellationToken ct);
+
+    /// <summary>
+    /// Deletes every subject an anonymous enrolment's options step created before <paramref name="createdBefore"/>
+    /// that still holds nothing but what the step wrote, and returns how many: no factor, no membership, no
+    /// request, no sign-in, and no row of any tenant that names it, by the rule of
+    /// <see cref="TakeUnclaimedOidcIdentityAsync"/>. A <see cref="AuthAuditEventType.SubjectDeleted"/> row commits
+    /// with each delete.
+    /// </summary>
+    /// <remarks>On a platform context, <paramref name="batchSize"/> subjects to a transaction.</remarks>
+    Task<int> DeleteAbandonedEnrolmentsAsync(DateTime createdBefore, int batchSize, CancellationToken ct);
 
     /// <summary>
     /// Links identity <paramref name="identityId"/> to <paramref name="subjectId"/>, with the address
@@ -313,14 +371,46 @@ public interface ISubjectRepository
     /// The tenant-scoped tables are read tenant by tenant. A reader whose history is clamped could
     /// not see every row, so for one the answer is always null.
     /// </remarks>
-    Task<Guid?> TakeUnclaimedOidcIdentityAsync(Guid identityId, Guid subjectId, string? email, CancellationToken ct);
+    Task<Guid?> TakeUnclaimedOidcIdentityAsync(
+        Guid identityId, Guid subjectId, string? email, CancellationToken ct, OidcLinkAudit? audit = null);
 
     /// <summary>
     /// Records a sign-in with identity <paramref name="identityId"/> at <paramref name="now"/>, and
-    /// when <paramref name="email"/> is given the address the provider now asserts. False when
-    /// there is no such identity.
+    /// when they are given the address the provider now asserts and the name the account now has there
+    /// (<see cref="OidcAccountName"/>). False when there is no such identity.
     /// </summary>
-    Task<bool> TouchOidcIdentityAsync(Guid identityId, DateTime now, string? email, CancellationToken ct);
+    Task<bool> TouchOidcIdentityAsync(Guid identityId, DateTime now, string? email, OidcAccountName? accountName, CancellationToken ct);
+
+    /// <summary>
+    /// Records the address the provider now asserts for identity <paramref name="identityId"/>,
+    /// outside a sign-in. False when there is no such identity.
+    /// </summary>
+    Task<bool> SetOidcIdentityEmailAsync(Guid identityId, string email, CancellationToken ct);
+
+    /// <summary>
+    /// Keeps <paramref name="tokenEncrypted"/> as the provider refresh token of the identity
+    /// <paramref name="oidcSubjectId"/> at <paramref name="issuer"/>, replacing an earlier one;
+    /// null drops it. False when no such identity is linked.
+    /// </summary>
+    Task<bool> SetProviderRefreshTokenAsync(string oidcSubjectId, string issuer, byte[]? tokenEncrypted, CancellationToken ct);
+
+    /// <summary>
+    /// The provider refresh tokens kept on the subject's identities, or only on
+    /// <paramref name="identityId"/> when it is given.
+    /// </summary>
+    Task<IReadOnlyList<KeptProviderRefreshToken>> GetProviderRefreshTokensAsync(Guid subjectId, Guid? identityId, CancellationToken ct);
+
+    /// <summary>
+    /// Removes identity <paramref name="identityId"/> whatever factors its subject is left with,
+    /// for an identity Apple says can never sign in again, and ends the subject's sessions, in one
+    /// commit: the identity is how a later notification finds the subject, so it stays until the
+    /// sessions have ended. A removal the subject asks for goes through
+    /// <see cref="TryRemoveFactorAsync"/>. False, with nothing written, when there is no such identity.
+    /// </summary>
+    /// <param name="identityId">The identity to remove.</param>
+    /// <param name="appleEvent">The type of the notification that said so, for the audit row and the ended sessions.</param>
+    /// <param name="ct">The cancellation token.</param>
+    Task<bool> RemoveDeadOidcIdentityAsync(Guid identityId, string appleEvent, CancellationToken ct);
 
     /// <summary>
     /// How many primary sign-in factors the subject holds: passkeys plus OIDC identities whose
@@ -331,19 +421,52 @@ public interface ISubjectRepository
     /// <summary>
     /// Removes <paramref name="factor"/> from the subject unless it is the last one
     /// <see cref="CountPrimaryAuthFactorsAsync"/> would count. The check and the delete run in one
-    /// serializable transaction, so two concurrent removals cannot both pass the check.
+    /// transaction that holds the subject's row, so two concurrent removals cannot both pass the check.
     /// </summary>
-    Task<FactorRemovalResult> TryRemoveFactorAsync(Guid subjectId, SignInFactor factor, CancellationToken ct);
+    /// <remarks>
+    /// Also refuses, for a tenant owner, a removal of either kind that would leave no passkey, no working
+    /// identity of another provider and a Nocturne Relay identity of the relay's current client id, enabled
+    /// or not (<see cref="FactorRemovalResult.OwnerPasskeyRequired"/>).
+    /// </remarks>
+    /// <param name="subjectId">The subject who holds the factor.</param>
+    /// <param name="factor">The factor to remove.</param>
+    /// <param name="ct">The cancellation token.</param>
+    /// <param name="auditTenantId">
+    /// The tenant the removal is recorded on. Defaults to the request's; pass one for a removal made
+    /// for another tenant.
+    /// </param>
+    Task<FactorRemovalResult> TryRemoveFactorAsync(
+        Guid subjectId, SignInFactor factor, CancellationToken ct, Guid? auditTenantId = null);
+
+    /// <summary>What the Nocturne Relay passkey rule asks of the subject now.</summary>
+    Task<RelayPasskeyStanding> GetRelayPasskeyStandingAsync(Guid subjectId, CancellationToken ct);
 
     /// <summary>
     /// How many subjects holding a working identity at <paramref name="providerId"/>, on any tenant,
     /// would be unable to sign in if that provider went away (<c>OrphanedSubjectFilter</c>).
     /// </summary>
+    /// <remarks>
+    /// For the Nocturne Relay row it also counts relay identities of the row's current client id while
+    /// the row is disabled, since they work again when relay sign-in comes back on.
+    /// </remarks>
     Task<int> CountStrandedByProviderAsync(Guid providerId, CancellationToken ct);
 
     /// <summary>
-    /// Whether any member of <paramref name="tenantId"/> holds a passkey or a working OIDC
-    /// identity, i.e. whether the tenant is past first-run setup.
+    /// The upstream providers of the working Nocturne Relay identities, on any tenant: each once, with
+    /// null for an identity that recorded none.
+    /// </summary>
+    Task<IReadOnlyList<string?>> ListWorkingRelayUpstreamsAsync(CancellationToken ct);
+
+    /// <summary>
+    /// How many subjects holding a working identity at <paramref name="providerId"/>, on any tenant,
+    /// would sign in only through Nocturne Relay if that provider went away: no passkey, no other
+    /// working identity but relay identities, and at least one of those.
+    /// </summary>
+    Task<int> CountLeftOnRelayByProviderAsync(Guid providerId, CancellationToken ct);
+
+    /// <summary>
+    /// Whether any member of <paramref name="tenantId"/> holds a passkey or an identity at any
+    /// provider (<c>SetupCredentialFilter</c>), i.e. whether the tenant is past first-run setup.
     /// </summary>
     /// <remarks>
     /// System-pinned: the auth status and the setup state are answered on public-share requests,

@@ -17,6 +17,7 @@ public class SensitivityResolverTests : IDisposable
     private readonly Mock<ITherapySettingsRepository> _therapyRepo = new();
     private readonly Mock<IPatientRecordRepository> _patientRecordRepo = new();
     private readonly Mock<IActiveProfileResolver> _activeProfileResolver = ActiveProfileResolverMock.WithDefault();
+    private readonly Mock<IProfileActivationResolver> _activations = new();
     private readonly MemoryCache _cache = new(new MemoryCacheOptions());
     private readonly SensitivityResolver _sut;
 
@@ -31,7 +32,7 @@ public class SensitivityResolverTests : IDisposable
             _patientRecordRepo.Object,
             _activeProfileResolver.Object,
             new ProfileVersionCache(TestTenantCache.Create(_cache)),
-            Mock.Of<IProfileActivationResolver>(),
+            _activations.Object,
             TimeProvider.System,
             NullLogger<SensitivityResolver>.Instance);
     }
@@ -56,7 +57,7 @@ public class SensitivityResolverTests : IDisposable
         _repo.Setup(r => r.GetByProfileNameAsync("Default", default))
             .ReturnsAsync(new[] { schedule });
 
-        var result = await _sut.GetSensitivityAsync(NoonMills);
+        var result = await _sut.FindSensitivityAsync(NoonMills);
 
         result.Should().Be(50.0);
     }
@@ -67,23 +68,56 @@ public class SensitivityResolverTests : IDisposable
         var schedule = MakeSchedule((0, 50.0));
         _repo.Setup(r => r.GetByProfileNameAsync("Default", default))
             .ReturnsAsync(new[] { schedule });
-        _activeProfileResolver.Setup(r => r.GetCircadianAdjustmentAsync(NoonMills, default))
-            .ReturnsAsync(new CircadianAdjustment(200, 0));
+        _activeProfileResolver.SetupActive(adjustment: new CircadianAdjustment(200, 0));
 
-        var result = await _sut.GetSensitivityAsync(NoonMills);
+        var result = await _sut.FindSensitivityAsync(NoonMills);
 
         result.Should().Be(25.0); // 50 * 100 / 200
     }
 
-    [Fact]
-    public async Task ReturnsDefaultWhenNoScheduleExists()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-10)]
+    public async Task AStoredPercentageAtOrBelowZero_LeavesTheSensitivityUnadjusted(int percentage)
     {
         _repo.Setup(r => r.GetByProfileNameAsync("Default", default))
-            .ReturnsAsync(Array.Empty<SensitivitySchedule>());
+            .ReturnsAsync(new[] { MakeSchedule((0, 50.0)) });
+        _activeProfileResolver.SetupActive(adjustment: CircadianAdjustment.Of(new ProfileActivation { Percentage = percentage }));
 
-        var result = await _sut.GetSensitivityAsync(NoonMills);
+        (await _sut.FindSensitivityAsync(NoonMills)).Should().Be(50.0);
+    }
 
-        result.Should().Be(50.0);
+    private void ActivationNow(int percentage, ProfileScheduleSource source = ProfileScheduleSource.ProfileStore)
+    {
+        var activation = new ProfileActivation { BaseProfileName = "Default", Percentage = percentage };
+        _activations.Setup(a => a.GetAtAsync(It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ResolvedProfileActivation(
+                activation, "Default", source, null,
+                source == ProfileScheduleSource.CustomizedSnapshot ? null : CircadianAdjustment.Of(activation)));
+    }
+
+    [Fact]
+    public async Task WithNoActivation_TheSensitivityPercentIsUnknown() =>
+        (await _sut.GetCurrentSensitivityPercentAsync()).Should().BeNull();
+
+    [Theory]
+    [InlineData(ProfileScheduleSource.ProfileStore)]
+    [InlineData(ProfileScheduleSource.CustomizedSnapshot)]
+    public async Task TheSensitivityPercent_IsTheInverseOfTheActivationsPercentage(ProfileScheduleSource source)
+    {
+        ActivationNow(50, source);
+
+        (await _sut.GetCurrentSensitivityPercentAsync()).Should().Be(200);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-10)]
+    public async Task AStoredPercentageAtOrBelowZero_GivesASensitivityPercentOf100(int percentage)
+    {
+        ActivationNow(percentage);
+
+        (await _sut.GetCurrentSensitivityPercentAsync()).Should().Be(100);
     }
 
     [Fact]
@@ -102,19 +136,18 @@ public class SensitivityResolverTests : IDisposable
             .ReturnsAsync(new[] { MakeSchedule() });
 
         (await _sut.FindSensitivityAsync(NoonMills)).Should().BeNull();
-        (await _sut.GetSensitivityAsync(NoonMills)).Should().Be(50.0);
     }
 
-    [Fact]
-    public async Task GetScalesTheDefaultByCcpWhenTheScheduleHasNoEntries()
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(-5.0)]
+    public async Task FindReturnsNullWhereTheSensitivityIsZeroOrLess(double stored)
     {
         _repo.Setup(r => r.GetByProfileNameAsync("Default", default))
-            .ReturnsAsync(new[] { MakeSchedule() });
-        _activeProfileResolver.Setup(r => r.GetCircadianAdjustmentAsync(NoonMills, default))
-            .ReturnsAsync(new CircadianAdjustment(200, 0));
+            .ReturnsAsync(new[] { MakeSchedule((0, stored), (13 * 3600, 40.0)) });
 
-        (await _sut.GetSensitivityAsync(NoonMills)).Should().Be(25.0);
         (await _sut.FindSensitivityAsync(NoonMills)).Should().BeNull();
+        (await _sut.FindSensitivityAsync(NoonMills + 2 * 3_600_000)).Should().Be(40.0);
     }
 
     [Fact]
@@ -122,8 +155,7 @@ public class SensitivityResolverTests : IDisposable
     {
         _repo.Setup(r => r.GetByProfileNameAsync("Default", default))
             .ReturnsAsync(new[] { MakeSchedule((0, 50.0)) });
-        _activeProfileResolver.Setup(r => r.GetCircadianAdjustmentAsync(NoonMills, default))
-            .ReturnsAsync(new CircadianAdjustment(200, 0));
+        _activeProfileResolver.SetupActive(adjustment: new CircadianAdjustment(200, 0));
 
         (await _sut.FindSensitivityAsync(NoonMills)).Should().Be(25.0);
     }
@@ -131,13 +163,12 @@ public class SensitivityResolverTests : IDisposable
     [Fact]
     public async Task UsesActiveProfileNameWhenSpecProfileIsNull()
     {
-        _activeProfileResolver.Setup(r => r.GetActiveProfileNameAsync(NoonMills, default))
-            .ReturnsAsync("Night");
+        _activeProfileResolver.SetupActive("Night");
         var schedule = MakeSchedule((0, 75.0));
         _repo.Setup(r => r.GetByProfileNameAsync("Night", default))
             .ReturnsAsync(new[] { schedule });
 
-        var result = await _sut.GetSensitivityAsync(NoonMills);
+        var result = await _sut.FindSensitivityAsync(NoonMills);
 
         result.Should().Be(75.0);
     }
@@ -149,10 +180,9 @@ public class SensitivityResolverTests : IDisposable
         _repo.Setup(r => r.GetByProfileNameAsync("Custom", default))
             .ReturnsAsync(new[] { schedule });
 
-        var result = await _sut.GetSensitivityAsync(NoonMills, specProfile: "Custom");
+        var result = await _sut.FindSensitivityAsync(NoonMills, specProfile: "Custom");
 
         result.Should().Be(100.0);
-        _activeProfileResolver.Verify(r => r.GetActiveProfileNameAsync(It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     // NoonMills (2024-01-15 12:00 UTC) maps to 07:00 in America/New_York (EST), selecting the
@@ -170,7 +200,7 @@ public class SensitivityResolverTests : IDisposable
         _patientRecordRepo.Setup(r => r.GetAsync(default))
             .ReturnsAsync(new PatientRecord { Timezone = "America/New_York" });
 
-        var result = await _sut.GetSensitivityAsync(NoonMills);
+        var result = await _sut.FindSensitivityAsync(NoonMills);
 
         result.Should().Be(40.0);
     }
@@ -186,7 +216,7 @@ public class SensitivityResolverTests : IDisposable
         _patientRecordRepo.Setup(r => r.GetAsync(default))
             .ReturnsAsync(new PatientRecord { Timezone = null });
 
-        var result = await _sut.GetSensitivityAsync(NoonMills);
+        var result = await _sut.FindSensitivityAsync(NoonMills);
 
         result.Should().Be(40.0);
     }
@@ -207,17 +237,17 @@ public class SensitivityResolverTests : IDisposable
                 at < editedVersion.Timestamp ? olderVersion : editedVersion);
         var beforeEdit = NoonMills - 2 * 3_600_000;
 
-        double early;
-        double late;
+        double? early;
+        double? late;
         if (earlyLookupFirst)
         {
-            early = await _sut.GetSensitivityAsync(beforeEdit);
-            late = await _sut.GetSensitivityAsync(NoonMills);
+            early = await _sut.FindSensitivityAsync(beforeEdit);
+            late = await _sut.FindSensitivityAsync(NoonMills);
         }
         else
         {
-            late = await _sut.GetSensitivityAsync(NoonMills);
-            early = await _sut.GetSensitivityAsync(beforeEdit);
+            late = await _sut.FindSensitivityAsync(NoonMills);
+            early = await _sut.FindSensitivityAsync(beforeEdit);
         }
 
         early.Should().Be(40.0);

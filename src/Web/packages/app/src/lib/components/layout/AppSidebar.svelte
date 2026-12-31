@@ -1,9 +1,5 @@
 <script lang="ts">
   import { page } from "$app/state";
-  import HelpIcon from "#lib/components/help/HelpIcon.svelte";
-  import { getHelpContext } from "#lib/help/help-context.svelte.js";
-  import { tick, untrack } from "svelte";
-  import { demoSubjectAccess } from "#lib/authorization/demo-subject.js";
 
   import * as Sidebar from "#lib/components/ui/sidebar/index.js";
   import * as Collapsible from "#lib/components/ui/collapsible/index.js";
@@ -19,18 +15,21 @@
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import Shield from "@lucide/svelte/icons/shield";
   import Eye from "@lucide/svelte/icons/eye";
-  import { stillArtwork } from "#lib/watercolour-deferral.svelte.js";
+  import { SelectionEdge } from "water-ui";
+  import { incidentalWatercolour } from "#lib/watercolour-deferral.svelte.js";
   import { coachmark } from "@nocturne/coach";
   import { whileShown } from "#lib/coach-marks/attach.js";
   import { coachFor } from "#lib/coach-marks/copy.svelte.js";
-  import { buildAppNavigation, type NavItem, type NavLink } from "#lib/navigation/app-navigation.svelte.js";
+  import {
+    buildAppNavigation,
+    navViewer,
+    type NavItem,
+    type NavLink,
+  } from "#lib/navigation/app-navigation.svelte.js";
   import { Badge } from "#lib/components/ui/badge/index.js";
   import { satisfiesScope } from "#lib/authorization/scopes.js";
   import { openWrapped } from "#lib/components/wrapped/entry/availability.svelte.js";
-  import {
-    goToTenant,
-    type TenantSwitcherTarget,
-  } from "#lib/utils/tenant-host.js";
+  import { goToTenant, type TenantSwitcherTarget } from "#lib/utils/tenant-host.js";
   import type { AuthUser } from "#lib/stores/auth-store.svelte.js";
 
   interface Props {
@@ -66,8 +65,7 @@
   const sidebar = Sidebar.useSidebar();
   const help = getHelpContext();
 
-  // Absolutely positioned over the item, so the menu lays out the same before it arrives.
-  const selectionEdge = stillArtwork(() => import("#lib/watercolour/selection-edge.js"));
+  const selectionEdge = incidentalWatercolour();
 
   // Defer localStorage check to after hydration so SSR and client initial render
   // both produce the same DOM (avoids hydration mismatch from conditional rendering).
@@ -82,20 +80,17 @@
   });
 
   /**
-   * Platform-admin "access" mode: the session is a short-lived platform-access grant on a
-   * tenant the operator is NOT a member of. This is the backend's authoritative signal
-   * (AuthType.PlatformAccess) rather than an inference from the subdomain slug, so it can
-   * never be mistaken for ordinary membership.
+   * Platform-admin "access" mode: the session is a short-lived platform-access grant on a tenant
+   * the operator is NOT a member of. This is the backend's authoritative signal
+   * (AuthType.PlatformAccess) rather than an inference from the subdomain slug, so it can never be
+   * mistaken for ordinary membership.
    */
   const isPlatformAccessView = $derived(isPlatformAccessGrant && !isGuestSession);
   // Minutes left on the access grant (its JWT expiry flows through to the session).
   const grantExpiresInMin = $derived(
     user?.expiresAt
-      ? Math.max(
-          0,
-          Math.round((new Date(user.expiresAt).getTime() - Date.now()) / 60000),
-        )
-      : null,
+      ? Math.max(0, Math.round((new Date(user.expiresAt).getTime() - Date.now()) / 60000))
+      : null
   );
 
   // Available tenants for the subdomain switcher. The switcher is valued by slug, so a host that
@@ -111,9 +106,7 @@
   }
 
   function formatTenantLabel(target: TenantSwitcherTarget): string {
-    return target.displayName
-      ? `${target.displayName} (${target.slug})`
-      : target.slug;
+    return target.displayName ? `${target.displayName} (${target.slug})` : target.slug;
   }
 
   // A platform-access grant views a tenant the operator is not a member of, so the host's slug
@@ -125,27 +118,24 @@
   });
 
   const wrapped = openWrapped(
-    () => !!user && !isGuestSession && !tenantless && satisfiesScope(page.data.effectivePermissions ?? [], "reports.read"),
+    () =>
+      !!user &&
+      !isGuestSession &&
+      !tenantless &&
+      satisfiesScope(page.data.effectivePermissions ?? [], "reports.read")
   );
 
   const navigation: NavItem[] = $derived(
     buildAppNavigation({
-      user,
-      isGuestSession,
-      isPlatformAdmin,
-      canReadTeams: demoSubjectAccess(page.data).canReadTeams,
-      grantedScopes: page.data.effectivePermissions ?? [],
+      ...navViewer({ user, isGuestSession, isPlatformAdmin }, page.data),
       tenantCount: tenantTargets.length,
       tenantless,
       wrappedAvailable: wrapped.year !== null,
-    }),
+    })
   );
 
-  $effect(() => {
-    if (help) help.navigation = navigation;
-  });
-
-  // Track which collapsible menus are open
+  // Which collapsible menus are open. A menu nobody has opened has no entry and renders no items:
+  // they would come ahead of the current reading in the document and make up most of it.
   let openMenus = $state<Record<string, boolean>>({});
   let navigationElement = $state<HTMLElement | null>(null);
   const pageHelp = $derived(help?.open && (help.layout === "page" || help.layout === "drawer"));
@@ -188,8 +178,8 @@
   });
 
   /**
-   * The edge marks the most specific active item on screen: a parent only while
-   * its active child is hidden, in a closed submenu or the icon rail.
+   * The edge marks the most specific active item on screen: a parent only while its active child is
+   * hidden, in a closed submenu or the icon rail.
    */
   const showParentEdge = (item: NavItem): boolean =>
     isActive(item) && (!openMenus[item.id] || sidebar.state === "collapsed");
@@ -206,8 +196,8 @@
 </script>
 
 {#snippet edge(active: boolean)}
-  {#if selectionEdge.component}
-    <selectionEdge.component {active} />
+  {#if selectionEdge.shown}
+    <SelectionEdge {active} class="watercolour-incidental" />
   {/if}
 {/snippet}
 
@@ -216,14 +206,17 @@
     class="flex flex-row items-center justify-between p-4 group-data-[collapsible=icon]:flex-col group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-2"
   >
     <div class="flex items-center gap-2 group-data-[collapsible=icon]:hidden">
+      <!-- Lazy, so the browser skips the one the theme hides. -->
       <img
         src="/logos/nocturne.png"
         alt="Nocturne"
+        loading="lazy"
         class="h-8 w-8 rounded-lg dark:block hidden"
       />
       <img
         src="/logos/nocturne-light.png"
         alt="Nocturne"
+        loading="lazy"
         class="h-8 w-8 rounded-lg dark:hidden block"
       />
       <span class="text-lg font-bold">Nocturne</span>
@@ -251,18 +244,16 @@
     <div
       class="border-b border-warning/40 bg-warning/10 px-3 py-2 group-data-[collapsible=icon]:hidden"
     >
-      <p
-        class="mb-1 flex items-center gap-1.5 text-xs font-semibold text-warning"
-      >
+      <p class="mb-1 flex items-center gap-1.5 text-xs font-semibold text-warning">
         <Shield class="h-3 w-3 shrink-0" />
         Platform admin access
       </p>
       <p class="flex items-center gap-1.5 text-xs text-muted-foreground">
         <Eye class="h-3 w-3 shrink-0" />
-        <span
-          >Viewing <span class="font-medium text-foreground">{currentSlug}</span>: you
-          are not a member</span
-        >
+        <span>
+          Viewing <span class="font-medium text-foreground">{currentSlug}</span>: you are not a
+          member
+        </span>
       </p>
       {#if grantExpiresInMin !== null && grantExpiresInMin > 0}
         <p class="mt-0.5 text-xs text-muted-foreground">
@@ -275,10 +266,8 @@
   <!-- The switcher needs a host to navigate to, so unlike the Tenants nav item it stays gated
        on baseDomain. -->
   {#if baseDomain && tenantTargets.length > 1 && !isGuestSession}
-    <div class="border-b px-3 py-2 group-data-[collapsible=icon]:hidden" inert={help?.blocking}>
-      <p
-        class="mb-1.5 text-xs font-medium text-muted-foreground flex items-center gap-1.5"
-      >
+    <div class="border-b px-3 py-2 group-data-[collapsible=icon]:hidden">
+      <p class="mb-1.5 text-xs font-medium text-muted-foreground flex items-center gap-1.5">
         <Eye class="h-3 w-3" />
         Viewing data for
       </p>
@@ -313,20 +302,16 @@
           {#each navigation as item (item.id)}
             {#if item.children}
               <!-- Collapsible submenu -->
-              <Collapsible.Root
-                open={openMenus[item.id]}
-                onOpenChange={() => toggleMenu(item.id)}
-              >
+              <Collapsible.Root open={openMenus[item.id]} onOpenChange={() => toggleMenu(item.id)}>
                 <!-- On a phone the navigation is a sheet, and a tip raised as it opens covers it. -->
                 <Sidebar.MenuItem
-                  {@attach isGuestSession && item.id === "reports" && !sidebar.isMobile
-                    ? whileShown(coachmark(coachFor("guest-tour.reports")))
-                    : undefined}
+                  {@attach 
+                    isGuestSession && item.id === "reports" && !sidebar.isMobile
+                      ? whileShown(coachmark(coachFor("guest-tour.reports")))
+                      : undefined
+                  }
                 >
-                  <Sidebar.MenuButton
-                    isActive={isActive(item)}
-                    onclick={() => toggleMenu(item.id)}
-                  >
+                  <Sidebar.MenuButton isActive={isActive(item)} onclick={() => toggleMenu(item.id)}>
                     {@render edge(showParentEdge(item))}
                     <item.icon class="h-4 w-4" />
                     <span class="group-data-[collapsible=icon]:hidden">
@@ -342,28 +327,26 @@
                   </Sidebar.MenuButton>
                 </Sidebar.MenuItem>
                 <Collapsible.Content>
-                  <Sidebar.MenuSub>
-                    {#each item.children as child (child.href)}
-                      <Sidebar.MenuSubItem>
-                        {#if child.href === "/alerts/dnd" && !help?.open}
-                          <SidebarDndToggle visible={openMenus[item.id] === true} />
-                        {:else}
-                          <Sidebar.MenuSubButton
-                            href={child.href}
-                            isActive={isActive(child)}
-                            onclick={(event) => navigateHelp(event, child.href)}
-                          >
-                            {@render edge(isActive(child))}
-                            <child.icon class="h-4 w-4" />
-                            <span>{child.title}</span>
-                            {#if child.href === "/setup"}
-                              <SetupOpenCount />
-                            {/if}
-                          </Sidebar.MenuSubButton>
-                        {/if}
-                      </Sidebar.MenuSubItem>
-                    {/each}
-                  </Sidebar.MenuSub>
+                  {#if openMenus[item.id] !== undefined}
+                    <Sidebar.MenuSub>
+                      {#each item.children as child (child.href)}
+                        <Sidebar.MenuSubItem>
+                          {#if child.href === "/alerts/dnd"}
+                            <SidebarDndToggle visible={openMenus[item.id] === true} />
+                          {:else}
+                            <Sidebar.MenuSubButton href={child.href} isActive={isActive(child)}>
+                              {@render edge(isActive(child))}
+                              <child.icon class="h-4 w-4" />
+                              <span>{child.title}</span>
+                              {#if child.href === "/setup"}
+                                <SetupOpenCount />
+                              {/if}
+                            </Sidebar.MenuSubButton>
+                          {/if}
+                        </Sidebar.MenuSubItem>
+                      {/each}
+                    </Sidebar.MenuSub>
+                  {/if}
                 </Collapsible.Content>
               </Collapsible.Root>
             {:else}
@@ -379,7 +362,9 @@
                         {item.title}
                       </span>
                       {#if item.badge === "new"}
-                        <Badge size="sm" class="ml-auto group-data-[collapsible=icon]:hidden">New</Badge>
+                        <Badge size="sm" class="ml-auto group-data-[collapsible=icon]:hidden">
+                          New
+                        </Badge>
                       {/if}
                     </a>
                   {/snippet}
@@ -398,10 +383,11 @@
       {#if !langPrefKnown}
         <Sidebar.MenuItem class="group-data-[collapsible=icon]:hidden">
           <LanguageSelector
-            onLanguageChange={user
-              ? (locale: string) =>
-                  updateLanguagePreference({ preferredLanguage: locale })
-              : undefined}
+            onLanguageChange={
+              user
+                ? (locale: string) => updateLanguagePreference({ preferredLanguage: locale })
+                : undefined
+            }
           />
         </Sidebar.MenuItem>
       {/if}

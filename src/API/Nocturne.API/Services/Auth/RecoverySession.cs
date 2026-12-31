@@ -31,19 +31,13 @@ public sealed class RecoverySession(
     ILoginCodeService loginCodes,
     ITenantMemberService tenantMembers,
     IOptions<OidcOptions> oidcOptions,
+    IPendingIdentityLinkRepository identityOffers,
     ILogger<RecoverySession> logger)
 {
     /// <summary>The cookie the session's code is held in.</summary>
     public const string CookieName = ".Nocturne.RecoverySession";
 
     private static readonly IReadOnlyCollection<LoginCodePurpose> Purposes = [LoginCodePurpose.RecoverySession];
-
-    /// <summary>
-    /// Starts a session for <paramref name="subjectId"/> on the request's tenant and hands it to the
-    /// caller (<see cref="IssueAsync"/>, <see cref="Present"/>).
-    /// </summary>
-    public async Task StartAsync(HttpContext http, Guid subjectId, CancellationToken ct) =>
-        Present(http, await IssueAsync(http, subjectId, ct));
 
     /// <summary>
     /// Writes a session for <paramref name="subjectId"/> on the request's tenant and returns its
@@ -60,6 +54,22 @@ public sealed class RecoverySession(
             http.GetClientAddress(), http.Request.Headers.UserAgent.ToString(),
             AuthAuditActor.From(http.GetAuthContext()), ct);
         return issued.Code;
+    }
+
+    /// <summary>
+    /// <see cref="IssueAsync"/> for a session bought with a code that <paramref name="spend"/> spends on the
+    /// session's own unit, first: one commit spends the code and stores the session, or neither
+    /// (<see cref="ILoginCodeService.IssueJudgedAsync"/>). Null when it answers false.
+    /// </summary>
+    public async Task<string?> IssueSpendingAsync(
+        HttpContext http, Guid subjectId, Func<DbUnitOfWork, CancellationToken, Task<bool>> spend, CancellationToken ct)
+    {
+        await using var unit = await DbUnitOfWork.OpenAsync(contexts, ct);
+        var issued = await loginCodes.IssueJudgedAsync(
+            unit.Context, subjectId, LoginCodePurpose.RecoverySession, token => spend(unit, token),
+            http.GetClientAddress(), http.Request.Headers.UserAgent.ToString(),
+            AuthAuditActor.From(http.GetAuthContext()), ct);
+        return issued?.Code;
     }
 
     /// <summary>Hands the session <paramref name="code"/> names to the caller in its cookie.</summary>
@@ -126,6 +136,7 @@ public sealed class RecoverySession(
             return RecoveryEnrolment<T>.NoSession;
 
         await EndAsync(http, spent.SubjectId, ct);
+        await DropIdentityOffersAsync(spent.SubjectId);
         return new RecoveryEnrolment<T>(RecoveryEnrolmentState.Enrolled, spent.SubjectId, outcome);
     }
 
@@ -147,6 +158,23 @@ public sealed class RecoverySession(
         catch (Exception ex) when (StoreFailure.Is(ex))
         {
             logger.LogWarning(ex, "Could not void outstanding recovery codes for {SubjectId}", subjectId);
+        }
+    }
+
+    /// <summary>
+    /// Ends the provider identities offered to a recovered account: one made before the recovery may
+    /// be the work of whoever it was recovered from. The enrolment exists whatever happens here, so a
+    /// store failure is logged rather than thrown; an offer left standing still needs its owner's answer.
+    /// </summary>
+    private async Task DropIdentityOffersAsync(Guid subjectId)
+    {
+        try
+        {
+            await identityOffers.DeleteForSubjectAsync(subjectId, CancellationToken.None);
+        }
+        catch (Exception ex) when (StoreFailure.Is(ex))
+        {
+            logger.LogWarning(ex, "Could not end the identities offered to {SubjectId}", subjectId);
         }
     }
 

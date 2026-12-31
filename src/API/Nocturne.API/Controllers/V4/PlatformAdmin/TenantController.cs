@@ -1,10 +1,14 @@
+using System.Diagnostics;
+using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using OpenApi.Remote.Attributes;
+using Nocturne.API.Attributes;
 using Nocturne.API.Authorization;
 using Nocturne.API.Controllers.V4.Base;
 using Nocturne.API.Services.Auth;
 using Nocturne.API.Services.Identity;
+using Nocturne.API.Services.Relay;
 using Nocturne.Core.Contracts.Auth;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Models.Authorization;
@@ -72,6 +76,9 @@ public class TenantController : ControllerBase
     public async Task<IActionResult> Create(
         [FromBody] CreateTenantRequest request, CancellationToken ct)
     {
+        if (await HttpContext.IsCallerSubjectInactiveAsync(ct))
+            return Challenge();
+
         var authContext = HttpContext.GetAuthContext();
         var tenant = authContext?.SubjectId is { } creatorId
             ? await _tenantService.CreateAsync(request.Slug, request.DisplayName, creatorId, ct)
@@ -108,9 +115,17 @@ public class TenantController : ControllerBase
         if (!await IsCallerTenantOwnerAsync(id, ct))
             return Forbid();
 
-        return await _tenantService.AddMemberAsync(id, request.SubjectId, request.RoleIds, request.DirectPermissions, ct: ct)
-            ? NoContent()
-            : Problem(detail: "The subject is already a member.", statusCode: 409, title: "Conflict");
+        try
+        {
+            return await _tenantService.AddMemberAsync(
+                    id, request.SubjectId, request.RoleIds, CallerAsOwner(), request.DirectPermissions, ct: ct)
+                ? NoContent()
+                : Problem(detail: "The subject is already a member.", statusCode: 409, title: "Conflict");
+        }
+        catch (CallerAccessLoweredException)
+        {
+            return Forbid();
+        }
     }
 
     /// <inheritdoc cref="ITenantService.RemoveMemberAsync"/>
@@ -125,14 +140,23 @@ public class TenantController : ControllerBase
         if (!await IsCallerTenantOwnerAsync(id, ct))
             return Forbid();
 
-        var result = await _tenantService.RemoveMemberAsync(id, subjectId, ct);
+        // An owner may remove any member, so nothing about the member bounds them.
+        MemberRemovalResult result;
+        try
+        {
+            result = await _tenantService.RemoveMemberAsync(id, subjectId, allows: null, CallerAsOwner(), ct);
+        }
+        catch (CallerAccessLoweredException)
+        {
+            return Forbid();
+        }
+
         if (result.AccessFromTeam)
             return this.ProblemWithCode(MemberAccessFromTeam.Code, MemberAccessFromTeam.Detail, StatusCodes.Status409Conflict);
 
         return result.Ok
             ? NoContent()
-            : Problem(
-                detail: result.ErrorDescription, statusCode: 400, title: result.ErrorDescription);
+            : this.BadRequestProblem(result.ErrorDescription, title: result.ErrorDescription);
     }
 
     [HttpDelete("{id:guid}")]
@@ -163,10 +187,10 @@ public class TenantController : ControllerBase
     [HttpPost("provision")]
     [RemoteCommand(Invalidates = ["GetAll"])]
     [ProducesResponseType(typeof(ProvisionResult), StatusCodes.Status201Created)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Provision(
-        [FromBody] ProvisionRequest request, CancellationToken ct)
+        [FromBody] ProvisionRequest request, [FromServices] IRelaySignIn relaySignIn, CancellationToken ct)
     {
         if (await HttpContext.IsCallerSubjectInactiveAsync(ct))
             return Challenge();
@@ -176,30 +200,28 @@ public class TenantController : ControllerBase
         if (request.Credential is not null && request.OidcIdentity is not null)
             return this.BadRequestProblem("Provide either Credential or OidcIdentity, not both");
 
-        try
-        {
-            var result = await _tenantService.ProvisionWithOwnerAsync(
-                request.Slug,
-                request.DisplayName,
-                request.OwnerUsername,
-                request.OwnerEmail,
-                request.Credential,
-                request.OidcIdentity,
-                ct);
+        // An owner keeps a way in that outlasts the relay, and a relay identity is the relay's
+        // pairwise subject, which only a sign-in through the relay can prove.
+        if (request.OidcIdentity is { } identity
+            && OidcIssuer.Stored(identity.Issuer) == OidcIssuer.Stored(relaySignIn.Issuer))
+            return this.BadRequestProblem("The owner of a provisioned site cannot sign in through Nocturne Relay.");
 
-            return StatusCode(StatusCodes.Status201Created, result);
-        }
-        catch (ProvisionConflictException ex)
-        {
-            return Problem(detail: ex.Message, statusCode: 409, title: "Conflict");
-        }
+        var result = await _tenantService.ProvisionWithOwnerAsync(
+            request.Slug,
+            request.DisplayName,
+            request.OwnerUsername,
+            request.OwnerEmail,
+            request.Credential,
+            request.OidcIdentity,
+            ct);
+
+        return StatusCode(StatusCodes.Status201Created, result);
     }
 
     // ── Credential management (admin proxy for account portal) ──────────
 
     /// <summary>Lists passkey credentials and OIDC identities for a member subject.</summary>
     [HttpGet("{id:guid}/members/{subjectId:guid}/credentials")]
-    [RemoteQuery]
     [ProducesResponseType(typeof(SubjectCredentialsDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> GetMemberCredentials(
@@ -221,11 +243,13 @@ public class TenantController : ControllerBase
 
     /// <summary>
     /// Attaches an OIDC identity to a member subject. Returns 404 for a subject whose account is on
-    /// another server, which holds no way to sign in here.
+    /// another server, which holds no way to sign in here, and 400 when the provider id names no
+    /// provider or the issuer is not that provider's.
     /// </summary>
     [HttpPost("{id:guid}/members/{subjectId:guid}/credentials/oidc")]
-    [RemoteCommand(Invalidates = ["GetMemberCredentials"])]
+    [RemoteCommand]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> AttachOidcIdentity(
@@ -233,26 +257,38 @@ public class TenantController : ControllerBase
         [FromBody] AdminAttachOidcRequest request,
         [FromServices] ISubjectService subjectService,
         [FromServices] ISubjectRepository subjects,
+        [FromServices] IOidcProviderService providers,
         CancellationToken ct)
     {
+        if (await HttpContext.IsCallerSubjectInactiveAsync(ct))
+            return Challenge();
+
         if (!await IsCallerTenantOwnerAsync(id, ct))
             return Forbid();
 
         if (await subjects.GetSignInStateAsync(subjectId, ct) is not { } state || !AccountOfThisServer.Is(state.Kind))
             return NotFound();
 
+        // A relay identity is the relay's pairwise subject, which only a sign-in through the relay can prove.
+        if (await providers.GetProviderByIdAsync(request.ProviderId) is not { IsNocturneRelay: false } provider)
+            return this.ProblemWithCode(
+                AdminOidcAttachProblemCodes.UnknownProvider, "No sign-in provider has this id.", StatusCodes.Status400BadRequest);
+
+        if (OidcIssuer.Stored(provider.IssuerUrl) != OidcIssuer.Stored(request.Issuer))
+            return this.ProblemWithCode(
+                AdminOidcAttachProblemCodes.IssuerMismatch, "The issuer is not the issuer of this provider.", StatusCodes.Status400BadRequest);
+
         var (outcome, _) = await subjectService.AttachOidcIdentityAsync(
-            subjectId, request.ProviderId, request.OidcSubjectId, request.Issuer, request.Email, emailVerified: false);
+            subjectId, request.ProviderId, request.OidcSubjectId, request.Issuer, request.Email, emailVerified: false,
+            audit: new OidcLinkAudit(TenantId: id));
 
         return outcome switch
         {
             OidcLinkOutcome.Created => NoContent(),
             OidcLinkOutcome.AlreadyLinkedToSelf => NoContent(),
             // An external client branches on this code.
-            OidcLinkOutcome.AlreadyLinkedToOther => Problem(
-                detail: "This provider account is already linked to another Nocturne user.",
-                statusCode: 400,
-                title: "Bad Request",
+            OidcLinkOutcome.AlreadyLinkedToOther => this.BadRequestProblem(
+                "This provider account is already linked to another Nocturne user.",
                 extensions: new Dictionary<string, object?> { ["error"] = nameof(OidcLinkOutcome.AlreadyLinkedToOther) }),
             _ => throw new InvalidOperationException($"Unexpected OidcLinkOutcome: {outcome}"),
         };
@@ -260,7 +296,7 @@ public class TenantController : ControllerBase
 
     /// <summary>Removes a passkey credential from a member subject.</summary>
     [HttpDelete("{id:guid}/members/{subjectId:guid}/credentials/passkey/{credentialId:guid}")]
-    [RemoteCommand(Invalidates = ["GetMemberCredentials"])]
+    [RemoteCommand]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -270,16 +306,19 @@ public class TenantController : ControllerBase
         [FromServices] ISubjectService subjectService,
         CancellationToken ct)
     {
+        if (await HttpContext.IsCallerSubjectInactiveAsync(ct))
+            return Challenge();
+
         if (!await IsCallerTenantOwnerAsync(id, ct))
             return Forbid();
 
-        var result = await subjectService.TryRemovePasskeyCredentialAsync(subjectId, credentialId);
+        var result = await subjectService.TryRemovePasskeyCredentialAsync(subjectId, credentialId, auditTenantId: id);
         return result == FactorRemovalResult.Removed ? NoContent() : this.FactorRemovalRefusal(result, "Passkey");
     }
 
     /// <summary>Removes an OIDC identity from a member subject.</summary>
     [HttpDelete("{id:guid}/members/{subjectId:guid}/credentials/oidc/{identityId:guid}")]
-    [RemoteCommand(Invalidates = ["GetMemberCredentials"])]
+    [RemoteCommand]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -289,10 +328,13 @@ public class TenantController : ControllerBase
         [FromServices] ISubjectService subjectService,
         CancellationToken ct)
     {
+        if (await HttpContext.IsCallerSubjectInactiveAsync(ct))
+            return Challenge();
+
         if (!await IsCallerTenantOwnerAsync(id, ct))
             return Forbid();
 
-        var result = await subjectService.TryRemoveOidcIdentityAsync(subjectId, identityId);
+        var result = await subjectService.TryRemoveOidcIdentityAsync(subjectId, identityId, auditTenantId: id);
         return result == FactorRemovalResult.Removed ? NoContent() : this.FactorRemovalRefusal(result, "OIDC identity");
     }
 
@@ -385,6 +427,9 @@ public class TenantController : ControllerBase
         [FromServices] ITenantMemberService tenantMembers,
         CancellationToken ct)
     {
+        if (await HttpContext.IsCallerSubjectInactiveAsync(ct))
+            return Challenge();
+
         if (!await IsCallerTenantOwnerAsync(id, ct))
             return Forbid();
 
@@ -404,15 +449,83 @@ public class TenantController : ControllerBase
                 return Ok(new EmailConfirmedDto(confirmed.At));
             case EmailConfirmation.NotFound:
                 return NotFound();
+            case EmailConfirmation.Contended:
+                return AddressContended();
             default:
-                // An external client branches on this code.
-                return Problem(
-                    detail: "The address named is not the address on this account.",
-                    statusCode: 409,
-                    title: "Conflict",
-                    extensions: new Dictionary<string, object?> { ["error"] = nameof(EmailConfirmation.AddressMismatch) });
+                return EmailConflict(
+                    nameof(EmailConfirmation.AddressMismatch), "The address named is not the address on this account.");
         }
     }
+
+    /// <summary>
+    /// Sets the address a member holds, confirmed, replacing any address on the account, confirmed or
+    /// not. Only the instance key may call it: a confirmed address receives recovery links. For an
+    /// operator that has proved the person controls the new inbox. Setting the address already held
+    /// and confirmed answers the same and keeps the first time. Nocturne sends nothing to either
+    /// address, so an operator that replaces an address tells the old one itself; nor is the write
+    /// sent back on <see cref="Nocturne.API.Configuration.OperatorConfiguration.EmailConfirmedWebhookUrl"/>.
+    /// </summary>
+    /// <remarks>
+    /// Returns 400 when <see cref="AdminSetEmailRequest.Email"/> is not one bare address (model
+    /// validation, before the action runs), and 404 when the subject is not a live member of the
+    /// tenant, whether or not they ever were one. 409 <c>RemoteAccount</c> when the account is another
+    /// server's and cannot hold an address here, which asking again does not change, and 409
+    /// <c>AddressContended</c> when its address changed twice while this ran, which asking again may
+    /// get past. A write that changed the account is audited, with whether it replaced a confirmed
+    /// address.
+    /// </remarks>
+    [HttpPut("{id:guid}/members/{subjectId:guid}/email")]
+    [RequireInstanceKeyAuth]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [ProducesResponseType(typeof(EmailConfirmedDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> SetMemberEmail(
+        Guid id, Guid subjectId,
+        [FromBody] AdminSetEmailRequest request,
+        [FromServices] ISubjectService subjectService,
+        [FromServices] IAuthAuditService auditService,
+        [FromServices] ITenantMemberService tenantMembers,
+        CancellationToken ct)
+    {
+        if (!await tenantMembers.IsMemberAsync(subjectId, id, ct))
+            return NotFound();
+
+        switch (await subjectService.SetEmailForOperatorAsync(subjectId, request.Email!))
+        {
+            case EmailConfirmation.Confirmed confirmed:
+                if (confirmed.JustNow)
+                    await auditService.LogAsync(
+                        AuthAuditEventType.EmailSetByOperator, subjectId, success: true,
+                        ipAddress: HttpContext.GetClientAddress(),
+                        userAgent: Request.Headers.UserAgent.ToString(),
+                        detailsJson: JsonSerializer.Serialize(new { replacedConfirmed = confirmed.ReplacedConfirmed }),
+                        actor: AuthAuditActor.From(HttpContext.GetAuthContext()),
+                        tenantId: id);
+                return Ok(new EmailConfirmedDto(confirmed.At));
+            case EmailConfirmation.NotFound:
+                return NotFound();
+            case EmailConfirmation.Contended:
+                return AddressContended();
+            case EmailConfirmation.RemoteAccount:
+                return EmailConflict(
+                    nameof(EmailConfirmation.RemoteAccount), "The account belongs to another server and holds no address here.");
+            default:
+                throw new UnreachableException("Replacing any address never answers a mismatch.");
+        }
+    }
+
+    private ObjectResult AddressContended() => EmailConflict(
+        "AddressContended", "The account's address changed while this ran. Ask again.");
+
+    // An external client branches on the code.
+    private ObjectResult EmailConflict(string code, string detail) => Problem(
+        detail: detail,
+        statusCode: StatusCodes.Status409Conflict,
+        title: "Conflict",
+        extensions: new Dictionary<string, object?> { ["error"] = code });
 
     /// <param name="id">The tenant the member belongs to; the caller must own it.</param>
     /// <param name="subjectId">The member the code is issued for.</param>
@@ -475,6 +588,17 @@ public class TenantController : ControllerBase
 
         return await _tenantService.IsOwnerAsync(tenantId, subjectId, ct);
     }
+
+    /// <summary>
+    /// The owner <see cref="IsCallerTenantOwnerAsync"/> let through, for a write to read again under its locks; null
+    /// for the instance key. Full access in the direct reason is enough there, which is what the owner role gives.
+    /// </summary>
+    private CallerStanding? CallerAsOwner() =>
+        HttpContext.GetAuthContext() is { SubjectId: { } subjectId, AuthType: not AuthType.InstanceKey }
+            ? new CallerStanding(
+                subjectId, HttpContext.Clock(),
+                held => held.Direct?.EffectivePermissions.Contains(Scope.FullAccess) == true)
+            : null;
 }
 
 public record CreateTenantRequest(string Slug, string DisplayName);
@@ -493,5 +617,21 @@ public record SubjectCredentialsDto(List<PasskeyCredentialDto> Passkeys, List<Oi
 public record PasskeyCredentialDto(Guid Id, string? DisplayName, DateTime CreatedAt);
 public record OidcIdentityDto(Guid Id, string Provider, string? Email);
 public record AdminConfirmEmailRequest(string Email);
+/// <param name="Email">The address to store; one bare address, stored trimmed.</param>
+public record AdminSetEmailRequest(
+    [property: System.ComponentModel.DataAnnotations.Required]
+    [property: Nocturne.API.Attributes.BareEmailAddress]
+    [property: System.ComponentModel.DataAnnotations.StringLength(255)]
+    string? Email);
 public record EmailConfirmedDto(DateTime ConfirmedAt);
 public record AdminAttachOidcRequest(Guid ProviderId, string OidcSubjectId, string Issuer, string? Email);
+
+/// <summary>The codes <see cref="TenantController.AttachOidcIdentity"/> refuses a provider it cannot attach with.</summary>
+public static class AdminOidcAttachProblemCodes
+{
+    /// <summary>The provider id names no provider.</summary>
+    public const string UnknownProvider = "oidc_provider_unknown";
+
+    /// <summary>The issuer is not the provider's.</summary>
+    public const string IssuerMismatch = "oidc_issuer_mismatch";
+}

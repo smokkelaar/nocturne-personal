@@ -21,7 +21,8 @@ vi.mock("#lib/api/generated/teams.generated.remote.js", () => ({
   createTeam: (arg: unknown) => remoteCommand(mocks.createTeam)(arg),
 }));
 
-vi.mock("$app/navigation", () => ({
+vi.mock("$app/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("$app/navigation")>()),
   goto: (...args: unknown[]) => mocks.goto(...args),
 }));
 
@@ -44,7 +45,7 @@ describe("teams page", () => {
   });
 
   it("lists each team as a link to its page, with the part the person has in it", async () => {
-    render(TeamsPage);
+    await render(TeamsPage);
 
     const link = page.getByRole("link", { name: /Clinic/ });
     await expect.element(link).toHaveAttribute("href", `/people/teams/${teamId}`);
@@ -53,7 +54,7 @@ describe("teams page", () => {
 
   it("lists a team the person is staff of, with the staff badge", async () => {
     mocks.teams = { items: [{ id: teamId, name: "Clinic", kind: "staff" }], canCreate: true };
-    render(TeamsPage);
+    await render(TeamsPage);
 
     await expect
       .element(page.getByRole("link", { name: /Clinic/ }))
@@ -64,7 +65,7 @@ describe("teams page", () => {
 
   it("shows the kind the API sends, not a fixed one", async () => {
     mocks.teams = { items: [{ id: teamId, name: "Clinic", kind: "other" }], canCreate: true };
-    render(TeamsPage);
+    await render(TeamsPage);
 
     await expect.element(page.getByText("Member", { exact: true })).toBeVisible();
     expect(page.getByText("Manager", { exact: true }).elements()).toHaveLength(0);
@@ -72,7 +73,7 @@ describe("teams page", () => {
 
   it("shows one sentence, and asks the API for nothing, for the demo visitor", async () => {
     pageState.data = { refusedAsDemoSubject: true };
-    render(TeamsPage);
+    await render(TeamsPage);
 
     await expect.element(page.getByText("Teams are not available in the demo.")).toBeVisible();
     expect(mocks.getMyTeams).not.toHaveBeenCalled();
@@ -86,7 +87,7 @@ describe("teams page", () => {
       demoPersona: "clinic",
     };
     mocks.teams = { items: [{ id: teamId, name: "Clinic", kind: "staff" }], canCreate: false };
-    render(TeamsPage);
+    await render(TeamsPage);
 
     await expect
       .element(page.getByRole("link", { name: /Clinic/ }))
@@ -95,21 +96,25 @@ describe("teams page", () => {
 
   it("says so when the person is in no team", async () => {
     mocks.teams = { items: [], canCreate: true };
-    render(TeamsPage);
+    await render(TeamsPage);
 
-    await expect.element(page.getByRole("heading", { name: "You are not a member of a team" })).toBeVisible();
+    await expect
+      .element(page.getByRole("heading", { name: "You are not a member of a team" }))
+      .toBeVisible();
   });
 
   it("opens the create form from the empty state", async () => {
     mocks.teams = { items: [], canCreate: true };
-    render(TeamsPage);
+    await render(TeamsPage);
 
     await openCreate();
-    expect(page.getByRole("heading", { name: "You are not a member of a team" }).elements()).toHaveLength(0);
+    expect(
+      page.getByRole("heading", { name: "You are not a member of a team" }).elements()
+    ).toHaveLength(0);
   });
 
   it("closes the create form on cancel", async () => {
-    render(TeamsPage);
+    await render(TeamsPage);
 
     await openCreate();
     await page.getByRole("button", { name: "Cancel" }).click();
@@ -119,15 +124,17 @@ describe("teams page", () => {
   });
 
   it("offers the create control when the API says the person can create", async () => {
-    render(TeamsPage);
+    await render(TeamsPage);
 
     await expect.element(page.getByRole("button", { name: "Create team" })).toBeVisible();
-    expect(page.getByText("The operator of this site limits who can create a team.").elements()).toHaveLength(0);
+    expect(
+      page.getByText("The operator of this site limits who can create a team.").elements()
+    ).toHaveLength(0);
   });
 
   it("replaces the create control with the reason when the person cannot create", async () => {
     mocks.teams = { items: [{ id: teamId, name: "Clinic", kind: "manager" }], canCreate: false };
-    render(TeamsPage);
+    await render(TeamsPage);
 
     await expect
       .element(page.getByText("The operator of this site limits who can create a team."))
@@ -137,8 +144,11 @@ describe("teams page", () => {
   });
 
   it("creates a team with the trimmed name and opens it", async () => {
-    mocks.createTeam.mockResolvedValue({ id: "22222222-2222-2222-2222-222222222222", name: "Ward" });
-    render(TeamsPage);
+    mocks.createTeam.mockResolvedValue({
+      id: "22222222-2222-2222-2222-222222222222",
+      name: "Ward",
+    });
+    await render(TeamsPage);
 
     await openCreate();
     const create = page.getByRole("button", { name: "Create team" });
@@ -148,19 +158,21 @@ describe("teams page", () => {
 
     await vi.waitFor(() => expect(mocks.createTeam).toHaveBeenCalledWith({ name: "Ward" }));
     await vi.waitFor(() =>
-      expect(mocks.goto).toHaveBeenCalledWith("/people/teams/22222222-2222-2222-2222-222222222222"),
+      expect(mocks.goto).toHaveBeenCalledWith("/people/teams/22222222-2222-2222-2222-222222222222")
     );
   });
 
   it("tells the person to wait when creating is rate limited, and stays on the page", async () => {
     mocks.createTeam.mockImplementation(async () => error(429, "Too many requests"));
-    render(TeamsPage);
+    await render(TeamsPage);
 
     await openCreate();
     await page.getByLabelText("Team name").fill("Ward");
     await page.getByRole("button", { name: "Create team" }).click();
 
-    await expect.element(page.getByText("Wait a few minutes and try again.", { exact: false })).toBeVisible();
+    await expect
+      .element(page.getByText("Wait a few minutes and try again.", { exact: false }))
+      .toBeVisible();
     expect(mocks.goto).not.toHaveBeenCalled();
   });
 
@@ -169,7 +181,7 @@ describe("teams page", () => {
       status: 400,
       body: { message: "English detail", code: "team_name_invalid" },
     });
-    render(TeamsPage);
+    await render(TeamsPage);
 
     await openCreate();
     await page.getByLabelText("Team name").fill("Ward");

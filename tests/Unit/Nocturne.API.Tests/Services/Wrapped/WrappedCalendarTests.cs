@@ -27,37 +27,38 @@ public class WrappedCalendarTests
     }
 
     [Fact]
-    public void TheFirstOfDecemberOpensTheYearToDate()
+    public void TheFirstOfDecemberOpensThePeriodThatEndedTheDayBefore()
     {
         var opening = OpeningAt("2026-11-30T13:30:00Z", Sydney);
 
         opening.Open.Should().BeTrue();
-        opening.Final.Should().BeFalse();
         opening.Year.Should().Be(2026);
-        opening.From.Should().Be(new DateOnly(2026, 1, 1));
-        opening.To.Should().Be(new DateOnly(2026, 12, 1));
+        opening.From.Should().Be(new DateOnly(2025, 12, 1));
+        opening.To.Should().Be(new DateOnly(2026, 11, 30));
+    }
+
+    [Theory]
+    [InlineData("2026-12-14T00:00:00Z")]
+    [InlineData("2026-12-31T12:30:00Z")]
+    [InlineData("2026-12-31T13:30:00Z")]
+    [InlineData("2027-01-20T00:00:00Z")]
+    public void EveryDayTheStoryIsOpenCoversTheSameDates(string utc)
+    {
+        var opening = OpeningAt(utc, Sydney);
+
+        opening.Open.Should().BeTrue();
+        opening.Year.Should().Be(2026);
+        opening.From.Should().Be(new DateOnly(2025, 12, 1));
+        opening.To.Should().Be(new DateOnly(2026, 11, 30));
     }
 
     [Fact]
-    public void TheThirtyFirstOfDecemberIsStillTheYearToDate()
+    public void ThePeriodHoldsTwentyNinthFebruaryInALeapYear()
     {
-        var opening = OpeningAt("2026-12-31T12:30:00Z", Sydney);
-
-        opening.Open.Should().BeTrue();
-        opening.Final.Should().BeFalse();
-        opening.To.Should().Be(new DateOnly(2026, 12, 31));
-    }
-
-    [Fact]
-    public void TheFirstOfJanuaryMakesThePreviousYearFinal()
-    {
-        var opening = OpeningAt("2026-12-31T13:30:00Z", Sydney);
-
-        opening.Open.Should().BeTrue();
-        opening.Final.Should().BeTrue();
-        opening.Year.Should().Be(2026);
-        opening.From.Should().Be(new DateOnly(2026, 1, 1));
-        opening.To.Should().Be(new DateOnly(2026, 12, 31));
+        WrappedPeriod.FirstDay(2028).Should().Be(new DateOnly(2027, 12, 1));
+        WrappedPeriod.LastDay(2028).Should().Be(new DateOnly(2028, 11, 30));
+        (WrappedPeriod.LastDay(2028).DayNumber - WrappedPeriod.FirstDay(2028).DayNumber + 1).Should().Be(366);
+        (WrappedPeriod.LastDay(2026).DayNumber - WrappedPeriod.FirstDay(2026).DayNumber + 1).Should().Be(365);
     }
 
     [Fact]
@@ -66,7 +67,6 @@ public class WrappedCalendarTests
         var opening = OpeningAt("2027-01-31T12:30:00Z", Sydney);
 
         opening.Open.Should().BeTrue();
-        opening.Final.Should().BeTrue();
         opening.Year.Should().Be(2026);
     }
 
@@ -90,24 +90,13 @@ public class WrappedCalendarTests
     }
 
     [Fact]
-    public void AFinalYearReadsFromLocalMidnightToLocalMidnight()
+    public void TheStoryReadsFromLocalMidnightToLocalMidnight()
     {
-        var opening = WrappedCalendar.On(new DateOnly(2027, 1, 10));
-
-        var (from, to) = opening.Instants(Sydney, new DateTime(2027, 1, 10, 0, 0, 0, DateTimeKind.Utc));
-
-        from.Should().Be(new DateTime(2025, 12, 31, 13, 0, 0, DateTimeKind.Utc));
-        to.Should().Be(new DateTime(2026, 12, 31, 13, 0, 0, DateTimeKind.Utc));
-    }
-
-    [Fact]
-    public void AYearToDateReadsToNow()
-    {
-        var now = new DateTime(2026, 12, 3, 2, 0, 0, DateTimeKind.Utc);
         var opening = WrappedCalendar.On(new DateOnly(2026, 12, 3));
 
-        var (_, to) = opening.Instants(Sydney, now);
+        var (from, to) = opening.Instants(Sydney);
 
-        to.Should().Be(now);
+        from.Should().Be(new DateTime(2025, 11, 30, 13, 0, 0, DateTimeKind.Utc));
+        to.Should().Be(new DateTime(2026, 11, 30, 13, 0, 0, DateTimeKind.Utc));
     }
 }

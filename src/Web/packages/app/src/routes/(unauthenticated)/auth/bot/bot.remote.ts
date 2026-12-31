@@ -1,17 +1,18 @@
 /**
  * Remote functions for the bot authorize flow.
  *
- * Only contains server-side logic that can't be covered by the generated
- * chatidentities remote functions (process.env access, apex detection).
- * For API calls, use #lib/api/generated/chatIdentities.generated.remote.ts.
+ * Only contains server-side logic that can't be covered by the generated chatidentities remote
+ * functions (process.env access, apex detection). For API calls, use
+ * #lib/api/generated/chatIdentities.generated.remote.ts.
  */
 import { getRequestEvent, query } from "$app/server";
 import { getOriginalHost } from "#lib/server/request-host.js";
+import { baseDomainMissing, instanceNameInvalid } from "#lib/api/sign-in-messages.svelte.js";
 import { z } from "zod";
 
 /**
- * Get the bot authorize page context — detects whether we're on the apex
- * domain (slug-prompt mode) or a tenant subdomain.
+ * Get the bot authorize page context — detects whether we're on the apex domain (slug-prompt mode)
+ * or a tenant subdomain.
  */
 export const getBotAuthorizeContext = query(async () => {
   const { request, locals } = getRequestEvent();
@@ -37,8 +38,8 @@ export const getBotAuthorizeContext = query(async () => {
 });
 
 /**
- * Build the redirect URL for the slug-prompt flow.
- * Needs process.env.BASE_DOMAIN which is server-only.
+ * Build the redirect URL for the slug-prompt flow. Needs process.env.BASE_DOMAIN which is
+ * server-only.
  */
 export const buildTenantRedirectUrl = query(
   z.object({
@@ -49,12 +50,12 @@ export const buildTenantRedirectUrl = query(
     const trimmedSlug = slug.trim().toLowerCase();
 
     if (!trimmedSlug || !/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]?$/.test(trimmedSlug)) {
-      return { error: "Please enter a valid instance slug (letters, digits, hyphens)." };
+      return { error: instanceNameInvalid() };
     }
 
     const baseDomain = process.env.BASE_DOMAIN;
     if (!baseDomain) {
-      return { error: "Server misconfigured: BASE_DOMAIN not set." };
+      return { error: baseDomainMissing() };
     }
 
     return {

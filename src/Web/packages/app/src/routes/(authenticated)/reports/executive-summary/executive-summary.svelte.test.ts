@@ -1,3 +1,4 @@
+import { contextQuery } from "#lib/test-stubs/remote-resource.js";
 import { render } from "vitest-browser-svelte";
 import { page } from "vitest/browser";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -12,29 +13,40 @@ const report = vi.hoisted(() => ({
   thresholds: { veryLow: 54, low: 63, targetBottom: 63, targetTop: 140, high: 140, veryHigh: 250 },
 }));
 
-vi.mock("#lib/api/reports.remote.js", () => ({ getReadingCount: vi.fn(), getReportsAnalysis: vi.fn() }));
+vi.mock("#lib/api/reports.remote.js", () => ({
+  getReadingCount: vi.fn(),
+  getReportRange: vi.fn(),
+}));
 vi.mock("#lib/hooks/date-params.svelte.js", () => ({
   requireDateParamsContext: () => ({ dateRangeInput: {} }),
 }));
 vi.mock("#lib/hooks/resource-context.svelte.js", () => ({
   useResourceContext: () => {},
-  contextResource: () => ({
-    date: { dayCount: 14 },
-    current: {
-      readingCount: 0,
-      timeZoneUnavailableReason: report.reason,
-      analysis: {
-        reliability: { meetsReliabilityCriteria: false, daysOfData: 3, recommendedMinimumDays: 14 },
-        basicStats: { mean: 154 },
-        glycemicVariability: report.variability,
-        clinicalAssessment: { cvAssessment: { status: report.cvStatus } },
-        timeInRange: {
-          thresholds: report.thresholds,
-          percentages: { target: 70, low: 3, veryLow: 1, belowRange: 4, aboveRange: 26 },
+  contextResource: () =>
+    contextQuery(
+      () => ({
+        readingCount: 0,
+        timeZoneUnavailableReason: report.reason,
+        analysis: {
+          reliability: {
+            meetsReliabilityCriteria: false,
+            daysOfData: 3,
+            recommendedMinimumDays: 14,
+          },
+          basicStats: { mean: 154 },
+          glycemicVariability: report.variability,
+          clinicalAssessment: {
+            cvAssessment: { status: report.cvStatus },
+            targets: { targetTIR: 70, maxTBR: 4, maxTAR: 25 },
+          },
+          timeInRange: {
+            thresholds: report.thresholds,
+            percentages: { target: 70, low: 3, veryLow: 1, belowRange: 4, aboveRange: 26 },
+          },
         },
-      },
-    },
-  }),
+      }),
+      { date: { dayCount: 14 } }
+    ),
 }));
 
 import ExecutiveSummary from "./+page.svelte";
@@ -56,20 +68,12 @@ beforeEach(() => {
 
 it("names the consensus target range and the edges the API measured", async () => {
   applyPreferences({ glucoseUnits: "mg/dl" });
-  render(ExecutiveSummary);
+  await render(ExecutiveSummary);
   await expect
-    .element(
-      page.getByText(
-        "Percentage of time in the consensus target range (63–140 mg/dL)"
-      )
-    )
+    .element(page.getByText("Percentage of time in the consensus target range (63–140 mg/dL)"))
     .toBeVisible();
-  await expect
-    .element(page.getByText("Time spent below 63 mg/dL (target: <4%)"))
-    .toBeVisible();
-  await expect
-    .element(page.getByText("Time spent above 140 mg/dL (target: <25%)"))
-    .toBeVisible();
+  await expect.element(page.getByText("Time spent below 63 mg/dL (target: <4%)")).toBeVisible();
+  await expect.element(page.getByText("Time spent above 140 mg/dL (target: <25%)")).toBeVisible();
   await expect.element(page.getByText("Time spent below 63 mg/dL (target: <4%)")).toBeVisible();
   await expect.element(page.getByText("Time spent above 140 mg/dL (target: <25%)")).toBeVisible();
 });
@@ -78,9 +82,11 @@ it.each(["percent", "mmol/mol"] as const)(
   "omits the A1c target when variability is unavailable in %s",
   async (a1cUnits) => {
     applyPreferences({ a1cUnits });
-    render(ExecutiveSummary);
+    await render(ExecutiveSummary);
     await expect.element(page.getByText("No estimate for this window")).toBeVisible();
-    await expect.element(page.getByText(/^Target: <(?:–|7\.00%|53\.0 mmol\/mol)$/)).not.toBeInTheDocument();
+    await expect
+      .element(page.getByText(/^Target: <(?:–|7\.00%|53\.0 mmol\/mol)$/))
+      .not.toBeInTheDocument();
   }
 );
 
@@ -94,7 +100,7 @@ it.each([
     a1cTarget: { percent: 7, mmolMol: 53.00565 },
   };
   applyPreferences({ a1cUnits });
-  render(ExecutiveSummary);
+  await render(ExecutiveSummary);
   await expect.element(page.getByText(target, { exact: true })).toBeVisible();
 });
 
@@ -113,7 +119,7 @@ it.each([
       coefficientOfVariationTarget: 36,
     };
     report.cvStatus = cvMet ? TargetStatus.Met : TargetStatus.NotMet;
-    const { container } = render(ExecutiveSummary);
+    const { container } = await render(ExecutiveSummary);
 
     const a1cCard = cardWith(container, "What is eHbA1c?");
     await expect.element(a1cCard.getByText("6.40%", { exact: true })).toBeVisible();
@@ -128,46 +134,89 @@ it.each([
 );
 
 it.each([
-  { a1cUnits: "percent" as const, shown: "6.99%", target: "Target: below 7.00%", state: "Target met" },
-  { a1cUnits: "mmol/mol" as const, shown: "53.0 mmol/mol", target: "Target: below 53.0 mmol/mol", state: "Target not met" },
-])("judges the eA1c state in the displayed unit ($a1cUnits)", async ({ a1cUnits, shown, target, state }) => {
-  report.variability = {
-    estimatedA1c: 6.99491,
-    estimatedA1cDisplay: { percent: 6.99491, mmolMol: 52.95002 },
-    a1cTarget: { percent: 7, mmolMol: 53.00565 },
-    estimatedA1cMeetsTarget: { percent: true, mmolMol: false },
-  };
-  applyPreferences({ a1cUnits });
-  const { container } = render(ExecutiveSummary);
+  {
+    a1cUnits: "percent" as const,
+    shown: "6.99%",
+    target: "Target: below 7.00%",
+    state: "Target met",
+  },
+  {
+    a1cUnits: "mmol/mol" as const,
+    shown: "53.0 mmol/mol",
+    target: "Target: below 53.0 mmol/mol",
+    state: "Target not met",
+  },
+])(
+  "judges the eA1c state in the displayed unit ($a1cUnits)",
+  async ({ a1cUnits, shown, target, state }) => {
+    report.variability = {
+      estimatedA1c: 6.99491,
+      estimatedA1cDisplay: { percent: 6.99491, mmolMol: 52.95002 },
+      a1cTarget: { percent: 7, mmolMol: 53.00565 },
+      estimatedA1cMeetsTarget: { percent: true, mmolMol: false },
+    };
+    applyPreferences({ a1cUnits });
+    const { container } = await render(ExecutiveSummary);
 
-  const a1cCard = cardWith(container, "What is eHbA1c?");
-  await expect.element(a1cCard.getByText(shown, { exact: true })).toBeVisible();
-  await expect.element(a1cCard.getByText(target, { exact: true })).toBeVisible();
-  await expect.element(a1cCard.getByText(state, { exact: true })).toBeVisible();
-});
+    const a1cCard = cardWith(container, "What is eHbA1c?");
+    await expect.element(a1cCard.getByText(shown, { exact: true })).toBeVisible();
+    await expect.element(a1cCard.getByText(target, { exact: true })).toBeVisible();
+    await expect.element(a1cCard.getByText(state, { exact: true })).toBeVisible();
+  }
+);
 
 it("shows no CV state when the assessment did not assess it", async () => {
   report.variability = { coefficientOfVariation: 31.6, coefficientOfVariationTarget: 36 };
   report.cvStatus = TargetStatus.NotAssessed;
-  const { container } = render(ExecutiveSummary);
+  const { container } = await render(ExecutiveSummary);
   const cvCard = cardWith(container, "Glucose stability");
   await expect.element(cvCard.getByText("32%", { exact: true })).toBeVisible();
   await expect.element(cvCard.getByText(/^Target (not )?met$/)).not.toBeInTheDocument();
 });
 
 it("shows no target state when the variability is unavailable", async () => {
-  render(ExecutiveSummary);
+  await render(ExecutiveSummary);
   await expect.element(page.getByText(/^Target (not )?met$/)).not.toBeInTheDocument();
 });
 
 it("says the days of data are UTC days when range analytics carries a reason", async () => {
   report.reason = TimeZoneUnavailableReason.NotConfigured;
-  render(ExecutiveSummary);
+  await render(ExecutiveSummary);
   await expect.element(page.getByText("Days of data are counted on UTC days.")).toBeVisible();
 });
 
 it("shows the reliability badge without a note when range analytics carries no reason", async () => {
-  render(ExecutiveSummary);
+  await render(ExecutiveSummary);
   await expect.element(page.getByText(/Based on 3 days of data/)).toBeVisible();
-  await expect.element(page.getByText("Days of data are counted on UTC days.")).not.toBeInTheDocument();
+  await expect
+    .element(page.getByText("Days of data are counted on UTC days."))
+    .not.toBeInTheDocument();
+});
+
+it("writes the percentages of the figure strip with the viewer's decimal mark", async () => {
+  applyPreferences({ regionFormat: "de-DE" });
+  try {
+    await render(ExecutiveSummary);
+    await expect.element(page.getByText("4,0", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("26,0", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("4.0", { exact: true })).not.toBeInTheDocument();
+  } finally {
+    applyPreferences({ regionFormat: "" });
+  }
+});
+
+it("shows no CV target when the assessment gave none", async () => {
+  report.variability = { coefficientOfVariation: 31.6 };
+  const { container } = await render(ExecutiveSummary);
+  const cvCard = cardWith(container, "Glucose stability");
+  await expect.element(cvCard.getByText("32%", { exact: true })).toBeVisible();
+  await expect.element(cvCard.getByText(/^Target:/)).not.toBeInTheDocument();
+});
+
+it("shows a dash for a MAGE that the API could not calculate", async () => {
+  applyPreferences({ glucoseUnits: "mg/dl" });
+  report.variability = { coefficientOfVariation: 31.6, meanAmplitudeGlycemicExcursions: undefined };
+  const { container } = await render(ExecutiveSummary);
+  const mage = [...container.querySelectorAll("dt")].find((term) => term.textContent === "MAGE");
+  expect(mage?.nextElementSibling?.textContent?.replace(/\s+/g, " ").trim()).toBe("– mg/dL");
 });

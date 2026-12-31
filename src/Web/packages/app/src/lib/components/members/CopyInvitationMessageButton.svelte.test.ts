@@ -25,7 +25,7 @@ beforeEach(() => {
 
 describe("CopyInvitationMessageButton", () => {
   it("copies a message naming the inviter and carrying the link", async () => {
-    render(CopyInvitationMessageButton, {
+    await render(CopyInvitationMessageButton, {
       props: {
         url: INVITE_URL,
         inviterName: "Alex Carer",
@@ -37,14 +37,12 @@ describe("CopyInvitationMessageButton", () => {
     await vi.waitFor(() => expect(clipboard).toHaveLength(1));
     expect(clipboard[0]).toContain(INVITE_URL);
     expect(clipboard[0]).toMatch(/^Alex Carer has invited you to Nocturne/);
-    await expect
-      .element(page.getByRole("button", { name: "Message copied" }))
-      .toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Message copied" })).toBeVisible();
   });
 
   it("still carries the link when the inviter has no name", async () => {
     // The API sends an empty name, not a missing one, for a subject without a display name.
-    render(CopyInvitationMessageButton, {
+    await render(CopyInvitationMessageButton, {
       props: {
         url: INVITE_URL,
         inviterName: "",
@@ -59,13 +57,11 @@ describe("CopyInvitationMessageButton", () => {
   });
 
   it("does not toast on a successful copy", async () => {
-    render(CopyInvitationMessageButton, { props: { url: INVITE_URL } });
+    await render(CopyInvitationMessageButton, { props: { url: INVITE_URL } });
 
     await page.getByRole("button", { name: "Copy invitation message" }).click();
 
-    await expect
-      .element(page.getByRole("button", { name: "Message copied" }))
-      .toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Message copied" })).toBeVisible();
     expect(toast.error).not.toHaveBeenCalled();
   });
 
@@ -78,7 +74,7 @@ describe("CopyInvitationMessageButton", () => {
         },
       },
     });
-    render(CopyInvitationMessageButton, { props: { url: INVITE_URL } });
+    await render(CopyInvitationMessageButton, { props: { url: INVITE_URL } });
 
     await page.getByRole("button", { name: "Copy invitation message" }).click();
 

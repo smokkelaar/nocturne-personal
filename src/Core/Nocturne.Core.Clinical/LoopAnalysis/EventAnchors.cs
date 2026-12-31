@@ -134,20 +134,20 @@ public static class EventAnchors
     }
 
     /// <summary>
-    /// One anchor per change, at its first record: records within <see cref="SensorSessionMergeMs"/>
+    /// One instant per change, its first record: records within <see cref="SensorSessionMergeMs"/>
     /// of each other, a pod change and its activation say, are one change.
     /// </summary>
-    public static List<EventAnchor> Merged(IEnumerable<long> instants, EventAnchorKind kind)
+    public static List<long> MergedInstants(IEnumerable<long> instants)
     {
-        var anchors = new List<EventAnchor>();
+        var changes = new List<long>();
         long? last = null;
         foreach (var mills in instants.Order())
         {
             if (last is null || mills - last > SensorSessionMergeMs)
-                anchors.Add(new EventAnchor(mills, kind));
+                changes.Add(mills);
             last = mills;
         }
-        return anchors;
+        return changes;
     }
 
     /// <summary>One anchor per new sensor, at the first record of it.</summary>
@@ -221,14 +221,12 @@ public sealed class MealPairing
         if (dose.CorrelationId is { } id && _mealByCorrelation.TryGetValue(id, out var linked))
             return linked;
 
-        int? nearest = null;
-        for (var i = SortedSearch.FirstEndingAfter(Meals, dose.Mills - EventAnchors.BolusAfterMealMs - 1, static m => m.Mills);
-             i < Meals.Count && Meals[i].Mills <= dose.Mills + EventAnchors.BolusBeforeMealMs;
-             i++)
-        {
-            if (nearest is not { } best || Math.Abs(Meals[i].Mills - dose.Mills) < Math.Abs(Meals[best].Mills - dose.Mills))
-                nearest = i;
-        }
-        return nearest;
+        // The nearest meal is one of the two on either side of the dose.
+        var next = SortedSearch.FirstEndingAfter(Meals, dose.Mills - 1, static m => m.Mills);
+        var after = next < Meals.Count ? Meals[next].Mills - dose.Mills : long.MaxValue;
+        var before = next > 0 ? dose.Mills - Meals[next - 1].Mills : long.MaxValue;
+        if (before <= EventAnchors.BolusAfterMealMs && before <= after)
+            return next - 1;
+        return after <= EventAnchors.BolusBeforeMealMs ? next : null;
     }
 }

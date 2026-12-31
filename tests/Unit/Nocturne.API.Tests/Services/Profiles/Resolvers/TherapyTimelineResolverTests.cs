@@ -19,18 +19,21 @@ public sealed class TherapyTimelineResolverTests : IDisposable
     private readonly Mock<ITherapySettingsResolver> _therapySettings = new();
     private readonly Mock<IActiveProfileResolver> _activeProfile = ActiveProfileResolverMock.WithDefault();
     private readonly Mock<ISensitivityScheduleRepository> _sensitivity = new();
+    private readonly Mock<ICarbRatioScheduleRepository> _carbRatio = new();
+    private readonly Mock<ITherapySettingsRepository> _settingsRepo = new();
+    private readonly Mock<IPatientRecordRepository> _patientRecords = new();
     private readonly MemoryCache _cache = new(new MemoryCacheOptions());
     private readonly TherapyTimelineResolver _sut;
 
     public TherapyTimelineResolverTests()
     {
-        _therapySettings.Setup(t => t.HasDataAsync(It.IsAny<CancellationToken>())).ReturnsAsync(false);
         _sut = new TherapyTimelineResolver(
             _therapySettings.Object,
             _activeProfile.Object,
-            Mock.Of<ITherapySettingsRepository>(),
+            _settingsRepo.Object,
+            _patientRecords.Object,
             _sensitivity.Object,
-            Mock.Of<ICarbRatioScheduleRepository>(),
+            _carbRatio.Object,
             new ProfileVersionCache(TestTenantCache.Create(_cache)),
             NullLogger<TherapyTimelineResolver>.Instance);
     }
@@ -67,7 +70,6 @@ public sealed class TherapyTimelineResolverTests : IDisposable
     [Fact]
     public async Task BuildAsync_SplitsWhereANewVersionOfTheProfileTakesEffect_AndReadsEachVersionFromItsStart()
     {
-        _therapySettings.Setup(t => t.HasDataAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
         SetupSpans(new ProfileSpan("Rhys", From, To, null));
         _sensitivity.Setup(r => r.GetByProfileNameAsync("Rhys", It.IsAny<CancellationToken>())).ReturnsAsync(
         [
@@ -78,8 +80,74 @@ public sealed class TherapyTimelineResolverTests : IDisposable
         var timeline = await _sut.BuildAsync(From, To);
 
         timeline.Segments.Select(s => (s.StartMills, s.EndMills)).Should().Equal((From, Middle), (Middle, To));
-        timeline.SnapshotAt(From).SensitivityAt(From).Should().Be(35);
-        timeline.SnapshotAt(Middle).SensitivityAt(Middle).Should().Be(65);
+        timeline.SnapshotAt(From).FindSensitivityAt(From).Should().Be(35);
+        timeline.SnapshotAt(Middle).FindSensitivityAt(Middle).Should().Be(65);
+    }
+
+    [Fact]
+    public async Task BuildAsync_ReadsEachOfSeveralEditsFromItsOwnStart()
+    {
+        const long hour = 3_600_000;
+        SetupSpans(new ProfileSpan("Rhys", From, To, null));
+        _sensitivity.Setup(r => r.GetByProfileNameAsync("Rhys", It.IsAny<CancellationToken>())).ReturnsAsync(
+            [Sensitivity(From + 8 * hour, 65), Sensitivity(From + 4 * hour, 50), Sensitivity(From - 24 * hour, 35)]);
+
+        var timeline = await _sut.BuildAsync(From, To);
+
+        new[] { 1, 5, 9 }.Select(h => timeline.SnapshotAt(From + h * hour).FindSensitivityAt(From + h * hour))
+            .Should().Equal(35, 50, 65);
+    }
+
+    [Fact]
+    public async Task BuildAsync_ReadsANamedProfileUnderTheSwitchInForceAtEachTime_AsThePointResolversDo()
+    {
+        const long hour = 3_600_000;
+        const long start = From + hour;
+        const long end = From + 3 * hour;
+        var switched = new CircadianAdjustment(150, 0);
+        var own = new ProfileActivationSnapshot { Sensitivity = Sensitivity(From, 20).Entries, CarbRatio = CarbRatio(From, 5).Entries };
+        SetupSpans(
+            new ProfileSpan("Default", From, start, null),
+            new ProfileSpan("Default", start, end, switched),
+            new ProfileSpan("Rhys", end, To, null, own));
+        _activeProfile.SetupActiveAt(t => ActiveProfileResolverMock.Active(adjustment: t is >= start and < end ? switched : null));
+        _sensitivity.Setup(r => r.GetByProfileNameAsync("Night", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([Sensitivity(Middle, 75), Sensitivity(From - 24 * hour, 60)]);
+        _carbRatio.Setup(r => r.GetByProfileNameAsync("Night", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([CarbRatio(From - 24 * hour, 12)]);
+        var versions = new ProfileVersionCache(TestTenantCache.Create(_cache));
+        var sensitivityAt = new SensitivityResolver(
+            _sensitivity.Object, _settingsRepo.Object, _patientRecords.Object, _activeProfile.Object, versions,
+            Mock.Of<IProfileActivationResolver>(), TimeProvider.System, NullLogger<SensitivityResolver>.Instance);
+        var carbRatioAt = new CarbRatioResolver(
+            _carbRatio.Object, _settingsRepo.Object, _patientRecords.Object, _activeProfile.Object, versions,
+            NullLogger<CarbRatioResolver>.Instance);
+
+        var timeline = await _sut.BuildAsync(From, To, "Night");
+
+        long[] instants = [From, start - 1, start, end - 1, end, Middle - 1, Middle, To - 1];
+        var points = new List<(double?, double?)>();
+        foreach (var t in instants)
+            points.Add((await sensitivityAt.FindSensitivityAsync(t, "Night"), await carbRatioAt.GetCarbRatioAsync(t, "Night")));
+        points.Should().Equal((60, 12), (60, 12), (40, 8), (40, 8), (60, 12), (60, 12), (75, 12), (75, 12));
+        instants.Select(t => (timeline.SnapshotAt(t).FindSensitivityAt(t), timeline.SnapshotAt(t).CarbRatioAt(t))).Should().Equal(points);
+    }
+
+    [Fact]
+    public async Task BuildAsync_SplitsWhereANewCarbRatioVersionTakesEffect()
+    {
+        SetupSpans(new ProfileSpan("Rhys", From, To, null));
+        _carbRatio.Setup(r => r.GetByProfileNameAsync("Rhys", It.IsAny<CancellationToken>())).ReturnsAsync(
+        [
+            CarbRatio(Middle, 14),
+            CarbRatio(From - 86_400_000, 11),
+        ]);
+
+        var timeline = await _sut.BuildAsync(From, To);
+
+        timeline.Segments.Select(s => (s.StartMills, s.EndMills)).Should().Equal((From, Middle), (Middle, To));
+        timeline.SnapshotAt(From).CarbRatioAt(From).Should().Be(11);
+        timeline.SnapshotAt(Middle).CarbRatioAt(Middle).Should().Be(14);
     }
 
     private static SensitivitySchedule Sensitivity(long fromMills, double value) => new()
@@ -105,18 +173,67 @@ public sealed class TherapyTimelineResolverTests : IDisposable
 
         var snapshot = timeline.SnapshotAt(From);
         snapshot.CcpPercentage.Should().BeNull();
-        snapshot.SensitivityAt(From).Should().Be(55);
+        snapshot.FindSensitivityAt(From).Should().Be(55);
     }
 
     [Fact]
-    public async Task BuildAsync_ReadsAnActivationsOwnDia()
+    public async Task BuildAsync_CutsAnActivationsOwnSchedulesWhereASettingsVersionTakesEffect()
     {
-        _therapySettings.Setup(t => t.GetDIAAsync(It.IsAny<long>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(4);
+        SetupSpans(new ProfileSpan("Rhys", From, To, null, new ProfileActivationSnapshot
+        {
+            Sensitivity = [new ScheduleEntry { Time = "00:00", TimeAsSeconds = 0, Value = 55 }],
+        }));
+        _settingsRepo.Setup(r => r.GetByProfileNameAsync("Rhys", It.IsAny<CancellationToken>())).ReturnsAsync(
+        [
+            new TherapySettings { ProfileName = "Rhys", Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(Middle).UtcDateTime, Timezone = "Etc/GMT-3" },
+            new TherapySettings { ProfileName = "Rhys", Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(From - 86_400_000).UtcDateTime, Timezone = "UTC" },
+        ]);
+
+        var timeline = await _sut.BuildAsync(From, To);
+
+        timeline.Segments.Select(s => (s.StartMills, s.EndMills, s.Snapshot.Timezone?.BaseUtcOffset))
+            .Should().Equal((From, Middle, TimeSpan.Zero), (Middle, To, TimeSpan.FromHours(3)));
+    }
+
+    [Theory]
+    [InlineData(null, "Etc/GMT-3", 3)]
+    [InlineData("Etc/GMT-5", "Etc/GMT-3", 5)]
+    [InlineData(null, null, 1)]
+    public async Task BuildAsync_ReadsThePatientsTimezone_ThenTheActivations_ThenItsOwnProfiles(
+        string? patient, string? activation, int offsetHours)
+    {
+        _patientRecords.Setup(r => r.GetAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new PatientRecord { Timezone = patient });
+        _settingsRepo.Setup(r => r.GetByProfileNameAsync("Rhys", It.IsAny<CancellationToken>())).ReturnsAsync(
+            [new TherapySettings { ProfileName = "Rhys", Timezone = "Etc/GMT-1" }]);
+        SetupSpans(new ProfileSpan("Rhys", From, To, null, new ProfileActivationSnapshot { Timezone = activation }));
+
+        (await _sut.BuildAsync(From, To)).SnapshotAt(From).Timezone!.BaseUtcOffset.Should().Be(TimeSpan.FromHours(offsetHours));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-10)]
+    public async Task BuildAsync_ReadsAStoredPercentageAtOrBelowZeroAsNoAdjustment(int percentage)
+    {
+        SetupSpans(new ProfileSpan(
+            "Rhys", From, To, CircadianAdjustment.Of(new ProfileActivation { Percentage = percentage })));
+        _sensitivity.Setup(r => r.GetByProfileNameAsync("Rhys", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([Sensitivity(From - 86_400_000, 40)]);
+
+        var snapshot = (await _sut.BuildAsync(From, To)).SnapshotAt(From);
+
+        snapshot.CcpPercentage.Should().Be(100);
+        snapshot.FindSensitivityAt(From).Should().Be(40);
+    }
+
+    [Fact]
+    public async Task BuildAsync_ReadsTheDiaOfAnActivationsOwnSchedulesAsTheLookupAtItsStartDoes()
+    {
+        _therapySettings.Setup(t => t.GetDIAAsync(From, null, It.IsAny<CancellationToken>())).ReturnsAsync(7);
+        _therapySettings.Setup(t => t.GetDIAAsync(From, "Rhys", It.IsAny<CancellationToken>())).ReturnsAsync(4);
         SetupSpans(new ProfileSpan("Rhys", From, To, null, new ProfileActivationSnapshot
         {
             Basal = [new ScheduleEntry { Time = "00:00", TimeAsSeconds = 0, Value = 1.1 }],
-            Insulin = new TreatmentInsulinContext { InsulinName = "Fiasp", Dia = 7, Peak = 55 },
         }));
 
         var timeline = await _sut.BuildAsync(From, To);
@@ -137,23 +254,6 @@ public sealed class TherapyTimelineResolverTests : IDisposable
     }
 
     [Fact]
-    public async Task BuildAsync_ReadsAnActivationsOwnDia_WhenItsInsulinCarriesNone()
-    {
-        _therapySettings.Setup(t => t.GetDIAAsync(It.IsAny<long>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(4);
-        SetupSpans(new ProfileSpan("Rhys", From, To, null, new ProfileActivationSnapshot
-        {
-            Basal = [new ScheduleEntry { Time = "00:00", TimeAsSeconds = 0, Value = 1.1 }],
-            Dia = 6,
-            Insulin = new TreatmentInsulinContext { InsulinName = "Fiasp", Dia = 0, Peak = 55 },
-        }));
-
-        var timeline = await _sut.BuildAsync(From, To);
-
-        timeline.SnapshotAt(From).Dia.Should().Be(6);
-    }
-
-    [Fact]
     public async Task BuildAsync_WithNoTherapySettings_HasNoCarbRatioAndNoAbsorptionRate()
     {
         SetupSpans(new ProfileSpan("Rhys", From, To, null));
@@ -165,14 +265,16 @@ public sealed class TherapyTimelineResolverTests : IDisposable
     }
 
     [Fact]
-    public async Task BuildAsync_WithTherapySettingsThatSetNoAbsorptionRate_HasNone()
+    public async Task BuildAsync_WithNoTherapySettings_UsesTheTenantsOwnAbsorptionRate()
     {
-        _therapySettings.Setup(t => t.HasDataAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        _therapySettings
+            .Setup(t => t.GetCarbAbsorptionRateAsync(It.IsAny<long>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(25);
         SetupSpans(new ProfileSpan("Rhys", From, To, null));
 
         var timeline = await _sut.BuildAsync(From, To);
 
-        timeline.SnapshotAt(From).CarbsPerHour.Should().BeNull();
+        timeline.SnapshotAt(From).CarbsPerHour.Should().Be(25);
     }
 
     [Fact]
@@ -192,4 +294,81 @@ public sealed class TherapyTimelineResolverTests : IDisposable
         timeline.SnapshotAt(From).CarbsPerHour.Should().Be(35);
         timeline.SnapshotAt(From).CarbRatioAt(From).Should().Be(9);
     }
+
+    [Fact]
+    public async Task BuildAsync_AnActivationThatSetsNoAbsorptionRate_ReadsTheStoredRate()
+    {
+        _therapySettings
+            .Setup(t => t.GetCarbAbsorptionRateAsync(It.IsAny<long>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(25);
+        SetupSpans(new ProfileSpan("Rhys", From, To, null, new ProfileActivationSnapshot
+        {
+            CarbsHr = null,
+            CarbRatio = [new ScheduleEntry { Time = "00:00", TimeAsSeconds = 0, Value = 9 }],
+        }));
+
+        var timeline = await _sut.BuildAsync(From, To);
+
+        timeline.SnapshotAt(From).CarbsPerHour.Should().Be(25);
+        timeline.SnapshotAt(From).CarbRatioAt(From).Should().Be(9);
+    }
+
+    [Fact]
+    public async Task BuildAsync_WithCarbRatioAndSensitivitySchedulesAndNoTherapySettings_ReadsBoth()
+    {
+        _carbRatio.Setup(r => r.GetByProfileNameAsync("Rhys", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([CarbRatio(From - 86_400_000, 11)]);
+        _sensitivity.Setup(r => r.GetByProfileNameAsync("Rhys", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([Sensitivity(From - 86_400_000, 40)]);
+        SetupSpans(new ProfileSpan("Rhys", From, To, null));
+
+        var timeline = await _sut.BuildAsync(From, To);
+
+        timeline.SnapshotAt(From).CarbRatioAt(From).Should().Be(11);
+        timeline.SnapshotAt(From).FindSensitivityAt(From).Should().Be(40);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(0.0, true)]
+    [InlineData(11.0, false)]
+    public async Task BuildAsync_SaysThatThePersonTakesNoInsulin_OnlyWhereNoCarbRatioIsSet(double? ratio, bool expected)
+    {
+        _therapySettings.Setup(t => t.TakesNoInsulinAsync(It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        if (ratio is { } value)
+            _carbRatio.Setup(r => r.GetByProfileNameAsync("Rhys", It.IsAny<CancellationToken>()))
+                .ReturnsAsync([CarbRatio(From - 86_400_000, value)]);
+        SetupSpans(new ProfileSpan("Rhys", From, To, null));
+
+        (await _sut.BuildAsync(From, To)).SnapshotAt(From).TakesNoInsulin.Should().Be(expected);
+    }
+
+    [Fact]
+    public async Task BuildAsync_WithNoTherapySettings_ReadsTheCarbRatioTheCarbRatioResolverReads()
+    {
+        _carbRatio.Setup(r => r.GetByProfileNameAsync("Rhys", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([CarbRatio(From - 86_400_000, 11)]);
+        SetupSpans(new ProfileSpan("Rhys", From, To, null));
+        var resolver = new CarbRatioResolver(
+            _carbRatio.Object,
+            Mock.Of<ITherapySettingsRepository>(),
+            Mock.Of<IPatientRecordRepository>(),
+            _activeProfile.Object,
+            new ProfileVersionCache(TestTenantCache.Create(_cache)),
+            NullLogger<CarbRatioResolver>.Instance);
+        _activeProfile.SetupActive("Rhys");
+
+        var timeline = await _sut.BuildAsync(From, To);
+
+        var live = await resolver.GetCarbRatioAsync(From);
+        live.Should().Be(11);
+        timeline.SnapshotAt(From).CarbRatioAt(From).Should().Be(live);
+    }
+
+    private static CarbRatioSchedule CarbRatio(long fromMills, double value) => new()
+    {
+        ProfileName = "Rhys",
+        Timestamp = DateTimeOffset.FromUnixTimeMilliseconds(fromMills).UtcDateTime,
+        Entries = [new ScheduleEntry { Time = "00:00", TimeAsSeconds = 0, Value = value }],
+    };
 }

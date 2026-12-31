@@ -4,6 +4,7 @@ import Smartphone from "@lucide/svelte/icons/smartphone";
 import Syringe from "@lucide/svelte/icons/syringe";
 import Users from "@lucide/svelte/icons/users";
 import HeartPulse from "@lucide/svelte/icons/heart-pulse";
+import SlidersHorizontal from "@lucide/svelte/icons/sliders-horizontal";
 import type { Component } from "svelte";
 import { resolve } from "$app/paths";
 import type { PaletteId } from "water-ui";
@@ -11,11 +12,10 @@ import { SetupHubItemKey } from "#lib/api/index.js";
 import type { PatientVoice } from "#lib/onboarding/patient-voice.svelte.js";
 
 /**
- * How the frontend presents one setup hub item. The server decides which items
- * a tenant has and where each stands; this only names, describes and routes
- * them. A new item is one entry here, keyed by its `SetupHubItemKey` in
- * {@link setupHubItems}, plus its guided page under `/setup/<slug>` if it needs
- * more than the generic one.
+ * How the frontend presents one setup hub item. The server decides which items a tenant has and
+ * where each stands; this only names, describes and routes them. A new item is one entry here,
+ * keyed by its `SetupHubItemKey` in {@link setupHubItems}, plus its guided page under
+ * `/setup/<slug>` if it needs more than the generic one.
  */
 export interface SetupHubItemView {
   /** The guided page is `/setup/<slug>`. */
@@ -30,10 +30,7 @@ export interface SetupHubItemView {
   notForMeLabel?: string;
 }
 
-/**
- * Built per call, so the titles and descriptions are read in the current
- * locale.
- */
+/** Built per call, so the titles and descriptions are read in the current locale. */
 export function setupHubItems(): Record<SetupHubItemKey, SetupHubItemView> {
   return {
     [SetupHubItemKey.ConnectData]: {
@@ -110,10 +107,23 @@ export function setupHubItems(): Record<SetupHubItemKey, SetupHubItemView> {
       title: "About",
       description: (voice) =>
         voice.kind === "self"
-          ? "Add your diabetes type and diagnosis date for your reports."
+          ? "Add your name, date of birth and sex for your reports."
           : voice.kind === "named"
-            ? `Add ${voice.name}'s diabetes type and diagnosis date for their reports.`
-            : "Add the diabetes type and diagnosis date for reports.",
+            ? `Add ${voice.name}'s date of birth and sex for their reports.`
+            : "Add a name, date of birth and sex for reports.",
+    },
+    [SetupHubItemKey.TherapySettingsIncomplete]: {
+      slug: "therapy-settings-incomplete",
+      icon: SlidersHorizontal,
+      palette: "moonlight",
+      settingsHref: resolve("/(authenticated)/settings/profile"),
+      title: "Therapy settings incomplete",
+      description: (voice) =>
+        voice.kind === "self"
+          ? "Some of your therapy settings are not set, so Nocturne cannot calculate some values."
+          : voice.kind === "named"
+            ? `Some of ${voice.name}'s therapy settings are not set, so Nocturne cannot calculate some values.`
+            : "Some therapy settings are not set, so Nocturne cannot calculate some values.",
     },
   };
 }
@@ -121,20 +131,4 @@ export function setupHubItems(): Record<SetupHubItemKey, SetupHubItemView> {
 export function setupHubItemBySlug(slug: string): SetupHubItemKey | undefined {
   const items = setupHubItems();
   return Object.values(SetupHubItemKey).find((key) => items[key].slug === slug);
-}
-
-/**
- * Painted stages in `hub-dawn-ridges`; stop k of them is a finished, dry
- * picture.
- */
-export const HUB_PAINTING_STOPS = 6;
-
-/**
- * The painting stop a hub with `open` items left shows: one whole stage per
- * resolved item, counted back from the finished picture, so an item a tenant
- * is never offered is already painted. With every item open it shows half the
- * first stage rather than blank paper; any resolved item lands on a dry stop.
- */
-export function hubPaintingStop(open: number): number {
-  return Math.min(HUB_PAINTING_STOPS, Math.max(HUB_PAINTING_STOPS - open, 0.5));
 }

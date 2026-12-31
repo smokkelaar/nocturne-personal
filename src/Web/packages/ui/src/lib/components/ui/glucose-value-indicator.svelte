@@ -34,6 +34,12 @@
      * when `glucoseTileFill` says the tile is painted.
      */
     background?: Snippet;
+    /**
+     * What a screen reader speaks, politely, when it changes: the value, its direction and its
+     * range. Empty while there is no current reading to speak. Without it the indicator holds no
+     * live region.
+     */
+    announcement?: string;
     /** Set after the value inside the tile, in the tile's own foreground, e.g. a trend arrow */
     trailing?: Snippet;
     /** Additional CSS classes for the container */
@@ -52,6 +58,7 @@
     onSyncClick,
     size = "lg",
     background,
+    announcement,
     trailing,
     class: className = "",
   }: Props = $props();
@@ -89,18 +96,19 @@
     neutral: "bg-muted text-muted-foreground",
   };
 
-  const tileFill = $derived(glucoseTileFill(variant, { stale: isStale, disconnected: isDisconnected }));
+  const tileFill = $derived(
+    glucoseTileFill(variant, { stale: isStale, disconnected: isDisconnected })
+  );
   const fillClasses = $derived(variantClasses[tileFill.fill]);
   const showBackground = $derived(background !== undefined && tileFill.painted);
 
   // Get border style based on connection status
   const getBorderStyle = (disconnected: boolean, stale: boolean) => {
-    const baseClasses = "border-2";
     if (stale && disconnected) {
-      return `${baseClasses} border-dashed border-muted-foreground/50 animate-flash-border`;
+      return "border-2 border-dashed border-muted-foreground/50 animate-flash-border";
     }
     if (disconnected) {
-      return `${baseClasses} border-dashed border-current`;
+      return "border-2 border-dashed border-current";
     }
     return ""; // No special border when connected
   };
@@ -130,8 +138,14 @@
      baseline and carry the line's descent below it, a few pixels the loaded value does not. -->
 <div
   data-slot="glucose-value-indicator"
-  class="items-center gap-2 {size === 'xl' ? 'flex @container w-full min-w-0' : 'inline-flex'} {className}"
+  class="items-center gap-2 {size === 'xl'
+    ? 'flex @container w-full min-w-0'
+    : 'inline-flex'} {className}"
 >
+  {#if announcement !== undefined}
+    <!-- Kept mounted through loading: a live region added with its text already in it is not spoken. -->
+    <span role="status" aria-live="polite" aria-atomic="true" class="sr-only">{announcement}</span>
+  {/if}
   {#if isLoading}
     <!-- Loading skeleton -->
     <Skeleton class="rounded-lg {skeletonSizeClasses}" />
@@ -147,10 +161,9 @@
       bind:this={tile}
       onanimationend={endPulse}
       {@attach (node) => on(node, "animationcancel", endPulse)}
-      class="font-bold rounded-lg {showBackground ? 'relative isolate overflow-hidden' : ''} {sizeClasses} {fillClasses} {getBorderStyle(
-        isDisconnected,
-        isStale
-      )} {isPulsing
+      class="font-bold rounded-lg {showBackground
+        ? 'relative isolate overflow-hidden'
+        : ''} {sizeClasses} {fillClasses} {getBorderStyle(isDisconnected, isStale)} {isPulsing
         ? 'pulse-once'
         : ''}"
     >
@@ -214,7 +227,7 @@
         </Tooltip.Trigger>
         <Tooltip.Content side="bottom">
           <p>
-            {onSyncClick ? "Click to sync data" : statusTooltip || statusText}
+            {onSyncClick ? "Select to sync data" : statusTooltip || statusText}
           </p>
         </Tooltip.Content>
       </Tooltip.Root>

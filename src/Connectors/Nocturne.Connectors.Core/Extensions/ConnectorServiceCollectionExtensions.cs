@@ -69,6 +69,34 @@ public static class ConnectorServiceCollectionExtensions
         }
 
         /// <summary>
+        ///     Adds the registered <typeparamref name="TInvalidator"/> singleton to the
+        ///     <see cref="IConnectorCacheInvalidator"/>s a configuration save runs, once however many
+        ///     installers add it. The save runs every one registered, so this neither suppresses nor
+        ///     is suppressed by another cache's invalidator, whichever registers first.
+        /// </summary>
+        public IServiceCollection AddConnectorCacheInvalidator<TInvalidator>()
+            where TInvalidator : class, IConnectorCacheInvalidator
+        {
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<IConnectorCacheInvalidator, TInvalidator>(
+                provider => provider.GetRequiredService<TInvalidator>()));
+
+            return services;
+        }
+
+        /// <summary>Has the host warn, when it starts, of each setting that could not be read.</summary>
+        /// <param name="keys">The settings' configuration keys, never their values.</param>
+        public IServiceCollection AddRefusedConnectorSettings(IReadOnlyCollection<string> keys)
+        {
+            if (keys.Count > 0)
+            {
+                services.AddSingleton(new RefusedConnectorSettings(keys));
+                services.AddHostedService<RefusedConnectorSettingsWarning>();
+            }
+
+            return services;
+        }
+
+        /// <summary>
         ///     Binds the connector's startup configuration under the name its
         ///     <see cref="ConnectorRegistrationAttribute"/> declares, and registers it as the frozen
         ///     defaults the configuration loader starts from.
@@ -78,7 +106,7 @@ public static class ConnectorServiceCollectionExtensions
         {
             var connectorName = ConnectorRegistrationAttribute.DeclaredOn(typeof(TConfig)).ConnectorName;
             var config = new TConfig();
-            configuration.BindConnectorConfiguration(config, connectorName);
+            services.AddRefusedConnectorSettings(configuration.BindConnectorConfiguration(config, connectorName));
 
             // Register as frozen startup defaults (NOT as a DI service consumers inject)
             services.AddSingleton<IConnectorRegistration<TConfig>>(
@@ -125,7 +153,7 @@ public static class ConnectorServiceCollectionExtensions
 
             // Register token cache (shared singleton across all connectors)
             services.TryAddSingleton<IConnectorTokenCache, ConnectorTokenCache>();
-            services.TryAddSingleton<IConnectorCacheInvalidator>(sp => sp.GetRequiredService<IConnectorTokenCache>());
+            services.AddConnectorCacheInvalidator<IConnectorTokenCache>();
 
             // Register HttpClients WITHOUT BaseAddress (server resolved per-tenant at call time)
             services.AddHttpClient<TService>()

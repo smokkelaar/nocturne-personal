@@ -21,8 +21,7 @@ namespace Nocturne.Infrastructure.Data.Tests.Rls;
 /// <c>nocturne_app</c>, so a change to either the LINQ or the index family that loses the probe fails here.
 /// </summary>
 [Trait("Category", "Integration")]
-[Collection("RLS completeness")]
-public class LegacyIdTombstoneLookupPlanTests(RlsCompletenessFixture fx)
+public class LegacyIdTombstoneLookupPlanTests() : MigratedDatabase("legacy_id_tombstone_plan")
 {
     private const int LiveRows = 20_000;
     private const int SweptRows = 1_000;
@@ -51,8 +50,8 @@ public class LegacyIdTombstoneLookupPlanTests(RlsCompletenessFixture fx)
         AssertDeletedLookupAsync(
             "sensor_glucose", SensorGlucoseColumns, SensorGlucoseValues,
             (factory, ids) => new SensorGlucoseRepository(
-                    factory, new Mock<IDuplicateLinker>().Object, new Mock<IAuditContext>().Object,
-                    NullLogger<SensorGlucoseRepository>.Instance)
+                    factory, new Mock<IDuplicateLinker>().Object, new TestAuditActor(),
+                    NullLogger<SensorGlucoseRepository>.Instance, TimeProvider.System)
                 .GetDeletedLegacyIdsAsync(ids));
 
     [Theory]
@@ -70,7 +69,7 @@ public class LegacyIdTombstoneLookupPlanTests(RlsCompletenessFixture fx)
                 : "gen_random_uuid(), @tid, now() - make_interval(mins => g), {0}, {1}, {2}, now(), now()",
             (factory, ids) =>
             {
-                var audit = new Mock<IAuditContext>().Object;
+                var audit = new TestAuditActor();
                 return table switch
                 {
                     "aps_snapshots" => new ApsSnapshotRepository(factory, audit, NullLogger<ApsSnapshotRepository>.Instance)
@@ -122,14 +121,11 @@ public class LegacyIdTombstoneLookupPlanTests(RlsCompletenessFixture fx)
             .Concat(Enumerable.Range(1, 50).Select(i => $"absent-{i}"))
             .ToHashSet(StringComparer.Ordinal);
 
-        await using var conn = await fx.OpenAppConnectionAsync();
+        await using var conn = await OpenAppConnectionAsync();
         await conn.PinTenantAsync(tenant);
 
         var capture = new QueryPlans.LastReaderCapture();
-        await using var ctx = new NocturneDbContext(new DbContextOptionsBuilder<NocturneDbContext>()
-            .UseNpgsql(conn)
-            .AddInterceptors(capture)
-            .Options) { TenantId = tenant };
+        await using var ctx = TestContexts.ContextOver(conn, tenant, capture);
 
         var blocks = await ctx.GetBlockingLegacyIdsAsync<TEntity>(lookedUp);
 
@@ -164,14 +160,11 @@ public class LegacyIdTombstoneLookupPlanTests(RlsCompletenessFixture fx)
             .Concat(Enumerable.Range(1, 50).Select(i => $"absent-{i}"))
             .ToHashSet(StringComparer.Ordinal);
 
-        await using var conn = await fx.OpenAppConnectionAsync();
+        await using var conn = await OpenAppConnectionAsync();
         await conn.PinTenantAsync(tenant);
 
         var capture = new QueryPlans.LastReaderCapture();
-        await using var ctx = new NocturneDbContext(new DbContextOptionsBuilder<NocturneDbContext>()
-            .UseNpgsql(conn)
-            .AddInterceptors(capture)
-            .Options) { TenantId = tenant };
+        await using var ctx = TestContexts.ContextOver(conn, tenant, capture);
 
         (await read(new TestNocturneDbContextFactory(ctx), lookedUp)).Should().BeEquivalentTo(
             lookedUp.Where(id => id.StartsWith("swept-") || id.StartsWith("user-")),
@@ -187,7 +180,7 @@ public class LegacyIdTombstoneLookupPlanTests(RlsCompletenessFixture fx)
 
     private async Task SeedAsync(Guid tenant, string table, string columns, string valuesTemplate)
     {
-        await using var conn = await fx.OpenMigratorConnectionAsync();
+        await using var conn = await OpenMigratorConnectionAsync();
         await conn.SeedTenantAsync(tenant, $"tomb-{tenant:N}", "tombstone-plan-test");
 
         await conn.PinTenantAsync(tenant);

@@ -12,6 +12,9 @@ public interface IJwtService
     /// Generate a first-party session access token. This overload is the only one that mints the
     /// session shape (<c>SessionCookieHandler.IsGrantShaped</c>).
     /// </summary>
+    /// <param name="subject">
+    /// Who the token is for: the id is its <c>sub</c>, and the name and email are added when set.
+    /// </param>
     /// <param name="permissions">Resolved permissions to include</param>
     /// <param name="roles">Role names to include</param>
     /// <param name="sessionId">The refresh-token family the session belongs to, emitted as
@@ -32,6 +35,9 @@ public interface IJwtService
     /// Generate an access token JWT for a subject with OAuth scopes.
     /// Used by the OAuth token endpoint to issue scoped access tokens.
     /// </summary>
+    /// <param name="subject">
+    /// Who the token is for: the id is its <c>sub</c>, and the name and email are added when set.
+    /// </param>
     /// <param name="permissions">Resolved permissions to include</param>
     /// <param name="roles">Role names to include</param>
     /// <param name="scopes">OAuth scopes to include in the token</param>
@@ -47,6 +53,8 @@ public interface IJwtService
     /// stateless, so this is what lets a grant revocation invalidate them: the authenticating
     /// handler rejects a token whose grant is revoked. Omit only for tokens that have no grant
     /// behind them (platform access, the CareLink desktop connect token).</param>
+    /// <param name="sessionId">The session a platform-access grant was asked for with, emitted as
+    /// <c>sid</c>, so the grant ends with it.</param>
     string GenerateAccessToken(
         SubjectInfo subject,
         IEnumerable<string> permissions,
@@ -57,7 +65,8 @@ public interface IJwtService
         Guid? tenantId = null,
         TimeSpan? lifetime = null,
         bool platformAccess = false,
-        Guid? grantId = null
+        Guid? grantId = null,
+        string? sessionId = null
     );
 
     /// <returns>Validation result with claims if valid</returns>

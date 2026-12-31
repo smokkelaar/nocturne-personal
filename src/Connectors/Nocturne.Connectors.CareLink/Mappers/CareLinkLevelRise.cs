@@ -31,8 +31,6 @@ public sealed class CareLinkLevelRise
 {
     private static readonly ConnectorLegacyIds LegacyIds = ConnectorLegacyIds.For<CareLinkConnectorConfiguration>();
 
-    private const string GuardianFamily = "Guardian";
-
     /// <summary>
     /// The smallest reservoir rise read as a change. An assumption, not a measurement: no captured
     /// payload shows how far the level of one reservoir can drift upward between uploads.
@@ -67,8 +65,8 @@ public sealed class CareLinkLevelRise
     /// <summary>The largest battery level read as a level.</summary>
     public const double MaximumPercent = 100;
 
-    /// <summary>The longest time between two readings across which a rise is dated.</summary>
-    public static readonly TimeSpan MaxGap = TimeSpan.FromHours(1);
+    /// <inheritdoc cref="InferredDeviceChanges.LevelRiseMaxGap"/>
+    public static TimeSpan MaxGap => InferredDeviceChanges.LevelRiseMaxGap;
 
     /// <summary>
     /// How old the remembered reading may grow while the level holds, which bounds how far a
@@ -160,7 +158,7 @@ public sealed class CareLinkLevelRise
     /// </summary>
     public CareLinkLevelReading? Read(CareLinkData data)
     {
-        if (data.MedicalDeviceFamily?.Contains(GuardianFamily, StringComparison.OrdinalIgnoreCase) == true)
+        if (data.IsGuardian)
             return null;
 
         if (_readLevel(data) is not { } level
@@ -218,6 +216,8 @@ public sealed class CareLinkLevelRise
             SyncIdentifier = key,
             LegacyId = key,
             EventType = _eventType,
+            IsInferred = true,
+            LatestPossibleMills = current.ObservedAtMills,
         };
     }
 

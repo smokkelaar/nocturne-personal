@@ -8,10 +8,23 @@ vi.mock("$app/env", () => ({
   building: false,
   dev: false,
 }));
+vi.mock("#lib/api/generated/dataOverviews.generated.remote.js", async () => {
+  const { remoteQuery } = await import("#lib/test-stubs/remote-resource.js");
+  return {
+    getAvailableYears: () => remoteQuery(() => ({ years: [2025] })),
+    getYearSummary: () => remoteQuery(() => ({ dailySummary: { days: [] } })),
+  };
+});
+vi.mock("#lib/api/generated/sleepReports.generated.remote.js", async () => {
+  const { remoteQuery } = await import("#lib/test-stubs/remote-resource.js");
+  return { getSingleNightByDate: (date: string) => remoteQuery(() => ({ night: date })) };
+});
 import { isRedirect, type Cookies } from "@sveltejs/kit";
 import { classifyHost, isTenantlessHost } from "#lib/server/tenantless-host.js";
+import { openingKey, type PageOpening } from "#lib/reports/opening.js";
 import { SHELL_DATA_KEY } from "#lib/constants/shell-data.js";
 import { SHARE_UNAVAILABLE_PATH } from "#lib/share-host.js";
+import { signInAddressForRequest } from "#lib/server/request-sign-in.js";
 import { load } from "./+layout.server";
 import { load as universalLoad } from "./+layout";
 
@@ -19,8 +32,8 @@ import { load as universalLoad } from "./+layout";
  * The authenticated shell's loads (server, then universal), exercised end to end from a hostname
  * rather than through the host-classification helpers they depend on.
  *
- * Those helpers were unit-tested and correct while the shell still bounced every tenantless host
- * to /setup, because the redirect lived above the branch that reads them — a shape no test over
+ * Those helpers were unit-tested and correct while the shell still bounced every tenantless host to
+ * /setup, because the redirect lived above the branch that reads them — a shape no test over
  * classifyHost/isTenantlessHost could see. These drive the load itself, one host situation per
  * test, and assert where the visitor ends up.
  */
@@ -39,7 +52,13 @@ interface Situation {
   dashboardSlugs?: string[];
   /** The /api/v4/status document; a number rejects with that HTTP status. */
   status:
-    | { status?: string; tenantSlug?: string | null; anonymousReadAccess?: boolean; isDemo?: boolean; demoKind?: string }
+    | {
+        status?: string;
+        tenantSlug?: string | null;
+        anonymousReadAccess?: boolean;
+        isDemo?: boolean;
+        demoKind?: string;
+      }
     | number;
   /** The passkey auth-status answer; a number rejects with that HTTP status. */
   authStatus: { onboardingCompleted?: boolean } | number;
@@ -55,9 +74,16 @@ interface Situation {
   recoveryEmailPrompt?: { show: boolean; hasAddress?: boolean } | number;
   /** The caller's tenant memberships; a number rejects with that HTTP status. */
   myTenants?: { slug: string; displayName?: string }[] | number;
+  /** The id of the requested route; the dashboard's when unset. */
+  routeId?: string;
+  params?: Record<string, string>;
+  /** Whether the browser asks for the data alone, as a revalidation does. */
+  isDataRequest?: boolean;
+  /** Whether the hooks found a guest link this browser held that has ended. */
+  guestLinkExpired?: boolean;
 }
 
-/** URL properties the server load read outside `untrack`, which SvelteKit would re-run it on. */
+/** URL and route properties the load read outside `untrack`, which SvelteKit would re-run it on. */
 let trackedUrlReads: string[] = [];
 let backupSignInPromptReads = 0;
 let myTenantsReachableOnly: (boolean | undefined)[] = [];
@@ -66,17 +92,17 @@ let apiCalls: string[] = [];
 /** The invalidation keys the server load registered. */
 let declaredDependencies: string[] = [];
 
-function trackingUrl(href: string): { url: URL; untrack: <T>(fn: () => T) => T } {
+function trackingUrl(href: string, routeId: string, params: Record<string, string>) {
   trackedUrlReads = [];
   let untracked = false;
-  const target = new URL(href);
-  const url = new Proxy(target, {
-    get(obj, prop) {
-      if (!untracked) trackedUrlReads.push(String(prop));
-      const value: unknown = Reflect.get(obj, prop, obj);
-      return typeof value === "function" ? value.bind(obj) : value;
-    },
-  });
+  const tracked = <T extends object>(target: T): T =>
+    new Proxy(target, {
+      get(obj, prop) {
+        if (!untracked) trackedUrlReads.push(String(prop));
+        const value: unknown = Reflect.get(obj, prop, obj);
+        return typeof value === "function" ? value.bind(obj) : value;
+      },
+    });
   const untrack = <T>(fn: () => T): T => {
     untracked = true;
     try {
@@ -85,7 +111,12 @@ function trackingUrl(href: string): { url: URL; untrack: <T>(fn: () => T) => T }
       untracked = false;
     }
   };
-  return { url, untrack };
+  return {
+    url: tracked(new URL(href)),
+    route: tracked({ id: routeId }),
+    params: tracked(params),
+    untrack,
+  };
 }
 
 async function runLoad(situation: Situation) {
@@ -108,8 +139,16 @@ async function runLoad(situation: Situation) {
   // its cookies unread (hooks.server.ts, authHandle), so the owner of the data behind the link
   // arrives on it as anonymously as a stranger does.
   const signedIn = !shareHost && (situation.signedIn ?? true);
+  const pageUrl = `https://${situation.host}${situation.pathname ?? "/"}`;
   const locals = {
+    signInAddress: () =>
+      signInAddressForRequest({
+        url: new URL(pageUrl),
+        request: new Request(pageUrl),
+        isRemoteRequest: false,
+      }),
     isGuestSession: false,
+    guestLinkExpired: situation.guestLinkExpired ?? false,
     isShareHost: shareHost,
     isAuthenticated: signedIn,
     user: signedIn ? { subjectId: "s1", name: "Sam" } : null,
@@ -147,6 +186,12 @@ async function runLoad(situation: Situation) {
           return answer;
         },
       },
+      patientTimezone: {
+        getPatientTimezone: async () => {
+          apiCalls.push("patientTimezone");
+          return { timezone: "Pacific/Kiritimati" };
+        },
+      },
       passkey: {
         getAuthStatus: async () => {
           if (typeof situation.authStatus === "number") throw { status: situation.authStatus };
@@ -156,11 +201,18 @@ async function runLoad(situation: Situation) {
     },
   };
 
-  const { url, untrack } = trackingUrl(`https://${situation.host}${situation.pathname ?? "/"}`);
+  const { url, route, params, untrack } = trackingUrl(
+    `https://${situation.host}${situation.pathname ?? "/"}`,
+    situation.routeId ?? "/(authenticated)",
+    situation.params ?? {}
+  );
   const event = {
     locals,
     cookies,
     url,
+    route,
+    params,
+    isDataRequest: situation.isDataRequest ?? false,
     untrack,
     depends: (key: string) => declaredDependencies.push(key),
     parent: async () => ({ tenantless }),
@@ -175,15 +227,15 @@ async function runLoad(situation: Situation) {
 }
 
 /** The page data the load returned, for situations that render rather than redirect. */
-async function loadedData(
-  situation: Situation
-): Promise<{
+async function loadedData(situation: Situation): Promise<{
   canViewRealtimeData: boolean;
+  opening: PageOpening | null;
   user: { name: string } | null;
   tenantTargets: { slug: string; displayName: string | null }[];
 }> {
   return (await runLoad(situation)) as {
     canViewRealtimeData: boolean;
+    opening: PageOpening | null;
     user: { name: string } | null;
     tenantTargets: { slug: string; displayName: string | null }[];
   };
@@ -200,6 +252,21 @@ async function redirectLocation(situation: Situation): Promise<string | null> {
   }
 }
 
+/** What the load threw, or null if it returned page data. */
+async function thrownBy(situation: Situation): Promise<unknown> {
+  try {
+    await runLoad(situation);
+    return null;
+  } catch (err) {
+    return err;
+  }
+}
+
+const GUEST_LINK_EXPIRED = {
+  status: 401,
+  body: { code: "guest_link_expired" },
+};
+
 /** A host that resolves no tenant: tenants exist, this host just names none of them. */
 const populatedTenantless = {
   status: { status: "setup_required", tenantSlug: null },
@@ -211,9 +278,7 @@ describe("(authenticated) layout load — where each host situation lands", () =
     // The API reports "setup_required" for any request that resolves no tenant, and a
     // multi-tenant apex resolves none. Redirecting on that alone put the fresh-install wizard
     // in front of a production deployment and the dashboard never rendered at all.
-    await expect(
-      redirectLocation({ host: BASE, ...populatedTenantless })
-    ).resolves.toBeNull();
+    await expect(redirectLocation({ host: BASE, ...populatedTenantless })).resolves.toBeNull();
   });
 
   it("renders the dashboard on a reserved dashboard slug", async () => {
@@ -386,9 +451,9 @@ describe("(authenticated) layout load: the public share host", () => {
     // indistinguishable here from one that was rotated. It lands on the same page, which is why
     // that page says the link is not working rather than that it was replaced — telling a viewer
     // to ask for a replacement would have the owner rotate, killing the link for everyone else.
-    await expect(
-      redirectLocation({ host: SHARE, status: 503, authStatus: 404 })
-    ).resolves.toBe(SHARE_UNAVAILABLE_PATH);
+    await expect(redirectLocation({ host: SHARE, status: 503, authStatus: 404 })).resolves.toBe(
+      SHARE_UNAVAILABLE_PATH
+    );
   });
 
   it("never serves the first-run wizard to a share host reporting onboarding incomplete", async () => {
@@ -429,9 +494,9 @@ describe("(authenticated) layout load — demo tenant sign-in", () => {
   });
 
   it("falls back to the login page once the one auto-login attempt has been spent", async () => {
-    await expect(
-      redirectLocation({ ...demo, pathname: "/reports?__autologin=1" })
-    ).resolves.toBe("/auth/login?returnUrl=%2Freports%3F__autologin%3D1");
+    await expect(redirectLocation({ ...demo, pathname: "/reports?__autologin=1" })).resolves.toBe(
+      "/auth/login?returnUrl=%2Freports%3F__autologin%3D1"
+    );
   });
 
   it("signs a visitor in on the demo host", async () => {
@@ -450,6 +515,22 @@ describe("(authenticated) layout load — demo tenant sign-in", () => {
     await expect(
       redirectLocation({ ...demo, status: { status: "ok", isDemo: false } })
     ).resolves.toBe("/auth/login?returnUrl=%2F");
+  });
+
+  it("tells a browser whose guest link has ended that it expired, rather than signing it in", async () => {
+    await expect(thrownBy({ ...demo, guestLinkExpired: true })).resolves.toMatchObject(
+      GUEST_LINK_EXPIRED
+    );
+  });
+
+  it("tells a browser whose guest link has ended that it expired, rather than sending it to login", async () => {
+    await expect(
+      thrownBy({
+        ...demo,
+        status: { status: "ok", isDemo: false },
+        guestLinkExpired: true,
+      })
+    ).resolves.toMatchObject(GUEST_LINK_EXPIRED);
   });
 });
 
@@ -516,6 +597,46 @@ describe("(authenticated) layout load — the onboarding core gate on the coach 
         authStatus: { onboardingCompleted: true },
       })
     ).resolves.toBe(false);
+  });
+});
+
+describe("(authenticated) layout load — the reads a page opens with", () => {
+  const yearOverview = {
+    host: `acme.${BASE}`,
+    pathname: "/reports/year-overview",
+    routeId: "/(authenticated)/reports/year-overview",
+    status: { status: "ok", tenantSlug: "acme" },
+    authStatus: { onboardingCompleted: true },
+  };
+
+  it("sends them with the document of the page", async () => {
+    const { opening } = await loadedData(yearOverview);
+
+    await expect(opening?.answers[openingKey("getAvailableYears")]).resolves.toEqual({
+      years: [2025],
+    });
+    expect(trackedUrlReads).toEqual([]);
+  });
+
+  it("sends those of the day in the page's path, read untracked", async () => {
+    const date = "2026-02-10";
+    const { opening } = await loadedData({
+      ...yearOverview,
+      pathname: `/reports/sleep/${date}`,
+      routeId: "/(authenticated)/reports/sleep/[date]",
+      params: { date },
+    });
+
+    await expect(opening?.answers[openingKey("getSingleNightByDate", { date })]).resolves.toEqual({
+      night: date,
+    });
+    expect(trackedUrlReads).toEqual([]);
+  });
+
+  it("sends none when the shell is read again", async () => {
+    const { opening } = await loadedData({ ...yearOverview, isDataRequest: true });
+
+    expect(opening).toBeNull();
   });
 });
 
@@ -676,10 +797,11 @@ describe("(authenticated) layout load — a session that ended since the server 
     ).resolves.toBeNull();
   });
 
-  it("sends a guest whose link has expired to login", async () => {
-    await expect(
-      locationOf(navigate({ cookie: "", data: guestExpiringIn(-60_000) }))
-    ).resolves.toBe("/auth/login?returnUrl=%2Freports%3Frange%3D7d");
+  it("tells a guest whose link has expired that it expired, rather than sending it to login", async () => {
+    await expect(navigate({ cookie: "", data: guestExpiringIn(-60_000) })).rejects.toMatchObject({
+      status: 401,
+      body: { code: "guest_link_expired" },
+    });
   });
 
   it("never checks a guest's expiry on the server", async () => {
@@ -702,10 +824,17 @@ describe("(authenticated) layout load — a session that ended since the server 
 });
 
 describe("(authenticated) layout load: backup sign-in prompt", () => {
-  const tenant = { status: { status: "ok", tenantSlug: "sam" }, authStatus: { onboardingCompleted: true } };
+  const tenant = {
+    status: { status: "ok", tenantSlug: "sam" },
+    authStatus: { onboardingCompleted: true },
+  };
 
   it("hands the backend's answer to the layout so the prompt renders on the server", async () => {
-    const data = await runLoad({ host: `sam.${BASE}`, ...tenant, backupSignInPrompt: { show: true } });
+    const data = await runLoad({
+      host: `sam.${BASE}`,
+      ...tenant,
+      backupSignInPrompt: { show: true },
+    });
 
     expect(data).toMatchObject({ showBackupSignInPrompt: true });
     expect(backupSignInPromptReads).toBe(1);
@@ -714,7 +843,12 @@ describe("(authenticated) layout load: backup sign-in prompt", () => {
   it("starts the read with the status call rather than after it", async () => {
     await runLoad({ host: `sam.${BASE}`, ...tenant, backupSignInPrompt: { show: true } });
 
-    expect(apiCalls.slice(0, 3).sort()).toEqual(["myTenants", "prompt", "status"]);
+    expect(apiCalls.slice(0, 4).sort()).toEqual([
+      "myTenants",
+      "patientTimezone",
+      "prompt",
+      "status",
+    ]);
   });
 
   it("hides the prompt rather than failing the shell when the read fails", async () => {
@@ -739,7 +873,10 @@ describe("(authenticated) layout load: backup sign-in prompt", () => {
 });
 
 describe("(authenticated) layout load: recovery email reminder", () => {
-  const tenant = { status: { status: "ok", tenantSlug: "sam" }, authStatus: { onboardingCompleted: true } };
+  const tenant = {
+    status: { status: "ok", tenantSlug: "sam" },
+    authStatus: { onboardingCompleted: true },
+  };
 
   it("hands the backend's answer to the layout", async () => {
     const data = await runLoad({
@@ -781,10 +918,7 @@ describe("(authenticated) layout load: the tenant switcher targets", () => {
   it("offers the tenants the API says a member can reach", async () => {
     const data = await loadedData({
       ...tenantHost,
-      myTenants: [
-        { slug: "acme", displayName: "Acme" },
-        { slug: "bravo" },
-      ],
+      myTenants: [{ slug: "acme", displayName: "Acme" }, { slug: "bravo" }],
     });
 
     expect(data.tenantTargets).toEqual([
@@ -836,5 +970,23 @@ describe("(authenticated) layout load: the sidebar's open state", () => {
     const data = await runLoad({ ...tenant, cookies: { "sidebar:state": "true" } });
 
     expect(data).toMatchObject({ sidebarOpen: true });
+  });
+});
+
+describe("(authenticated) layout load — the zone reports cut their days on", () => {
+  it("is the patient's, for the page's own range", async () => {
+    const data = (await runLoad({
+      host: `acme.${BASE}`,
+      status: { status: "ok", tenantSlug: "acme" },
+      authStatus: { onboardingCompleted: true },
+    })) as { reportTimeZone: string | null };
+
+    expect(data.reportTimeZone).toBe("Pacific/Kiritimati");
+  });
+
+  it("is not asked for on a host with no patient behind it", async () => {
+    await runLoad({ host: BASE, ...populatedTenantless });
+
+    expect(apiCalls).not.toContain("patientTimezone");
   });
 });

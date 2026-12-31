@@ -27,7 +27,11 @@ public interface IReportSpecStore
     /// <summary>Saves a spec; refused once the tenant keeps <see cref="ReportSpecStore.MaxReports"/> live reports.</summary>
     Task<CustomReportWrite> CreateAsync(string name, JsonElement? spec, CustomReportEditor caller, CancellationToken cancellationToken);
 
-    /// <param name="expectedUpdatedAt">The <see cref="CustomReport.UpdatedAt"/> the caller read, or null to write whatever is stored.</param>
+    /// <summary>
+    /// Renames the report, replaces its spec, or both; a null <paramref name="name"/> or <paramref name="spec"/> leaves that
+    /// part as it is. <paramref name="expectedUpdatedAt"/> is the <see cref="CustomReport.UpdatedAt"/> the caller read, or null
+    /// to write whatever is stored.
+    /// </summary>
     Task<CustomReportWrite> UpdateAsync(
         Guid id, string? name, JsonElement? spec, DateTime? expectedUpdatedAt, CustomReportEditor caller, CancellationToken cancellationToken);
 
@@ -38,7 +42,8 @@ internal sealed class ReportSpecStore(
     IReportSpecRepository repository,
     ReportSpecValidator validator,
     ITenantGlucoseUnits glucoseUnits,
-    IOptions<MvcJsonOptions> jsonOptions) : IReportSpecStore
+    IOptions<MvcJsonOptions> jsonOptions,
+    ReportRenderer? renderer = null) : IReportSpecStore
 {
     private JsonSerializerOptions Json => jsonOptions.Value.JsonSerializerOptions;
 
@@ -59,7 +64,7 @@ internal sealed class ReportSpecStore(
 
         using var document = JsonDocument.Parse(saved.SpecJson);
         var stored = document.RootElement.Clone();
-        var validation = validator.Validate(ReportSpecRewriter.Current.Rewrite(stored), await UsesMmolAsync(cancellationToken));
+        var validation = validator.Validate(ReportSpecRewriter.Current.Rewrite(stored), await UsesMmolAsync(cancellationToken), renderer is not null && await renderer.ReadsA1cInMmolMolAsync(cancellationToken));
         return validation.IsValid
             ? ToReport(saved, JsonSerializer.SerializeToElement(validation.Spec, Json), [], caller)
             : ToReport(saved, stored, Errors(validation), caller);
@@ -143,7 +148,7 @@ internal sealed class ReportSpecStore(
             return null;
         }
 
-        var validation = validator.Validate(spec, await UsesMmolAsync(cancellationToken));
+        var validation = validator.Validate(spec, await UsesMmolAsync(cancellationToken), renderer is not null && await renderer.ReadsA1cInMmolMolAsync(cancellationToken));
         if (!validation.IsValid)
         {
             errors.AddRange(Errors(validation));

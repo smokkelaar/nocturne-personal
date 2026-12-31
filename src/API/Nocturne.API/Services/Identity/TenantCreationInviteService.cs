@@ -1,4 +1,3 @@
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Nocturne.API.Multitenancy;
 using Nocturne.Connectors.Core.Utilities;
@@ -6,6 +5,7 @@ using Nocturne.Core.Contracts.Auth;
 using Nocturne.Core.Contracts.Identity;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Models.Identity;
+using Nocturne.Infrastructure.Data;
 
 namespace Nocturne.API.Services.Identity;
 
@@ -139,13 +139,13 @@ public class TenantCreationInviteService(
 
     /// <inheritdoc/>
     public async Task<TenantInviteOutcome<TenantCreationInviteRedeemed>> CreateTenantAsync(
-        Guid claimedInviteId, string slug, string displayName, Guid ownerSubjectId, string? ownerUsername,
-        CancellationToken ct)
+        Guid claimedInviteId, string slug, string displayName, Guid ownerSubjectId, CancellationToken ct)
     {
         // The use is already taken, so nothing past this point may be cancelled by the caller: a
         // disconnect would leave the link spent with no tenant. Every exit that creates no tenant
-        // gives the use back.
+        // gives the use back; one that cannot tell whether it did keeps it.
         TenantCreatedDto? created = null;
+        var madeIsUnknown = false;
         try
         {
             var name = displayName.Trim();
@@ -165,28 +165,47 @@ public class TenantCreationInviteService(
 
             try
             {
-                created = await tenantService.CreateWithOwnerAsync(
-                    slug, name, ownerSubjectId, ownerUsername, CancellationToken.None);
+                created = await tenantService.CreateWithOwnerAsync(slug, name, ownerSubjectId, CancellationToken.None);
             }
-            catch (DbUpdateException)
+            catch (Exception ex) when (StoreFailure.Is(ex))
             {
-                // The tenant and its owner are one transaction, so a failed create leaves no row of
-                // its own: a slug that exists now was taken by a concurrent create.
-                if (!await tenants.SlugExistsAsync(slug.ToLowerInvariant().Trim(), CancellationToken.None))
+                // A failed create may still have committed (ITenantService.CreateWithOwnerAsync), so it
+                // is looked up by its slug and its owner, a new account that owns no other tenant.
+                madeIsUnknown = true;
+                var holder = await tenants.FindBySlugAsync(ITenantService.NormalizeSlug(slug), CancellationToken.None);
+                var made = holder is not null
+                    && await tenantService.IsOwnerAsync(holder.Id, ownerSubjectId, CancellationToken.None);
+                madeIsUnknown = false;
+
+                if (holder is null)
                     throw;
 
-                return TenantInviteOutcome<TenantCreationInviteRedeemed>.Refused(
-                    TenantInviteRefusalCode.InvalidSlug, "This name is already taken");
+                // The slug is unique, so a tenant someone else owns means this create made none.
+                if (!made)
+                {
+                    return TenantInviteOutcome<TenantCreationInviteRedeemed>.Refused(
+                        TenantInviteRefusalCode.InvalidSlug, "This name is already taken");
+                }
+
+                created = new TenantCreatedDto(
+                    holder.Id, holder.Slug, holder.DisplayName, holder.IsActive, holder.SysCreatedAt);
             }
         }
         finally
         {
-            if (created is null)
+            if (created is null && !madeIsUnknown)
                 await ReleaseAsync(claimedInviteId);
         }
 
-        await invites.RecordUseAsync(
-            claimedInviteId, created.Id, time.GetUtcNow().UtcDateTime, CancellationToken.None);
+        try
+        {
+            await invites.RecordUseAsync(
+                claimedInviteId, created.Id, time.GetUtcNow().UtcDateTime, CancellationToken.None);
+        }
+        catch (Exception ex) when (StoreFailure.Is(ex))
+        {
+            LogUnrecordedUse(ex, claimedInviteId, created.Id);
+        }
 
         logger.LogInformation(
             "TenantCreationInviteAudit: {Event} invite_id={InviteId} tenant_id={TenantId} owner={SubjectId}",
@@ -196,6 +215,18 @@ public class TenantCreationInviteService(
             new TenantCreationInviteRedeemed(
                 created.Id, created.Slug, created.DisplayName, Domain.TenantOrigin(created.Slug) ?? ""));
     }
+
+    /// <summary>
+    /// The tenant and its owner are committed by now, so a failed record is not a refused tenant. The
+    /// use stays taken, so the link still cannot be used past its cap; only the overview's list of the
+    /// tenants it made misses this one. The store already retries a transient failure
+    /// (<c>EnableRetryOnFailure</c>), so this does not retry again.
+    /// </summary>
+    private void LogUnrecordedUse(Exception ex, Guid inviteId, Guid tenantId) =>
+        logger.LogError(
+            ex,
+            "TenantCreationInviteAudit: {Event} invite_id={InviteId} tenant_id={TenantId}",
+            "invite_use_unrecorded", inviteId, tenantId);
 
     private async Task<(TenantCreationInviteRecord? Invite, TenantInviteRefusal? Refusal)> FindUsableAsync(
         string token, CancellationToken ct)

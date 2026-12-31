@@ -5,6 +5,12 @@ using Moq;
 using Nocturne.API.Controllers.V4.Base;
 using Nocturne.API.Controllers.V4.Treatments;
 using Nocturne.API.Models.Requests.V4;
+using Nocturne.API.Services.Audit;
+using Nocturne.API.Services.V4;
+using Nocturne.Core.Constants;
+using Nocturne.Core.Contracts.Audit;
+using Nocturne.Core.Contracts.Connectors;
+using Nocturne.Core.Contracts.Repositories;
 using Nocturne.Core.Contracts.Treatments;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
@@ -22,7 +28,8 @@ public class CarbIntakeControllerTests
 
     private CarbIntakeController CreateController()
     {
-        var controller = new CarbIntakeController(_repoMock.Object, _foodServiceMock.Object);
+        var controller = new CarbIntakeController(_repoMock.Object, _foodServiceMock.Object,
+            new FoodLogCarbHolds(_repoMock.Object, new AuditContext()));
         controller.ControllerContext = new ControllerContext
         {
             HttpContext = new DefaultHttpContext()
@@ -88,6 +95,91 @@ public class CarbIntakeControllerTests
 
         captured.Should().NotBeNull();
         captured!.CorrelationId.Should().NotBeNull().And.NotBe(Guid.Empty);
+    }
+
+    private CarbIntake ServedFoodLog(Guid id, Guid entryId) => new()
+    {
+        Id = id,
+        Timestamp = new DateTime(2026, 12, 15, 12, 0, 0, DateTimeKind.Utc),
+        Carbs = 40,
+        DataSource = DataSources.GoogleHealthConnector,
+        SyncIdentifier = FoodLogCarbs.Live(entryId),
+        LegacyId = "abc",
+    };
+
+    /// <summary>A person's edit of what a loop doses against takes the served row out of what loops read at once.</summary>
+    [Fact]
+    public async Task Update_OfTheCarbsOfAServedFoodLog_DeletesItAndAnswersWithAHeldCopy()
+    {
+        var id = Guid.NewGuid();
+        var entryId = Guid.NewGuid();
+        var existing = ServedFoodLog(id, entryId);
+        _repoMock.Setup(r => r.GetByIdAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(existing);
+        CarbIntake? stored = null;
+        _repoMock
+            .Setup(r => r.HoldFoodLogAsync(id, It.IsAny<CarbIntake>(), WriteOrigin.Live, It.IsAny<CancellationToken>()))
+            .Callback<Guid, CarbIntake, WriteOrigin, CancellationToken>((_, c, _, _) => stored = c)
+            .ReturnsAsync((Guid _, CarbIntake c, WriteOrigin _, CancellationToken _) => c);
+
+        var result = await CreateController().Update(id, new UpdateCarbIntakeRequest
+        {
+            Timestamp = new DateTimeOffset(existing.Timestamp),
+            Carbs = 30,
+        });
+
+        var held = (CarbIntake)((OkObjectResult)result.Result!).Value!;
+        held.Id.Should().NotBe(id);
+        (held.Carbs, held.SyncIdentifier, held.DataSource, held.LegacyId)
+            .Should().Be((30d, FoodLogCarbs.Held(entryId), DataSources.GoogleHealthConnector, (string?)null));
+        stored.Should().BeSameAs(held);
+        _repoMock.Verify(r => r.UpdateAsync(It.IsAny<Guid>(), It.IsAny<CarbIntake>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>Any edit a person makes to a served entry holds it, not only one of what a loop doses against.</summary>
+    [Theory]
+    [InlineData(240, null)]
+    [InlineData(null, 15d)]
+    public async Task Update_OfTheAbsorptionOrCarbTimeOfAServedFoodLog_HoldsIt(int? absorptionTime, double? carbTime)
+    {
+        var id = Guid.NewGuid();
+        var existing = ServedFoodLog(id, Guid.NewGuid());
+        _repoMock.Setup(r => r.GetByIdAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(existing);
+        _repoMock
+            .Setup(r => r.HoldFoodLogAsync(id, It.IsAny<CarbIntake>(), WriteOrigin.Live, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid _, CarbIntake c, WriteOrigin _, CancellationToken _) => c);
+
+        var result = await CreateController().Update(id, new UpdateCarbIntakeRequest
+        {
+            Timestamp = new DateTimeOffset(existing.Timestamp),
+            Carbs = existing.Carbs,
+            AbsorptionTime = absorptionTime,
+            CarbTime = carbTime,
+        });
+
+        var held = (CarbIntake)((OkObjectResult)result.Result!).Value!;
+        (held.AbsorptionTime, held.CarbTime).Should().Be((absorptionTime, carbTime));
+        _repoMock.Verify(r => r.UpdateAsync(It.IsAny<Guid>(), It.IsAny<CarbIntake>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>An update that sends back what the entry holds edits nothing, so loops keep it.</summary>
+    [Fact]
+    public async Task Update_ThatChangesNothingOfAServedFoodLog_KeepsItServed()
+    {
+        var id = Guid.NewGuid();
+        var existing = ServedFoodLog(id, Guid.NewGuid());
+        _repoMock.Setup(r => r.GetByIdAsync(id, It.IsAny<CancellationToken>())).ReturnsAsync(existing);
+        _repoMock
+            .Setup(r => r.UpdateAsync(id, It.IsAny<CarbIntake>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid _, CarbIntake c, WriteOrigin _, CancellationToken _) => c);
+
+        await CreateController().Update(id, new UpdateCarbIntakeRequest
+        {
+            Timestamp = new DateTimeOffset(existing.Timestamp),
+            Carbs = existing.Carbs,
+        });
+
+        _repoMock.Verify(r => r.UpdateAsync(id, It.IsAny<CarbIntake>(), WriteOrigin.Live, It.IsAny<CancellationToken>()), Times.Once);
+        _repoMock.Verify(r => r.DeleteWrittenAsync(It.IsAny<string>(), It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

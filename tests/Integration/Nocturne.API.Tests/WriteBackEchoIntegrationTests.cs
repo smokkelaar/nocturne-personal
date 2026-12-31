@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Nocturne.API.Tests.Integration.Infrastructure;
 using Nocturne.Connectors.Core.Interfaces;
 using Nocturne.Core.Contracts.Entries;
+using Nocturne.Core.Contracts.Events;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Contracts.Treatments;
 using Nocturne.Core.Contracts.V4;
@@ -321,8 +322,7 @@ public class WriteBackEchoIntegrationTests(ApiIntegrationTestFixture fixture, IT
 
     /// <summary>
     /// A copy the connector pulls of a reading write-back may have sent upstream is that reading's
-    /// write-back echo. It lands on the reading and changes nothing, attribution included: a reading
-    /// re-attributed to the connector would no longer be written back.
+    /// write-back echo. It lands on the reading and changes nothing.
     /// </summary>
     [Theory]
     [InlineData("legacy-{0}")]
@@ -380,7 +380,7 @@ public class WriteBackEchoIntegrationTests(ApiIntegrationTestFixture fixture, IT
     public async Task ARecentStatusWrittenBack_IsNotPublishedAgain()
     {
         var device = $"openaps://echo-{Guid.NewGuid():N}";
-        var legacyId = $"loop_status_{Guid.NewGuid():N}";
+        var legacyId = Guid.NewGuid().ToString();
         var at = DateTimeOffset.UtcNow.AddMinutes(-25).ToString("yyyy-MM-ddTHH:mm:ss.fffZ");
         (await AuthenticatedClient.PostAsJsonAsync("/api/v1/devicestatus", new
         {
@@ -463,9 +463,8 @@ public class WriteBackEchoIntegrationTests(ApiIntegrationTestFixture fixture, IT
     /// <summary>
     /// Nightscout re-mints the <c>_id</c> of a treatment written back with an identifier, so every
     /// sync pulls the copy back under an id Nocturne never stored. Keyed by that id, the republish
-    /// rule saw a new treatment each sync, and the write re-attributed the bolus to the connector:
-    /// write-back then skipped it, so an edit made in Nocturne stayed local and the next sync
-    /// restored the stale upstream dose over it. Resolved to the bolus, the copy is its echo.
+    /// rule would see a new treatment each sync, and the write would restore the stale upstream dose
+    /// over an edit made in Nocturne. Resolved to the bolus, the copy is its echo.
     /// </summary>
     [Fact]
     public async Task AWrittenBackTreatment_KeepsItsSourceAcrossSyncs_AndANocturneEditSurvivesTheStaleCopy()
@@ -644,6 +643,84 @@ public class WriteBackEchoIntegrationTests(ApiIntegrationTestFixture fixture, IT
             [PulledBolus(slot, MongoObjectId.NewObjectId(), WireId(id, form), insulin: 4)], ConnectorSource, WriteOrigin.Live));
 
         (await LiveBolusesAsync(slot)).Should().Equal((id, 2.5d));
+    }
+
+    public static TheoryData<bool, bool, bool, bool> PairsOfCopies()
+    {
+        var pairs = new TheoryData<bool, bool, bool, bool>();
+        foreach (var i in Enumerable.Range(0, 16))
+            pairs.Add((i & 1) != 0, (i & 2) != 0, (i & 4) != 0, (i & 8) != 0);
+        return pairs;
+    }
+
+    /// <summary>
+    /// v0.2.3 sent a dose under its record's uuid and v0.3 sent the edited dose under that uuid's prefix, beside it.
+    /// Both name the one record, so one pull of both stores neither, in either order and wherever each name stands,
+    /// for a record with a legacy id as for one without.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(PairsOfCopies))]
+    public async Task TwoPulledCopiesUnderTwoNamesOfOneUuid_LeaveTheOneBolusAsItIs(
+        bool keyed, bool uuidFirst, bool prefixIsIdentifier, bool uuidIsIdentifier)
+    {
+        var slot = UniqueSlot();
+        var id = keyed ? await UploadBolusAsync(slot, $"syn-{Guid.NewGuid():N}") : await CreateV4BolusAsync(slot);
+        var source = (await BolusAsync(id)).DataSourceOrNull();
+        Treatment Copy(string form, bool isIdentifier, double insulin) => isIdentifier
+            ? PulledBolus(slot, MongoObjectId.NewObjectId(), WireId(id, form), insulin)
+            : PulledBolus(slot, WireId(id, form), null, insulin);
+        Treatment[] Copies() => [Copy("uuid", uuidIsIdentifier, 2), Copy("prefix", prefixIsIdentifier, 2.5)];
+
+        foreach (var _ in Enumerable.Range(0, 2))
+        {
+            await PublishAsync(p => p.Treatments.PublishTreatmentsAsync(
+                uuidFirst ? Copies() : Copies().Reverse(), ConnectorSource, WriteOrigin.Live));
+
+            (await LiveBolusesAsync(slot)).Should().Equal((id, 2.5d));
+            (await BolusAsync(id)).DataSourceOrNull().Should().Be(source).And.NotBe(ConnectorSource);
+        }
+    }
+
+    /// <summary>
+    /// A person edits a bolus with no legacy id after a pull planned its copy as the echo and before the pull stores
+    /// what it read. The edit gives the row the legacy id the pull was about to give it. It stays, and stays one bolus.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEditSavedBetweenThePlanAndTheWriteOfAPull_StaysOneBolus(bool prefixIsIdentifier)
+    {
+        var slot = UniqueSlot();
+        var id = await CreateV4BolusAsync(slot);
+        var source = (await BolusAsync(id)).DataSourceOrNull();
+        var prefix = MongoObjectId.FromGuid(id);
+        var echo = prefixIsIdentifier
+            ? PulledBolus(slot, MongoObjectId.NewObjectId(), prefix, 2.5)
+            : PulledBolus(slot, prefix, null, 2.5);
+        var another = PulledBolus(slot.AddMinutes(15), MongoObjectId.NewObjectId(), null, 1);
+
+        await using (var scope = OpenTenantScope())
+        using (NightscoutPull.Begin())
+        {
+            var selected = await scope.ServiceProvider.GetRequiredService<ITreatmentService>()
+                .SelectForRepublishAsync(ConnectorSource, [echo, another]);
+            selected.Echoes.Should().ContainSingle().Which.Should().BeSameAs(echo);
+
+            (await AuthenticatedClient.PutAsJsonAsync("/api/v1/treatments", new
+            {
+                _id = prefix,
+                eventType = "Correction Bolus",
+                insulin = 4.0,
+                created_at = slot.ToString("O"),
+            })).IsSuccessStatusCode.Should().BeTrue();
+            (await BolusAsync(id)).GetProperty("legacyId").GetString().Should().Be(prefix);
+
+            (await scope.ServiceProvider.GetRequiredService<IConnectorPublisher>().Treatments
+                .PublishTreatmentsAsync([.. selected.Decompose, .. selected.Echoes], ConnectorSource, WriteOrigin.Live)).Should().BeTrue();
+        }
+
+        (await LiveBolusesAsync(slot)).Should().Equal((id, 4d));
+        (await BolusAsync(id)).DataSourceOrNull().Should().Be(source).And.NotBe(ConnectorSource);
     }
 
     /// <summary>

@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Nocturne.Connectors.Core.Extensions;
 using Nocturne.Connectors.Core.Interfaces;
 using Nocturne.Connectors.Core.Models;
 using Nocturne.Connectors.Core.Services;
@@ -29,7 +30,7 @@ public class AuthTokenProviderBaseTenantGuardTests
         using var httpClient = new HttpClient();
         var provider = new TestTokenProvider(
             httpClient,
-            new ConnectorTokenCache(),
+            new ConnectorTokenCache(TimeProvider.System),
             NoOpResolver,
             tenantAccessor,
             NullLogger<TestTokenProvider>.Instance);
@@ -50,7 +51,7 @@ public class AuthTokenProviderBaseTenantGuardTests
         using var httpClient = new HttpClient();
         var provider = new TestTokenProvider(
             httpClient,
-            new ConnectorTokenCache(),
+            new ConnectorTokenCache(TimeProvider.System),
             NoOpResolver,
             tenantAccessor,
             NullLogger<TestTokenProvider>.Instance);
@@ -66,6 +67,9 @@ public class AuthTokenProviderBaseTenantGuardTests
 public class TestConnectorConfig : BaseConnectorConfiguration
 {
     public TestConnectorConfig() => ConnectSource = ConnectSource.Dexcom;
+
+    [ConnectorProperty(ConnectorPropertyKey.Username)]
+    public string Username { get; init; } = string.Empty;
 }
 
 file class TestTokenProvider(

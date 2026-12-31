@@ -31,6 +31,7 @@ public sealed record FlagRuleRequest(
     NotificationUrgency? Level) : IFlagFactFields;
 
 /// <summary>A flag rule, and how many of the people it applies to it cannot be checked for by the caller.</summary>
+/// <param name="Rule">The fact the rule judges, the value it compares it with, and the level it flags at.</param>
 /// <param name="CannotCheckCount">
 /// How many of the people the caller follows that the rule applies to it cannot be checked for: the caller reads only
 /// their last 24 hours, or lacks a scope the fact needs. For a team's rule, of the people the team follows that the
@@ -108,7 +109,7 @@ public class FlagRulesController(
         var held = await rules.GetOfSubjectAsync(subjectId, ct);
         var people = held.Count == 0
             ? []
-            : await overview.GetGlucoseReadTenantsAsync(subjectId, HttpContext.GetTenantlessTokenScopes(caller), caller.AuthType, ct);
+            : await overview.GetGlucoseReadTenantsAsync(subjectId, ct);
         return Ok(Summaries(held, people, caller, FlagRuleLimits.PerViewer));
     }
 
@@ -166,8 +167,7 @@ public class FlagRulesController(
         }
 
         var caller = HttpContext.GetAuthContext() ?? AuthContext.Unauthenticated();
-        var readable = await overview.GetGlucoseReadTenantsAsync(
-            subjectId, HttpContext.GetTenantlessTokenScopes(caller), caller.AuthType, ct);
+        var readable = await overview.GetGlucoseReadTenantsAsync(subjectId, ct);
         IReadOnlyList<GlucoseReadTenant> people = ofTeam is null ? readable : [.. readable.Where(p => ofTeam.Contains(p.Tenant.Id))];
 
         var cannotCheck = catalogue.CannotCheckCount(dataset, field, days, comparison, value, people, caller.LimitTo24Hours);
@@ -255,8 +255,7 @@ public class FlagRulesController(
         if (held.Count > 0
             && (await teams.GetTeamsAndTheirPeopleAsync(subjectId, now, ct)).FirstOrDefault(t => t.Id == teamId) is { } team)
         {
-            var readable = await overview.GetGlucoseReadTenantsAsync(
-                subjectId, HttpContext.GetTenantlessTokenScopes(caller), caller.AuthType, ct);
+            var readable = await overview.GetGlucoseReadTenantsAsync(subjectId, ct);
             people = [.. readable.Where(person => team.People.Contains(person.Tenant.Id))];
         }
         return Ok(Summaries(held, people, caller, FlagRuleLimits.PerTeam));

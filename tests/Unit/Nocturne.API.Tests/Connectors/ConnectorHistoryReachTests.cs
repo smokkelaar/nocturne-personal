@@ -1,3 +1,5 @@
+using Nocturne.API.Tests.TestDoubles;
+using Nocturne.API.Services;
 using System.Reflection;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
@@ -6,6 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Nocturne.API.Services.Connectors;
 using Nocturne.API.Services.Demo;
+using Nocturne.API.Services.Profiles;
 using Nocturne.API.Services.Realtime;
 using Nocturne.Connectors.Core.Interfaces;
 using Nocturne.Connectors.Core.Extensions;
@@ -76,7 +79,7 @@ public class ConnectorHistoryReachTests
         using var context = db.CreateContext(TenantId);
         context.Tenants.Add(new TenantEntity { Id = TenantId, Slug = "tenant", DisplayName = "Tenant", IsActive = true });
         await context.SaveChangesAsync();
-        var repository = new ConnectorConfigurationRepository(context.AsFactory());
+        var repository = new ConnectorConfigurationRepository(context.AsFactory(), time: TimeProvider.System);
         if (stored is not null)
             await repository.SaveConfigurationAsync("glooko", stored, null, null, CancellationToken.None);
         var instance = new ConfigurationBuilder()
@@ -124,35 +127,43 @@ public class ConnectorHistoryReachTests
             .OfType<ConnectorRegistrationAttribute>()
             .DistinctBy(r => r.ConnectorName)];
 
-    private static ConnectorConfigurationService ConfigurationService(
-        NocturneDbContext context, ConnectorConfigurationRepository repository, IConfiguration instance) =>
+    internal static ConnectorConfigurationService ConfigurationService(
+        NocturneDbContext context, ConnectorConfigurationRepository repository, IConfiguration instance, bool onlySite = true) =>
         new(
             repository,
-            new SubjectRepository(context.AsFactory(), AccountLinkRoutes.Off),
+            new SubjectRepository(context.AsFactory(), AccountLinkRoutes.Off, time: TimeProvider.System),
             new OAuthGrantRepository(context.AsFactory()),
             Mock.Of<ISecretEncryptionService>(),
             Mock.Of<ISignalRBroadcastService>(),
-            Mock.Of<IAuditContext>(),
+            new TestAuditActor(),
             instance,
+            new FixedOnlySite(onlySite),
+            NoPrivateOrigins.Instance,
             Mock.Of<IHostEnvironment>(),
             Enumerable.Empty<IConnectorCacheInvalidator>(),
             TimeProvider.System,
             NullLogger<ConnectorConfigurationService>.Instance);
 
-    private static DataSourceService CreateService(
-        NocturneDbContext context, IConnectorConfigurationService? configurations = null) => new(
+    internal static DataSourceService CreateService(
+        NocturneDbContext context, IConnectorConfigurationService? configurations = null,
+        ITherapySettingsRepository? therapySettings = null) => new(
         Mock.Of<ISourceOwnedDataReader>(),
         Mock.Of<ISourceOwnedDataPurge>(),
         Mock.Of<IDemoDataPurge>(),
+        PurgingTreatments.Service,
         Mock.Of<IConnectorConfigurationRepository>(),
         Mock.Of<ISensorGlucoseRepository>(),
         Mock.Of<IMeterGlucoseRepository>(),
         Mock.Of<ICalibrationRepository>(),
-        Mock.Of<IAuditContext>(),
+        therapySettings ?? Mock.Of<ITherapySettingsRepository>(),
+        Mock.Of<IRemoteControlRegistrationPurge>(),
+        new TestAuditActor(),
         configurations ?? Mock.Of<IConnectorConfigurationService>(),
         Nocturne.API.Tests.Infrastructure.ProfileActivationTestDeps.Writer(context),
         [],
         [],
+        new TenantRunGuard(),
+        SettableTenantAccessor.Resolved(),
         TimeProvider.System,
         NullLogger<DataSourceService>.Instance);
 }

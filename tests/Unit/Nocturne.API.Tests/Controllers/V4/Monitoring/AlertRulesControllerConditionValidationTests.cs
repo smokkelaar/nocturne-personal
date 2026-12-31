@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using Nocturne.API.Tests.Services.Relay;
 using Nocturne.Alerts.Corpus;
 using Nocturne.API.Controllers.V4.Monitoring;
 using Nocturne.API.Models.Requests.V4;
@@ -31,31 +32,81 @@ public class AlertRulesControllerConditionValidationTests
     private static readonly Guid Tenant = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
 
     private static (AlertRulesController Controller, NocturneDbContext Db) CreateController(
-        IAlertRuleConditionValidator validator, ILogger<AlertRulesController>? logger = null)
+        IAlertRuleConditionValidator validator, ILogger<AlertRulesController>? logger = null,
+        IAlertReferenceService? references = null)
     {
         var options = new DbContextOptionsBuilder<NocturneDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
             .Options;
         var ctx = new NocturneDbContext(options) { TenantId = Tenant };
         var controller = new AlertRulesController(
+            TestRelayGate.Off,
             new TestNocturneDbContextFactory(ctx),
             new TenantMembershipRepository(new TestNocturneDbContextFactory(ctx), AccountLinkRoutes.Off),
-            new SubjectRepository(new TestNocturneDbContextFactory(ctx), AccountLinkRoutes.Off),
+            new SubjectRepository(new TestNocturneDbContextFactory(ctx), AccountLinkRoutes.Off, time: TimeProvider.System),
             new AlertRepository(new TestNocturneDbContextFactory(ctx)),
             new AlertRuleRepository(new TestNocturneDbContextFactory(ctx), TimeProvider.System),
+            new DndWindowRepository(new TestNocturneDbContextFactory(ctx), TimeProvider.System),
             SettableTenantAccessor.Resolved(ctx.TenantId),
-            Mock.Of<IAlertReferenceService>(),
+            references ?? Mock.Of<IAlertReferenceService>(),
             Mock.Of<IAlertDeliveryService>(),
             Mock.Of<IRuleScopeClassifier>(),
             validator,
             Mock.Of<ISecretEncryptionService>(),
             Rearms.Unannounced(),
             new AlertRuleRetirement(Mock.Of<IExcursionTracker>(), Mock.Of<IExcursionResolutionHandler>(), Mock.Of<IUnevaluableRuleNotice>(), Mock.Of<IAlertSupersessionCheck>()),
-            logger ?? Mock.Of<ILogger<AlertRulesController>>(), TimeProvider.System);
+            logger ?? Mock.Of<ILogger<AlertRulesController>>(), TimeProvider.System).AsOwner();
         return (controller, ctx);
     }
 
     private static object Json(string json) => JsonSerializer.Deserialize<JsonElement>(json);
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    public async Task A_save_that_leaves_the_rule_on_is_refused_when_its_auto_resolve_reads_a_deleted_rule(
+        bool enabled, bool update, bool refused)
+    {
+        const string autoResolve = """{"schema_version":2,"type":"alert_state"}""";
+        var issue = new RustValidationIssue("auto_resolve", "auto_resolve", "not_found", "alert_id");
+        var references = new Mock<IAlertReferenceService>();
+        references
+            .Setup(s => s.FindMissingAuxiliaryTargetsAsync(autoResolve, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([issue]);
+        var (controller, db) = CreateController(new NoConditionIssues(), references: references.Object);
+        var body = Json("""{"schema_version":2,"operator":"<","value":70}""");
+        var id = Guid.NewGuid();
+        if (update)
+        {
+            db.AlertRules.Add(new AlertRuleEntity
+            {
+                Id = id, TenantId = Tenant, Name = "Before", ConditionType = AlertConditionType.Threshold,
+                ConditionParams = body.ToString()!, ClientConfiguration = "{}", IsEnabled = enabled,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var result = update
+            ? (await controller.UpdateRule(id, new UpdateAlertRuleRequest
+            {
+                Name = "Low", ConditionType = AlertConditionType.Threshold, ConditionParams = body, IsEnabled = enabled,
+                AutoResolveEnabled = true, AutoResolveParams = Json(autoResolve),
+            }, CancellationToken.None)).Result
+            : (await controller.CreateRule(new CreateAlertRuleRequest
+            {
+                Name = "Low", ConditionType = AlertConditionType.Threshold, ConditionParams = body, IsEnabled = enabled,
+                AutoResolveEnabled = true, AutoResolveParams = Json(autoResolve),
+            }, CancellationToken.None)).Result;
+
+        if (refused)
+            result.Should().BeOfType<BadRequestObjectResult>().Which.Value
+                .Should().BeOfType<ValidationProblemDetails>().Which.Extensions["issues"]
+                .Should().BeEquivalentTo(new[] { issue });
+        db.ChangeTracker.Clear();
+        (await db.AlertRules.CountAsync(r => r.Name == "Low")).Should().Be(refused ? 0 : 1);
+    }
 
     [Fact]
     public async Task CreateRule_returns_the_validators_issues_as_a_validation_problem_and_saves_nothing()
@@ -442,6 +493,34 @@ public class AlertRulesControllerConditionValidationTests
             null);
 
         issues.Should().BeEmpty();
+    }
+
+    [NativeTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CreateRule_rejects_conditions_past_the_limits_of_a_rule(bool inSnooze)
+    {
+        var (controller, db) = CreateController(new AlertRuleConditionValidator());
+        var conditions = string.Join(',', Enumerable.Repeat(
+            inSnooze
+                ? """{"schema_version":2,"type":"threshold","threshold":{"operator":"<","value":70}}"""
+                : """{"type":"threshold","threshold":{"operator":"<","value":70}}""",
+            AlertRuleLimits.MaxConditions + 1));
+
+        var result = await controller.CreateRule(new CreateAlertRuleRequest
+        {
+            Name = "Low",
+            ConditionType = inSnooze ? AlertConditionType.Threshold : AlertConditionType.Composite,
+            ConditionParams = Json(inSnooze
+                ? """{"schema_version":2,"operator":"<","value":70}"""
+                : $$"""{"schema_version":2,"operator":"or","conditions":[{{conditions}}]}"""),
+            ClientConfiguration = inSnooze
+                ? Json($$$"""{"snooze":{"smartSnooze":true,"conditions":[{{{conditions}}}]}}""")
+                : null,
+        }, CancellationToken.None);
+
+        result.Result.Should().BeOfType<ObjectResult>().Which.StatusCode.Should().Be(400);
+        (await db.AlertRules.CountAsync()).Should().Be(0);
     }
 
     [NativeTheory]

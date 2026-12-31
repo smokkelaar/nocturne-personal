@@ -168,13 +168,15 @@ fn margined_payloads() -> Vec<(ConditionKind, Value)> {
             json!({ "of": "max", "operator": ">", "value": 250, "window_minutes": 120,
                 "clear_margin": 20 }),
         ),
+        (ConditionKind::EventualGlucose, low_with_margin()),
+        (ConditionKind::CarbsRequired, cmp(">")),
     ]
 }
 
 #[test]
 fn every_comparison_leaf_reads_a_margin() {
     let payloads = margined_payloads();
-    assert_eq!(payloads.len(), 13);
+    assert_eq!(payloads.len(), 15);
     for (kind, payload) in payloads {
         let parsed = parse_body(kind, &payload).unwrap_or_else(|e| panic!("{kind:?}: {e}"));
         let margin = parsed.margined().and_then(|m| m.clear_margin());
@@ -218,6 +220,10 @@ fn a_leaf_without_a_margin_does_not_read_one() {
         ),
         (
             ConditionKind::TimeSinceLastBolus,
+            json!({ "operator": ">", "minutes": 15 }),
+        ),
+        (
+            ConditionKind::TimeSinceLastFluid,
             json!({ "operator": ">", "minutes": 15 }),
         ),
         (
@@ -629,6 +635,13 @@ fn the_leaf_log_reads_each_leaf_with_its_polarity() {
     );
     let e = step(&r, &glucose("67", base()), base(), &mut open());
     assert_eq!(e.leaves, Some(vec![Truth::True, Truth::False]));
+
+    let double = rule(
+        "not",
+        json!({ "child": node("not", json!({ "child": node("threshold", low_with_margin()) })) }),
+    );
+    let e = step(&double, &glucose("72", base()), base(), &mut open());
+    assert_eq!((e.root, e.leaves), (Truth::True, Some(vec![Truth::True])));
 }
 
 fn issues(
@@ -686,6 +699,13 @@ fn a_margin_under_sustained_is_invalid() {
         ),
         reason("sustained[0].sustained[0].threshold")
     );
+    assert_eq!(
+        issues(
+            ConditionKind::Sustained,
+            &under(node("eventual_glucose", low_with_margin()))
+        ),
+        reason("sustained[0].eventual_glucose")
+    );
     let zero = node(
         "threshold",
         json!({ "operator": "<", "value": 70, "clear_margin": 0 }),
@@ -705,6 +725,74 @@ fn a_margin_under_sustained_is_invalid() {
     assert!(r.parse_body().is_ok());
     assert!(
         nocturne_alerts_core::engine::parse_auto_resolve(r.auto_resolve_params.as_ref()).is_none()
+    );
+}
+
+/// Every problem is reported at once, so correcting one never uncovers a margin
+/// that was already refused (engine-semantics.md §1.4).
+#[test]
+fn a_margin_under_sustained_is_reported_whatever_else_is_wrong() {
+    let under = |minutes: i64, conditions: Value| {
+        json!({ "minutes": minutes, "child": node(
+            "composite",
+            json!({ "operator": "and", "conditions": conditions }),
+        ) })
+    };
+    let low = node("threshold", low_with_margin());
+    let margin = Some("clear_margin");
+    let refused = |i: usize| {
+        (
+            format!("sustained[0].composite[{i}].threshold"),
+            "margin_under_sustained",
+            margin,
+        )
+    };
+
+    let equal = node(
+        "threshold",
+        json!({ "operator": "==", "value": 100, "clear_margin": 5 }),
+    );
+    assert_eq!(
+        issues(
+            ConditionKind::Sustained,
+            &under(10, json!([equal, low.clone()]))
+        ),
+        vec![
+            refused(0),
+            (
+                "sustained[0].composite[0].threshold".to_owned(),
+                "margin_on_equality",
+                margin
+            ),
+            refused(1),
+        ]
+    );
+    let no_operator = node("threshold", json!({ "value": 70, "clear_margin": 5 }));
+    assert_eq!(
+        issues(
+            ConditionKind::Sustained,
+            &under(10, json!([no_operator, low.clone()]))
+        ),
+        vec![
+            (
+                "sustained[0].composite[0].threshold".to_owned(),
+                "field_missing",
+                Some("operator")
+            ),
+            refused(0),
+            refused(1),
+        ]
+    );
+    assert_eq!(
+        issues(ConditionKind::Sustained, &under(0, json!([low]))),
+        vec![
+            (
+                "sustained".to_owned(),
+                "minutes_not_positive",
+                Some("minutes")
+            ),
+            refused(0),
+        ]
     );
 }
 
@@ -932,6 +1020,54 @@ fn a_lower_bound_reservoir_decides_against_the_widened_limit() {
     );
 }
 
+/// An upper-bound reading decides against the widened limit: `<` is true once the bound is
+/// below the limit, else unknown; `>` is false once the bound is at or below it.
+#[test]
+fn an_upper_bound_reservoir_decides_against_the_widened_limit() {
+    let r = rule(
+        "reservoir",
+        json!({ "operator": "<", "value": 20, "clear_margin": 5 }),
+    );
+    let reservoir = |units: &str| SensorContext {
+        reservoir_units: Some(d(units)),
+        reservoir_is_upper_bound: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        step(&r, &reservoir("19"), base(), &mut EngineState::new()).root,
+        Truth::True
+    );
+    assert_eq!(
+        step(&r, &reservoir("22"), base(), &mut EngineState::new()).root,
+        Truth::Unknown
+    );
+    assert_eq!(
+        step(&r, &reservoir("22"), base(), &mut open()).root,
+        Truth::True
+    );
+    assert_eq!(
+        step(&r, &reservoir("25"), base(), &mut open()).root,
+        Truth::Unknown
+    );
+
+    let gt = rule(
+        "reservoir",
+        json!({ "operator": ">", "value": 50, "clear_margin": 10 }),
+    );
+    assert_eq!(
+        step(&gt, &reservoir("50"), base(), &mut EngineState::new()).root,
+        Truth::False
+    );
+    assert_eq!(
+        step(&gt, &reservoir("41"), base(), &mut open()).root,
+        Truth::Unknown
+    );
+    assert_eq!(
+        step(&gt, &reservoir("40"), base(), &mut open()).root,
+        Truth::False
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Auto-resolve, next change
 // ---------------------------------------------------------------------------
@@ -977,7 +1113,7 @@ fn a_flag_change_on_a_margined_body_is_due_at_once() {
         ..glucose("72", base())
     };
     let tick = base() + TimeDelta::nanoseconds(100);
-    let stale = base() + TimeDelta::minutes(11);
+    let stale = base() + TimeDelta::minutes(12);
 
     let margined = resolving(low_with_margin());
     let e = step(&margined, &ctx, base(), &mut open());
@@ -1011,7 +1147,7 @@ fn an_opening_under_not_continues_on_the_next() {
     assert_eq!(kinds[0], TransitionType::ExcursionOpened);
     assert_eq!(
         evaluations[0].next_change_at,
-        Some(at(0) + TimeDelta::minutes(11)),
+        Some(at(0) + TimeDelta::minutes(12)),
         "an opening reads at least as true next, so nothing is due at once"
     );
     assert!(
@@ -1313,6 +1449,8 @@ struct Facts {
     trend: i64,
     reservoir: i64,
     reservoir_lower_bound: bool,
+    reservoir_upper_bound: bool,
+    reservoir_floor: Option<i64>,
 }
 
 impl Facts {
@@ -1322,6 +1460,8 @@ impl Facts {
             trend_rate: Some(Decimal::from(self.trend)),
             reservoir_units: Some(Decimal::from(self.reservoir)),
             reservoir_is_lower_bound: self.reservoir_lower_bound,
+            reservoir_is_upper_bound: self.reservoir_upper_bound,
+            reservoir_floor: self.reservoir_floor.map(Decimal::from),
             ..glucose(&self.glucose.to_string(), base())
         }
     }
@@ -1415,13 +1555,18 @@ impl Tree {
             Tree::Reservoir { op, value, margin } => {
                 let limit = toward_true(op, *value, *margin);
                 let b = f.reservoir;
-                if !f.reservoir_lower_bound {
+                let allowed: Vec<bool> = if f.reservoir_lower_bound {
+                    (b..=b + 200).map(|x| compare(op, x, limit)).collect()
+                } else if f.reservoir_upper_bound {
+                    (f.reservoir_floor.unwrap_or(0)..=b)
+                        .map(|x| compare(op, x, limit))
+                        .collect()
+                } else {
                     return Some(compare(op, b, limit));
-                }
-                let from_b_up: Vec<bool> = (b..=b + 200).map(|x| compare(op, x, limit)).collect();
-                if from_b_up.iter().all(|&t| t) {
+                };
+                if allowed.iter().all(|&t| t) {
                     Some(true)
-                } else if from_b_up.iter().all(|&t| !t) {
+                } else if allowed.iter().all(|&t| !t) {
                     Some(false)
                 } else {
                     None
@@ -1500,7 +1645,7 @@ fn tree() -> impl Strategy<Value = Tree> {
         (60..=80i64, 0..=10i64).prop_map(|(value, margin)| Tree::Below { value, margin }),
         (60..=80i64, 0..=10i64).prop_map(|(value, margin)| Tree::Above { value, margin }),
         (op(), 0..=4i64, 0..=3i64).prop_map(|(op, value, margin)| Tree::Iob { op, value, margin }),
-        (op(), 10..=30i64, 0..=5i64).prop_map(|(op, value, margin)| Tree::Reservoir {
+        (op(), -3..=30i64, 0..=5i64).prop_map(|(op, value, margin)| Tree::Reservoir {
             op,
             value,
             margin
@@ -1520,15 +1665,23 @@ fn tree() -> impl Strategy<Value = Tree> {
 }
 
 fn facts() -> impl Strategy<Value = Facts> {
-    (50..=95i64, -2..=8i64, -6..=6i64, 0..=40i64, any::<bool>()).prop_map(
-        |(glucose, iob, trend, reservoir, reservoir_lower_bound)| Facts {
+    (
+        50..=95i64,
+        -2..=8i64,
+        -6..=6i64,
+        0..=40i64,
+        0..3u8,
+        proptest::option::of(0..=40i64),
+    )
+        .prop_map(|(glucose, iob, trend, reservoir, bound, floor)| Facts {
             glucose,
             iob,
             trend,
             reservoir,
-            reservoir_lower_bound,
-        },
-    )
+            reservoir_lower_bound: bound == 1,
+            reservoir_upper_bound: bound == 2,
+            reservoir_floor: floor.map(|f| f.min(reservoir)),
+        })
 }
 
 fn tree_rule(t: &Tree) -> Rule {

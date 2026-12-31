@@ -16,12 +16,14 @@ namespace Nocturne.API.Tests.Controllers.V1;
 
 /// <summary>
 /// Nightscout's PUT /api/v1/treatments is an upsert keyed on the body's <c>_id</c>: Loop edits a
-/// carb entry or replaces an override that way, and an unknown <c>_id</c> inserts.
+/// carb entry or replaces an override that way, and an unknown <c>_id</c> inserts. Loop sends a uuid in
+/// upper case, which is matched and stored in lower case.
 /// </summary>
 [Trait("Category", "Unit")]
 public class TreatmentsSaveTests
 {
     private const string LoopId = "69F15FD2-8075-4DEB-AEA3-4352F455840D";
+    private const string StoredLoopId = "69f15fd2-8075-4deb-aea3-4352f455840d";
 
     private readonly Mock<ITreatmentService> _service = new();
     private readonly TreatmentsController _controller;
@@ -38,8 +40,8 @@ public class TreatmentsSaveTests
         };
 
         _service
-            .Setup(s => s.CreateV1TreatmentsAsync(It.IsAny<IEnumerable<Treatment>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((IEnumerable<Treatment> t, WriteOrigin _, CancellationToken _) =>
+            .Setup(s => s.CreateV1TreatmentsAsync(It.IsAny<IEnumerable<Treatment>>(), It.IsAny<WriteOrigin>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IEnumerable<Treatment> t, WriteOrigin _, bool _, CancellationToken _) =>
                 new BulkWrite<Treatment>(t.ToList(), 0));
     }
 
@@ -48,14 +50,14 @@ public class TreatmentsSaveTests
     {
         var stored = new Treatment { Id = LoopId, EventType = "Temporary Override", Duration = 30 };
         _service
-            .Setup(s => s.UpdateV1TreatmentAsync(LoopId, It.IsAny<Treatment>(), It.IsAny<CancellationToken>()))
+            .Setup(s => s.UpdateV1TreatmentAsync(StoredLoopId, It.IsAny<Treatment>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(stored);
 
         var result = await _controller.SaveTreatments(Body(Override(duration: 30)));
 
         result.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeSameAs(stored);
         _service.Verify(s => s.UpdateV1TreatmentAsync(
-            LoopId, It.Is<Treatment>(t => t.Duration == 30), It.IsAny<CancellationToken>()), Times.Once);
+            StoredLoopId, It.Is<Treatment>(t => t.Duration == 30), It.IsAny<CancellationToken>()), Times.Once);
         VerifyNothingCreated();
     }
 
@@ -67,10 +69,24 @@ public class TreatmentsSaveTests
         var result = await _controller.SaveTreatments(Body(Override(duration: 30)));
 
         var saved = Saved(result);
-        saved.Id.Should().Be(LoopId);
+        saved.Id.Should().Be(StoredLoopId);
         saved.Duration.Should().Be(30);
         _service.Verify(s => s.CreateV1TreatmentsAsync(
-            It.Is<IEnumerable<Treatment>>(t => t.Single().Id == LoopId), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()), Times.Once);
+            It.Is<IEnumerable<Treatment>>(t => t.Single().Id == StoredLoopId), It.IsAny<WriteOrigin>(), false, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>Loop resends after any other status, and the resend would store a second meal.</summary>
+    [Fact]
+    public async Task Put_OvertakenByAnotherEdit_AnswersThatNothingWasSaved()
+    {
+        _service
+            .Setup(s => s.UpdateV1TreatmentAsync(StoredLoopId, It.IsAny<Treatment>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(RecreationBlockedException.ForSyncKey("CarbIntake", "source", "key"));
+
+        var result = await _controller.SaveTreatments(Body(Override(duration: 30)));
+
+        result.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeEquivalentTo(Array.Empty<Treatment>());
+        VerifyNothingCreated();
     }
 
     [Theory]
@@ -99,9 +115,10 @@ public class TreatmentsSaveTests
             created_at = "2026-09-30T01:00:00.000Z",
         }));
 
-        Saved(result).Id.Should().Be(identifier);
+        const string storedIdentifier = "0e5b7b1c-6e5a-4e9b-9c55-0b8c0c3e2a11";
+        Saved(result).Id.Should().Be(storedIdentifier);
         _service.Verify(s => s.UpdateV1TreatmentAsync(
-            identifier, It.IsAny<Treatment>(), It.IsAny<CancellationToken>()), Times.Once);
+            storedIdentifier, It.IsAny<Treatment>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -151,8 +168,8 @@ public class TreatmentsSaveTests
     public async Task Put_WhenTheStoreRefusesTheTreatment_Answers200WithTheRefusalOnItsEcho()
     {
         _service
-            .Setup(s => s.CreateV1TreatmentsAsync(It.IsAny<IEnumerable<Treatment>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((IEnumerable<Treatment> submitted, WriteOrigin _, CancellationToken _) => new BulkWrite<Treatment>([], 0)
+            .Setup(s => s.CreateV1TreatmentsAsync(It.IsAny<IEnumerable<Treatment>>(), It.IsAny<WriteOrigin>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IEnumerable<Treatment> submitted, WriteOrigin _, bool _, CancellationToken _) => new BulkWrite<Treatment>([], 0)
             {
                 Rejected = [new BulkWriteRejection<Treatment>(0, submitted.Single(), "value too long")],
             });
@@ -210,7 +227,7 @@ public class TreatmentsSaveTests
         var replaced = new Treatment { Id = sameEvent, EventType = "Note", Notes = "edited" };
         _service
             .Setup(s => s.FindSameEventIdAsync(
-                It.Is<Treatment>(t => t.Mills == mills && t.EventType == "Note"), It.IsAny<CancellationToken>()))
+                It.Is<Treatment>(t => t.Mills == mills && t.EventType == "Note"), false, It.IsAny<CancellationToken>()))
             .ReturnsAsync(sameEvent);
         _service
             .Setup(s => s.UpdateV1TreatmentAsync(sameEvent, It.IsAny<Treatment>(), It.IsAny<CancellationToken>()))
@@ -229,7 +246,7 @@ public class TreatmentsSaveTests
     public async Task Put_WithoutAnId_CreatesWhenNothingIsStoredAtThatTimeWithThatEventType()
     {
         _service
-            .Setup(s => s.FindSameEventIdAsync(It.IsAny<Treatment>(), It.IsAny<CancellationToken>()))
+            .Setup(s => s.FindSameEventIdAsync(It.IsAny<Treatment>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((string?)null);
 
         var result = await _controller.SaveTreatments(
@@ -239,17 +256,17 @@ public class TreatmentsSaveTests
         _service.Verify(s => s.UpdateV1TreatmentAsync(
             It.IsAny<string>(), It.IsAny<Treatment>(), It.IsAny<CancellationToken>()), Times.Never);
         _service.Verify(s => s.CreateV1TreatmentsAsync(
-            It.IsAny<IEnumerable<Treatment>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()), Times.Once);
+            It.IsAny<IEnumerable<Treatment>>(), It.IsAny<WriteOrigin>(), false, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]
-    [InlineData(LoopId)]
-    [InlineData("3f0b8b54aa1c4f7d8e2a6c11")]
-    public async Task Put_WithTheIdOfATreatmentTheUserDeleted_SavesNothing(string id)
+    [InlineData(LoopId, StoredLoopId)]
+    [InlineData("3f0b8b54aa1c4f7d8e2a6c11", "3f0b8b54aa1c4f7d8e2a6c11")]
+    public async Task Put_WithTheIdOfATreatmentTheUserDeleted_SavesNothing(string id, string storedId)
     {
         UnknownIds();
         _service
-            .Setup(s => s.IsTreatmentDeletedByUserAsync(id, It.IsAny<CancellationToken>()))
+            .Setup(s => s.IsTreatmentDeletedByUserAsync(storedId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
 
         var result = await _controller.SaveTreatments(Body(new
@@ -293,8 +310,8 @@ public class TreatmentsSaveTests
     {
         UnknownIds();
         _service
-            .Setup(s => s.CreateV1TreatmentsAsync(It.IsAny<IEnumerable<Treatment>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((IEnumerable<Treatment> t, WriteOrigin _, CancellationToken _) => new BulkWrite<Treatment>(t.ToList(), 1));
+            .Setup(s => s.CreateV1TreatmentsAsync(It.IsAny<IEnumerable<Treatment>>(), It.IsAny<WriteOrigin>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IEnumerable<Treatment> t, WriteOrigin _, bool _, CancellationToken _) => new BulkWrite<Treatment>(t.ToList(), 1));
 
         var result = await _controller.SaveTreatments(Body(Override(duration: 30)));
 
@@ -311,7 +328,7 @@ public class TreatmentsSaveTests
             LoopId, new Treatment { EventType = "Temporary Override", Duration = 30 });
 
         result.Result.Should().BeOfType<OkObjectResult>()
-            .Which.Value.Should().BeOfType<Treatment>().Which.Id.Should().Be(LoopId);
+            .Which.Value.Should().BeOfType<Treatment>().Which.Id.Should().Be(StoredLoopId);
     }
 
     [Fact]
@@ -331,7 +348,7 @@ public class TreatmentsSaveTests
         .ReturnsAsync((Treatment?)null);
 
     private void VerifyNothingCreated() => _service.Verify(s => s.CreateV1TreatmentsAsync(
-        It.IsAny<IEnumerable<Treatment>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()), Times.Never);
+        It.IsAny<IEnumerable<Treatment>>(), It.IsAny<WriteOrigin>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
 
     private static object Override(double duration) => new
     {

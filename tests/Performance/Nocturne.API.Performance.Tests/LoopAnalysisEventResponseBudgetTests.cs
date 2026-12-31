@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using Microsoft.Extensions.Logging.Abstractions;
 using Nocturne.Core.Clinical.LoopAnalysis;
 using Nocturne.Core.Clinical.Treatments;
 using Nocturne.Core.Models;
@@ -73,7 +72,7 @@ public class LoopAnalysisEventResponseBudgetTests(ITestOutputHelper output)
             carbRatioEntries: [new ScheduleEntry { TimeAsSeconds = 0, Value = 10 }]);
         var timeline = new TherapyTimeline([new TherapySegment(compareFrom - Day, end + 1, snapshot)]);
         var iob = new IobCalculator(null!, null!, null!, null!, null!, null!);
-        var cob = new CobCalculator(NullLogger<CobCalculator>.Instance, iob, null!, null!, null!, null!);
+        var cob = new CobCalculator(iob, null!, null!, null!, null!);
         var definition = sixGroups ? new EventResponseDefinition
         {
             MinutesBefore = EventResponseDefinition.MinutesBeforeChoices[^1],
@@ -129,7 +128,7 @@ public class LoopAnalysisEventResponseBudgetTests(ITestOutputHelper output)
                 Carbs = [.. carbs.Select(c => new CarbEvent(c.Mills, c.Carbs))],
                 IobCob = IobCobSeries.Build(iob, cob, boluses, carbs, temps, PumpSuspensions.None, timeline, new ScheduledBasal([new BasalSegment(compareFrom - Day, end + 1, 0.8, 0.8, "Default")], []), null, start, end - 1, end - 1, 5 * Minute),
                 CalculatedIobCobTime = DailyProfileCalculator.CalculableIobCobTime(
-                    evidence, boluses.Select(b => b.Mills).Concat(carbs.Select(c => c.Mills))),
+                    evidence, [.. boluses.Select(b => (b.Mills, b.InsulinContext))], carbs.Select(c => c.Mills), timeline),
             },
         };
         var masks = new LoopAnalysisMasks();

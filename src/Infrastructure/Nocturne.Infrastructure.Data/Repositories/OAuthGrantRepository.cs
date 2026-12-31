@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Nocturne.Core.Contracts.Auth;
 using Nocturne.Core.Contracts.Multitenancy;
+using Nocturne.Core.Models;
 using Nocturne.Core.Models.Authorization;
 using Nocturne.Infrastructure.Data.Entities;
 using Nocturne.Infrastructure.Data.Extensions;
@@ -20,9 +21,6 @@ namespace Nocturne.Infrastructure.Data.Repositories;
 /// </remarks>
 public class OAuthGrantRepository : IOAuthGrantRepository
 {
-    /// <summary>First key of the two-key advisory lock form for a consent of one subject to one client.</summary>
-    private const int ConsentLockClass = 0x4E47_434E;
-
     private readonly INocturneDbContextFactory? _contexts;
     private readonly DbUnitOfWork? _unit;
 
@@ -135,11 +133,11 @@ public class OAuthGrantRepository : IOAuthGrantRepository
 
     /// <inheritdoc/>
     public virtual async Task<IReadOnlyList<OAuthGrantRecord>> ListForConnectionsAsync(
-        Guid? subjectId, IReadOnlyCollection<Guid> writerIds, CancellationToken ct)
+        IReadOnlyCollection<Guid> subjectIds, IReadOnlyCollection<Guid> writerIds, CancellationToken ct)
     {
         await using var lease = await OpenAsync(ct);
         return ToRecords(await GrantsWithClient(lease.Context)
-            .Where(g => (g.SubjectId == subjectId && g.RevokedAt == null) || writerIds.Contains(g.Id))
+            .Where(g => (subjectIds.Contains(g.SubjectId) && g.RevokedAt == null) || writerIds.Contains(g.Id))
             .OrderByDescending(g => g.CreatedAt)
             .ToListAsync(ct));
     }
@@ -209,6 +207,19 @@ public class OAuthGrantRepository : IOAuthGrantRepository
             .Where(g => g.TokenHash != null)
             .Select(g => g.TokenHash!)
             .ToHashSetAsync(ct);
+    }
+
+    /// <inheritdoc/>
+    public virtual async Task<IReadOnlyDictionary<Guid, string>> GetLegacyTokenDigestsAsync(
+        IReadOnlyCollection<Guid> grantIds, CancellationToken ct)
+    {
+        if (grantIds.Count == 0)
+            return new Dictionary<Guid, string>();
+
+        await using var lease = await OpenAsync(ct);
+        return await lease.Context.OAuthGrants
+            .Where(g => grantIds.Contains(g.Id) && g.LegacyTokenDigest != null)
+            .ToDictionaryAsync(g => g.Id, g => g.LegacyTokenDigest!, ct);
     }
 
     /// <inheritdoc/>
@@ -354,21 +365,28 @@ public class OAuthGrantRepository : IOAuthGrantRepository
             return new Dictionary<Guid, string?>();
 
         await using var lease = await OpenAsync(ct);
-        var ids = grantIds.ToList();
-        return await lease.Context.OAuthGrants
-            .Where(g => ids.Contains(g.Id))
-            .Select(g => new { g.Id, Name = g.Client!.DisplayName })
-            .ToDictionaryAsync(g => g.Id, g => g.Name, ct);
+        var grants = await lease.Context.ReadGrantClientsAsync(grantIds, ct);
+        return grants.ToDictionary(g => g.Key, g => g.Value.Client?.DisplayName);
     }
 
     /// <inheritdoc/>
     public virtual async Task<Guid> CreateAsync(NewOAuthGrant grant, CancellationToken ct)
     {
         await using var lease = await OpenAsync(ct);
-        var db = lease.Context;
+        return await InsertAsync(lease.Context, grant, ct);
+    }
+
+    /// <inheritdoc/>
+    public virtual Task<Guid> CreateMadeAsync(NewOAuthGrant grant, CredentialMaker maker, CancellationToken ct) =>
+        InsertMadeAsync(
+            maker, grant.ExpiresAt,
+            (db, end, token) => InsertAsync(db, grant with { CreatedBySubjectId = maker.SubjectId, ExpiresAt = end }, token), ct);
+
+    private async Task<Guid> InsertAsync(NocturneDbContext db, NewOAuthGrant grant, CancellationToken ct)
+    {
         var entity = new OAuthGrantEntity
         {
-            Id = Guid.CreateVersion7(),
+            Id = grant.Id ?? Guid.CreateVersion7(),
             ClientEntityId = grant.ClientEntityId,
             SubjectId = grant.SubjectId,
             CreatedBySubjectId = grant.CreatedBySubjectId,
@@ -377,6 +395,9 @@ public class OAuthGrantRepository : IOAuthGrantRepository
             Label = grant.Label,
             TokenHash = grant.TokenHash,
             LegacySecretHash = grant.LegacySecretHash,
+            LegacyTokenDigest = grant.LegacyTokenDigest,
+            RoleNames = grant.RoleNames?.ToList(),
+            Notes = grant.Notes,
             ExpiresAt = grant.ExpiresAt,
             LimitTo24Hours = grant.LimitTo24Hours,
             ApprovedByDeviceCode = grant.ApprovedByDeviceCode,
@@ -390,7 +411,52 @@ public class OAuthGrantRepository : IOAuthGrantRepository
     public virtual async Task<Guid> AdoptLegacyCredentialAsync(AdoptedLegacyCredential credential, CancellationToken ct)
     {
         await using var lease = await OpenAsync(ct);
+        return await AdoptAsync(lease.Context, credential, ct);
+    }
+
+    /// <inheritdoc/>
+    public virtual Task<Guid> AdoptMadeCredentialAsync(AdoptedLegacyCredential credential, CredentialMaker maker, CancellationToken ct) =>
+        InsertMadeAsync(
+            maker, credential.ExpiresAt,
+            (db, end, token) => AdoptAsync(db, credential with { CreatedBySubjectId = maker.SubjectId, ExpiresAt = end }, token), ct);
+
+    /// <summary>
+    /// Runs <paramref name="insert"/> with the earlier of <paramref name="expiresAt"/> and the maker's end re-read
+    /// under their lock (<see cref="MemberCreations.LockMakerAsync(DbUnitOfWork, CredentialMaker, CancellationToken)"/>).
+    /// On its own context it commits, and a commit that reports failure is judged by whether the grant landed.
+    /// </summary>
+    private async Task<Guid> InsertMadeAsync(
+        CredentialMaker maker, DateTime? expiresAt,
+        Func<NocturneDbContext, DateTime?, CancellationToken, Task<Guid>> insert, CancellationToken ct)
+    {
+        await using var lease = await OpenAsync(ct);
         var db = lease.Context;
+        async Task<Guid> Work(CancellationToken token)
+        {
+            var locked = await MemberCreations.LockMakerAsync(db, maker, token);
+            return await insert(db, TimeBounds.Earlier(expiresAt, locked.AccessEndsAt), token);
+        }
+
+        return _unit is null
+            ? await db.ExecuteInTransactionAsync(Work, (id, token) => LandedAsync(db, id, token), ct: ct)
+            : await Work(ct);
+    }
+
+    /// <summary>
+    /// Whether grant <paramref name="grantId"/> is stored: the <c>verifySucceeded</c> of a unit whose work inserts it,
+    /// so a commit that landed but reported failure is not replayed into a second grant for the same credential.
+    /// </summary>
+    public async Task<bool> LandedAsync(Guid grantId, CancellationToken ct)
+    {
+        await using var lease = await OpenAsync(ct);
+        return await LandedAsync(lease.Context, grantId, ct);
+    }
+
+    private static Task<bool> LandedAsync(NocturneDbContext db, Guid grantId, CancellationToken ct) =>
+        db.OAuthGrants.AsNoTracking().AnyAsync(g => g.Id == grantId, ct);
+
+    private async Task<Guid> AdoptAsync(NocturneDbContext db, AdoptedLegacyCredential credential, CancellationToken ct)
+    {
         var entity = OAuthGrantEntity.AdoptedLegacyCredential(
             credential.SubjectId,
             credential.Label,
@@ -423,10 +489,9 @@ public class OAuthGrantRepository : IOAuthGrantRepository
     public virtual async Task<bool> LockConsentAsync(Guid clientEntityId, Guid subjectId, CancellationToken ct)
     {
         var db = OwnUnit("Serialising consents holds a lock to the commit of the caller's unit of work.").Context;
-        await db.LockForTransactionAsync(ConsentLockClass, $"{db.TenantId}|{subjectId}|{clientEntityId}", ct);
         var tenantId = db.TenantId;
-        await db.LockSubjectRowSharedAsync(subjectId, ct);
-        await db.LockMembershipAsync(tenantId, subjectId, ct);
+        await db.LockConsentKeyAsync($"{tenantId}|{subjectId}|{clientEntityId}", ct);
+        await MemberCreations.LockMemberAsync(db, tenantId, subjectId, ct);
         return await db.TenantMembers.AnyAsync(m => m.TenantId == tenantId && m.SubjectId == subjectId, ct);
     }
 
@@ -470,31 +535,54 @@ public class OAuthGrantRepository : IOAuthGrantRepository
             entity.Label = edit.Label;
         if (edit.Scopes is not null)
             entity.Scopes = edit.Scopes.ToList();
+        if (edit.RoleNames is not null)
+            entity.RoleNames = edit.RoleNames.ToList();
+        if (edit.Notes is not null)
+            entity.Notes = edit.Notes;
         if (edit.LimitTo24Hours is { } limit)
             entity.LimitTo24Hours = limit;
         entity.ApprovedByDeviceCode |= edit.ApprovedByDeviceCode;
     }
 
     /// <inheritdoc/>
+    public virtual async Task<OAuthGrantRecord?> FindRedeemableGuestAsync(string codeHash, DateTime now, CancellationToken ct)
+    {
+        await using var lease = await OpenAsync(ct);
+        return ToRecord(await RedeemableGuests(lease.Context, codeHash, now).AsNoTracking().FirstOrDefaultAsync(ct));
+    }
+
+    private static IQueryable<OAuthGrantEntity> RedeemableGuests(NocturneDbContext db, string codeHash, DateTime now) =>
+        db.OAuthGrants.Where(g => g.TokenHash == codeHash
+            && g.GrantType == OAuthGrantTypes.Guest
+            && g.RevokedAt == null
+            && g.ActivatedAt == null
+            && g.ExpiresAt > now);
+
+    /// <inheritdoc/>
     public virtual async Task<OAuthGrantRecord?> ActivateGuestAsync(
         string codeHash, DateTime now, GrantPresentation presentation, CancellationToken ct)
     {
+        if (_unit is not null)
+            throw new InvalidOperationException("A unit stages the save, so the row lock would end before the write.");
+
         await using var lease = await OpenAsync(ct);
         var db = lease.Context;
-        var entity = await db.OAuthGrants.FirstOrDefaultAsync(
-            g => g.TokenHash == codeHash
-                 && g.GrantType == OAuthGrantTypes.Guest
-                 && g.RevokedAt == null
-                 && g.ActivatedAt == null
-                 && g.ExpiresAt > now, ct);
-        if (entity is null)
-            return null;
+        return await db.ExecuteInTransactionJudgedByCommitAsync(async token =>
+        {
+            // The row is held before the code is judged, so a second redemption waits and then finds it used.
+            if (db.Database.IsNpgsql())
+                await db.Database.ExecuteSqlAsync($"SELECT 1 FROM oauth_grants WHERE token_hash = {codeHash} FOR UPDATE", token);
 
-        entity.ActivatedAt = now;
-        entity.ActivatedIp = presentation.IpAddress;
-        entity.ActivatedUserAgent = presentation.UserAgent;
-        await SaveAsync(db, ct);
-        return ToRecord(entity);
+            var entity = await RedeemableGuests(db, codeHash, now).FirstOrDefaultAsync(token);
+            if (entity is null)
+                return null;
+
+            entity.ActivatedAt = now;
+            entity.ActivatedIp = presentation.IpAddress;
+            entity.ActivatedUserAgent = presentation.UserAgent;
+            await SaveAsync(db, token);
+            return ToRecord(entity);
+        }, standsWithoutCheck: activated => activated is null, detachBeforeEachAttempt: e => e is OAuthGrantEntity, ct: ct);
     }
 
     /// <inheritdoc/>
@@ -556,7 +644,7 @@ public class OAuthGrantRepository : IOAuthGrantRepository
              && (g.ExpiresAt == null || g.ExpiresAt > now);
 
     /// <remarks>
-    /// The digest match is a filtered-index range scan only an imported Nightscout token can
+    /// The digest match is a filtered-index range scan only a token of Nightscout's form can
     /// satisfy; the callers keep it a separate lookup from the hash match so the planner is not
     /// denied the digest index on every request.
     /// </remarks>
@@ -677,14 +765,18 @@ public class OAuthGrantRepository : IOAuthGrantRepository
     private static IReadOnlyList<OAuthGrantRecord> ToRecords(List<OAuthGrantEntity> grants) =>
         grants.Select(g => ToRecord(g)!).ToList();
 
+    private static OAuthGrantClient ClientOf(OAuthClientEntity client)
+    {
+        var shown = client.Presented();
+        return new OAuthGrantClient(client.ClientId, shown.DisplayName, shown.ClientUri, shown.LogoUri, client.SoftwareId);
+    }
+
     private static OAuthGrantRecord? ToRecord(OAuthGrantEntity? grant) =>
         grant is null ? null : new OAuthGrantRecord(
             grant.Id,
             grant.TenantId,
             grant.ClientEntityId,
-            grant.Client is null ? null : new OAuthGrantClient(
-                grant.Client.ClientId, grant.Client.DisplayName, grant.Client.ClientUri, grant.Client.LogoUri,
-                grant.Client.SoftwareId),
+            grant.Client is null ? null : ClientOf(grant.Client),
             grant.ClientIdentity,
             grant.SubjectId,
             grant.CreatedBySubjectId,
@@ -702,5 +794,7 @@ public class OAuthGrantRepository : IOAuthGrantRepository
             grant.ActivatedIp,
             grant.ActivatedUserAgent,
             grant.LimitTo24Hours,
-            grant.IsMigrated);
+            grant.IsMigrated,
+            grant.RoleNames,
+            grant.Notes);
 }

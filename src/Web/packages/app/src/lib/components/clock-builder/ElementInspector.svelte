@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { DashboardVisibility } from "@nocturne/api-client";
+  import { isStringEnumMember } from "#lib/utils/type-guards.js";
   import { Button } from "#lib/components/ui/button/index.js";
   import { Label } from "#lib/components/ui/label/index.js";
   import { Checkbox } from "#lib/components/ui/checkbox/index.js";
@@ -9,32 +11,58 @@
   import * as Select from "#lib/components/ui/select/index.js";
   import X from "@lucide/svelte/icons/x";
   import Trash2 from "@lucide/svelte/icons/trash-2";
-  import type { ClockElement, ClockPartAccessDto, TrackerDefinitionDto } from "#lib/api/index.js";
+  import { ChartColorMode, PredictionDisplayMode, type ChartOptionsDto } from "#lib/api/index.js";
+  import type {
+    ClockChartConfig,
+    ClockElement,
+    ClockPartAccessDto,
+    TrackerDefinitionDto,
+  } from "#lib/api/index.js";
   import {
     canAdd,
+    chartFlag,
     missingScopeFor,
     missingScopeReason,
   } from "#lib/components/clock/clock-face-data.svelte.js";
   import {
     elementInfo,
-    VISIBILITY_OPTIONS,
-    TRACKER_SHOW_OPTIONS,
+    TRACKER_SHOW_VALUES,
     TRACKER_CATEGORIES,
-    CHART_FEATURE_OPTIONS,
+    WEB_ONLY_CHART_FEATURES,
+    isChartFeatureKey,
     type InternalElement,
     isTextElement,
+    isBackgroundChart,
     isShowOptionChecked,
     isCategoryChecked,
     getTrackerName,
+    storedVisibility,
   } from "#lib/clock-builder/index.js";
-  import { hoursText } from "#lib/utils/count-phrases.svelte.js";
+  import {
+    chartFeatureLabel,
+    elementName,
+    trackerShowLabel,
+    visibilityLabel,
+  } from "#lib/clock-builder/labels.svelte.js";
+  import { trackerCategoryLabel } from "#lib/components/trackers/category-labels.svelte.js";
+  import { plural } from "#lib/utils/plural.js";
+  import { hoursText, minutesText } from "#lib/utils/count-phrases.svelte.js";
+  import { colorModeLabel, predictionModeLabel } from "#lib/utils/chart-option-labels.svelte.js";
   import TextStyleControls from "./TextStyleControls.svelte";
 
   interface Props {
     element: InternalElement;
     trackerDefinitions: TrackerDefinitionDto[];
-    /** What the caller may add; a chart feature the caller cannot turn on is disabled with the reason. */
+    /**
+     * What the caller may add; a chart feature the caller cannot turn on is disabled with the
+     * reason.
+     */
     parts: ClockPartAccessDto[] | undefined;
+    /**
+     * The values the server offers for the hours and minutes below; none are offered until it
+     * answers.
+     */
+    options: ChartOptionsDto | undefined;
     onClose: () => void;
     onRemove: () => void;
     onUpdateElement: (updates: Partial<ClockElement>) => void;
@@ -47,6 +75,7 @@
     element,
     trackerDefinitions,
     parts,
+    options,
     onClose,
     onRemove,
     onUpdateElement,
@@ -55,30 +84,35 @@
     onRemoveCustomStyle,
   }: Props = $props();
 
+  const uid = $props.id();
   const info = $derived(elementInfo(element.type));
 
-  function chartFlag(
-    config: InternalElement["chartConfig"],
-    key: string
-  ): boolean | undefined {
-    const flag: unknown = config
-      ? Object.entries(config).find(([name]) => name === key)?.[1]
-      : undefined;
-    return typeof flag === "boolean" ? flag : undefined;
+  const chart = $derived({ ...options?.chartDefaults, ...element.chartConfig });
+  const hours = $derived(element.hours || options?.defaultHours);
+  const minutesAhead = $derived(element.minutesAhead || options?.defaultMinutesAhead);
+  const chartFeatureKeys = $derived([
+    ...(parts ?? []).flatMap((p) =>
+      p.type === "chart" && p.feature && isChartFeatureKey(p.feature) ? [p.feature] : []
+    ),
+    ...WEB_ONLY_CHART_FEATURES,
+  ]);
+  const predictionsOn = $derived(
+    chartFlag(element.chartConfig, "showPredictions") ??
+      chartFlag(options?.chartDefaults, "showPredictions") ??
+      false
+  );
+
+  function updateChart(updates: Partial<ClockChartConfig>) {
+    onUpdateElement({ chartConfig: { ...element.chartConfig, ...updates } });
   }
 
   function toggleShowOption(currentShow: string[] | undefined, option: string) {
     const show = currentShow ?? [];
-    const newShow = show.includes(option)
-      ? show.filter((s) => s !== option)
-      : [...show, option];
+    const newShow = show.includes(option) ? show.filter((s) => s !== option) : [...show, option];
     onUpdateElement({ show: newShow });
   }
 
-  function toggleCategory(
-    currentCategories: string[] | undefined,
-    category: string
-  ) {
+  function toggleCategory(currentCategories: string[] | undefined, category: string) {
     const categories = currentCategories ?? [];
     let newCategories: string[];
     if (categories.length === 0) {
@@ -97,20 +131,25 @@
   class="w-80 shrink-0 overflow-y-auto overflow-x-hidden border-l bg-muted/30 p-4 @max-2xl:max-h-[50dvh] @max-2xl:w-full @max-2xl:border-t @max-2xl:border-l-0"
 >
   <div class="flex items-center justify-between">
-    <Badge>{info?.name ?? element.type}</Badge>
-    <Button variant="ghost" size="icon-xs" onclick={onClose}>
+    <Badge>{info ? elementName(info.type) : element.type}</Badge>
+    <Button variant="ghost" size="icon-xs" onclick={onClose} aria-label="Close element settings">
       <X class="size-4" />
     </Button>
   </div>
   <p class="mt-1 text-xs text-muted-foreground">
-    {info?.description ?? ""}
+    {#if isBackgroundChart(element)}
+      On the canvas, use the Delete key to remove this element.
+    {:else}
+      On the canvas, use the arrow keys to move this element and the Delete key to remove it.
+    {/if}
   </p>
 
   <div class="mt-4 space-y-4">
     {#if element.type === "sg" || element.type === "delta"}
       <div class="flex items-center justify-between">
-        <Label>Show units</Label>
+        <Label for="{uid}-units">Show units</Label>
         <Checkbox
+          id="{uid}-units"
           checked={element.showUnits !== false}
           onCheckedChange={(v: boolean) => onUpdateElement({ showUnits: !!v })}
         />
@@ -120,15 +159,15 @@
     <!-- Hours option -->
     {#if info?.hasHoursOption && element.type !== "chart"}
       <div class="space-y-2">
-        <Label>Hours</Label>
+        <Label for="{uid}-hours">Hours</Label>
         <Select.Root
           type="single"
-          value={String(element.hours || 3)}
+          value={String(hours)}
           onValueChange={(v) => onUpdateElement({ hours: parseInt(v) })}
         >
-          <Select.Trigger>{element.hours || 3}h</Select.Trigger>
+          <Select.Trigger id="{uid}-hours">{#if hours !== undefined}{hours}h{/if}</Select.Trigger>
           <Select.Content>
-            {#each [1, 3, 6, 12, 24] as h (h)}
+            {#each options?.hours ?? [] as h (h)}
               <Select.Item value={String(h)}>
                 {hoursText(h)}
               </Select.Item>
@@ -141,15 +180,17 @@
     <!-- Minutes ahead option -->
     {#if info?.hasMinutesAheadOption}
       <div class="space-y-2">
-        <Label>Minutes ahead</Label>
+        <Label for="{uid}-minutes">Minutes ahead</Label>
         <Select.Root
           type="single"
-          value={String(element.minutesAhead || 30)}
+          value={String(minutesAhead)}
           onValueChange={(v) => onUpdateElement({ minutesAhead: parseInt(v) })}
         >
-          <Select.Trigger>{element.minutesAhead || 30}m</Select.Trigger>
+          <Select.Trigger id="{uid}-minutes">
+            {#if minutesAhead !== undefined}{minutesAhead}m{/if}
+          </Select.Trigger>
           <Select.Content>
-            {#each [15, 30, 45, 60] as m (m)}
+            {#each options?.minutesAhead ?? [] as m (m)}
               <Select.Item value={String(m)}>{m} min</Select.Item>
             {/each}
           </Select.Content>
@@ -160,11 +201,13 @@
     <!-- Text content for text element -->
     {#if info?.hasTextOptions}
       <div class="space-y-2">
-        <Label>Text</Label>
+        <Label for="{uid}-text">Text</Label>
         <Textarea
+          id="{uid}-text"
           value={element.text ?? ""}
           oninput={(e: Event & { currentTarget: HTMLTextAreaElement }) =>
-            onUpdateElement({ text: e.currentTarget.value })}
+            onUpdateElement({ text: e.currentTarget.value })
+          }
           rows={2}
           placeholder="Enter text..."
         />
@@ -175,17 +218,17 @@
     {#if info?.hasTrackerOptions}
       <div class="space-y-4">
         <div class="space-y-2">
-          <Label>Tracker</Label>
+          <Label for="{uid}-tracker">Tracker</Label>
           <Select.Root
             type="single"
             value={element.definitionId ?? ""}
-            onValueChange={(v) =>
-              onUpdateElement({ definitionId: v || undefined })}
+            onValueChange={(v) => onUpdateElement({ definitionId: v || undefined })}
           >
-            <Select.Trigger>
+            <Select.Trigger id="{uid}-tracker">
               {element.definitionId
-                ? getTrackerName(element.definitionId, trackerDefinitions)
-                : "Select tracker..."}
+                ? (getTrackerName(element.definitionId, trackerDefinitions) ??
+                  "This tracker no longer exists")
+                : "Select a tracker"}
             </Select.Trigger>
             <Select.Content>
               {#each trackerDefinitions as def (def.id)}
@@ -200,35 +243,35 @@
           </Select.Root>
         </div>
         <div class="space-y-2">
-          <Label>Visibility threshold</Label>
+          <Label for="{uid}-threshold">Visibility threshold</Label>
           <Select.Root
             type="single"
-            value={element.visibilityThreshold || "always"}
+            value={storedVisibility(element.visibilityThreshold)}
             onValueChange={(v) => onUpdateElement({ visibilityThreshold: v })}
           >
-            <Select.Trigger>
-              {VISIBILITY_OPTIONS.find(
-                (o) => o.value === (element.visibilityThreshold || "always")
-              )?.label ?? "Always show"}
+            <Select.Trigger id="{uid}-threshold">
+              {visibilityLabel(storedVisibility(element.visibilityThreshold))}
             </Select.Trigger>
             <Select.Content>
-              {#each VISIBILITY_OPTIONS as opt (opt.value)}
-                <Select.Item value={opt.value}>{opt.label}</Select.Item>
+              {#each Object.values(DashboardVisibility) as value (value)}
+                <Select.Item {value}>{visibilityLabel(value)}</Select.Item>
               {/each}
             </Select.Content>
           </Select.Root>
         </div>
         <div class="space-y-2">
-          <Label>Show</Label>
-          <div class="space-y-1">
-            {#each TRACKER_SHOW_OPTIONS as opt (opt.value)}
+          <p id="{uid}-show" class="text-sm font-medium">Show</p>
+          <div class="space-y-1" role="group" aria-labelledby="{uid}-show">
+            {#each TRACKER_SHOW_VALUES as value (value)}
               <div class="flex items-center gap-2">
                 <Checkbox
-                  checked={isShowOptionChecked(element.show, opt.value)}
-                  onCheckedChange={() =>
-                    toggleShowOption(element.show, opt.value)}
+                  id="{uid}-show-{value}"
+                  checked={isShowOptionChecked(element.show, value)}
+                  onCheckedChange={() => toggleShowOption(element.show, value)}
                 />
-                <span class="text-sm">{opt.label}</span>
+                <Label for="{uid}-show-{value}" variant="option">
+                  {trackerShowLabel(value)}
+                </Label>
               </div>
             {/each}
           </div>
@@ -240,55 +283,57 @@
     {#if info?.hasTrackersOptions}
       <div class="space-y-4">
         <div class="space-y-2">
-          <Label>Visibility threshold</Label>
+          <Label for="{uid}-threshold">Visibility threshold</Label>
           <Select.Root
             type="single"
-            value={element.visibilityThreshold || "always"}
+            value={storedVisibility(element.visibilityThreshold)}
             onValueChange={(v) => onUpdateElement({ visibilityThreshold: v })}
           >
-            <Select.Trigger>
-              {VISIBILITY_OPTIONS.find(
-                (o) => o.value === (element.visibilityThreshold || "always")
-              )?.label ?? "Always show"}
+            <Select.Trigger id="{uid}-threshold">
+              {visibilityLabel(storedVisibility(element.visibilityThreshold))}
             </Select.Trigger>
             <Select.Content>
-              {#each VISIBILITY_OPTIONS as opt (opt.value)}
-                <Select.Item value={opt.value}>{opt.label}</Select.Item>
+              {#each Object.values(DashboardVisibility) as value (value)}
+                <Select.Item {value}>{visibilityLabel(value)}</Select.Item>
               {/each}
             </Select.Content>
           </Select.Root>
         </div>
         <div class="space-y-2">
-          <Label>Categories</Label>
+          <p id="{uid}-categories" class="text-sm font-medium">Categories</p>
           <p class="text-xs text-muted-foreground">
             {element.categories?.length
-              ? `${element.categories.length} selected`
+              ? plural(element.categories.length, ["# selected", "# selected"])
               : "All categories"}
           </p>
-          <div class="grid grid-cols-2 gap-1">
+          <div class="grid grid-cols-2 gap-1" role="group" aria-labelledby="{uid}-categories">
             {#each TRACKER_CATEGORIES as cat (cat)}
               <div class="flex items-center gap-1">
                 <Checkbox
+                  id="{uid}-category-{cat}"
                   checked={isCategoryChecked(element.categories, cat)}
-                  onCheckedChange={() =>
-                    toggleCategory(element.categories, cat)}
+                  onCheckedChange={() => toggleCategory(element.categories, cat)}
                 />
-                <span class="text-xs">{cat}</span>
+                <Label for="{uid}-category-{cat}" variant="option">
+                  {trackerCategoryLabel(cat)}
+                </Label>
               </div>
             {/each}
           </div>
         </div>
         <div class="space-y-2">
-          <Label>Show</Label>
-          <div class="space-y-1">
-            {#each TRACKER_SHOW_OPTIONS as opt (opt.value)}
+          <p id="{uid}-show" class="text-sm font-medium">Show</p>
+          <div class="space-y-1" role="group" aria-labelledby="{uid}-show">
+            {#each TRACKER_SHOW_VALUES as value (value)}
               <div class="flex items-center gap-2">
                 <Checkbox
-                  checked={isShowOptionChecked(element.show, opt.value)}
-                  onCheckedChange={() =>
-                    toggleShowOption(element.show, opt.value)}
+                  id="{uid}-show-{value}"
+                  checked={isShowOptionChecked(element.show, value)}
+                  onCheckedChange={() => toggleShowOption(element.show, value)}
                 />
-                <span class="text-sm">{opt.label}</span>
+                <Label for="{uid}-show-{value}" variant="option">
+                  {trackerShowLabel(value)}
+                </Label>
               </div>
             {/each}
           </div>
@@ -301,6 +346,7 @@
       <div class="space-y-4">
         <div class="flex items-center gap-2">
           <Checkbox
+            id="{uid}-background"
             checked={element.chartConfig?.asBackground ?? false}
             onCheckedChange={(v: boolean) =>
               onUpdateElement({
@@ -308,16 +354,18 @@
                   ...element.chartConfig,
                   asBackground: !!v,
                 },
-              })}
+              })
+            }
           />
-          <Label>Use as background</Label>
+          <Label for="{uid}-background">Use as background</Label>
         </div>
 
         {#if !element.chartConfig?.asBackground}
           <div class="space-y-2">
-            <Label>Width: {element.width || 400}px</Label>
+            <p class="text-sm font-medium" aria-hidden="true">Width: {element.width || 400}px</p>
             <Slider
               type="single"
+              thumbLabels={["Width"]}
               value={element.width || 400}
               onValueChange={(v: number) => onUpdateElement({ width: v })}
               min={200}
@@ -326,9 +374,10 @@
             />
           </div>
           <div class="space-y-2">
-            <Label>Height: {element.height || 200}px</Label>
+            <p class="text-sm font-medium" aria-hidden="true">Height: {element.height || 200}px</p>
             <Slider
               type="single"
+              thumbLabels={["Height"]}
               value={element.height || 200}
               onValueChange={(v: number) => onUpdateElement({ height: v })}
               min={100}
@@ -339,15 +388,15 @@
         {/if}
 
         <div class="space-y-2">
-          <Label>Hours</Label>
+          <Label for="{uid}-hours">Hours</Label>
           <Select.Root
             type="single"
-            value={String(element.hours || 3)}
+            value={String(hours)}
             onValueChange={(v) => onUpdateElement({ hours: parseInt(v) })}
           >
-            <Select.Trigger>{element.hours || 3}h</Select.Trigger>
+            <Select.Trigger id="{uid}-hours">{#if hours !== undefined}{hours}h{/if}</Select.Trigger>
             <Select.Content>
-              {#each [1, 3, 6, 12, 24] as h (h)}
+              {#each options?.hours ?? [] as h (h)}
                 <Select.Item value={String(h)}>
                   {hoursText(h)}
                 </Select.Item>
@@ -359,13 +408,51 @@
         <Separator />
 
         <div class="space-y-2">
-          <Label>Chart features</Label>
-          <div class="space-y-1">
-            {#each CHART_FEATURE_OPTIONS as { key, label, defaultValue } (key)}
-              {@const checked = chartFlag(element.chartConfig, key) ?? defaultValue}
+          <Label for="{uid}-line-color">Line color</Label>
+          <div class="flex items-center gap-2">
+            <Select.Root
+              type="single"
+              value={chart.lineColorMode}
+              onValueChange={(v) => updateChart({ lineColorMode: v })}
+            >
+              <Select.Trigger id="{uid}-line-color" class="min-w-0 flex-1">
+                {isStringEnumMember(ChartColorMode, chart.lineColorMode)
+                  ? colorModeLabel(chart.lineColorMode)
+                  : undefined}
+              </Select.Trigger>
+              <Select.Content>
+                {#each Object.values(ChartColorMode) as mode (mode)}
+                  <Select.Item value={mode}>{colorModeLabel(mode)}</Select.Item>
+                {/each}
+              </Select.Content>
+            </Select.Root>
+            {#if chart.lineColorMode === ChartColorMode.Single}
+              <!-- eslint-disable-next-line no-restricted-syntax -- native colour picker -->
+              <input
+                type="color"
+                aria-label="Single line color"
+                value={chart.lineColor}
+                oninput={(e) => updateChart({ lineColor: e.currentTarget.value })}
+                class="h-9 w-12 shrink-0 cursor-pointer rounded border"
+              />
+            {/if}
+          </div>
+        </div>
+
+        <Separator />
+
+        <div class="space-y-2">
+          <p id="{uid}-features" class="text-sm font-medium">Chart features</p>
+          <div class="space-y-1" role="group" aria-labelledby="{uid}-features">
+            {#each chartFeatureKeys as key (key)}
+              {@const checked =
+                chartFlag(element.chartConfig, key) ??
+                chartFlag(options?.chartDefaults, key) ??
+                false}
               {@const missing = parts ? missingScopeFor(parts, "chart", key) : null}
               <div class="flex items-start gap-2">
                 <Checkbox
+                  id="{uid}-{key}"
                   {checked}
                   disabled={!checked && !canAdd(parts, "chart", key)}
                   onCheckedChange={(v: boolean) =>
@@ -374,10 +461,11 @@
                         ...element.chartConfig,
                         [key]: !!v,
                       },
-                    })}
+                    })
+                  }
                 />
                 <div>
-                  <span class="text-sm">{label}</span>
+                  <Label for="{uid}-{key}" variant="option">{chartFeatureLabel(key)}</Label>
                   {#if missing !== null && !checked}
                     <p class="text-xs text-muted-foreground">{missingScopeReason(missing)}</p>
                   {/if}
@@ -386,6 +474,49 @@
             {/each}
           </div>
         </div>
+
+        {#if predictionsOn && chart.predictionMinutes !== undefined}
+          <div class="space-y-2">
+            <Label for="{uid}-prediction-range">Prediction range</Label>
+            <Select.Root
+              type="single"
+              value={String(chart.predictionMinutes)}
+              onValueChange={(v) => updateChart({ predictionMinutes: parseInt(v) })}
+            >
+              <Select.Trigger id="{uid}-prediction-range">
+                {minutesText(chart.predictionMinutes)}
+              </Select.Trigger>
+              <Select.Content>
+                {#each options?.predictionMinutes ?? [] as minutes (minutes)}
+                  <Select.Item value={String(minutes)}>
+                    {minutesText(minutes)}
+                  </Select.Item>
+                {/each}
+              </Select.Content>
+            </Select.Root>
+          </div>
+          <div class="space-y-2">
+            <Label for="{uid}-prediction-style">Prediction style</Label>
+            <Select.Root
+              type="single"
+              value={chart.predictionDisplayMode}
+              onValueChange={(v) => updateChart({ predictionDisplayMode: v })}
+            >
+              <Select.Trigger id="{uid}-prediction-style">
+                {isStringEnumMember(PredictionDisplayMode, chart.predictionDisplayMode)
+                  ? predictionModeLabel(chart.predictionDisplayMode)
+                  : undefined}
+              </Select.Trigger>
+              <Select.Content>
+                {#each Object.values(PredictionDisplayMode) as mode (mode)}
+                  <Select.Item value={mode}>
+                    {predictionModeLabel(mode)}
+                  </Select.Item>
+                {/each}
+              </Select.Content>
+            </Select.Root>
+          </div>
+        {/if}
       </div>
     {/if}
 
@@ -403,12 +534,7 @@
 
   <Separator class="my-4" />
 
-  <Button
-    variant="destructive"
-    size="sm"
-    onclick={onRemove}
-    class="w-full"
-  >
+  <Button variant="destructive" size="sm" onclick={onRemove} class="w-full">
     <Trash2 class="size-4" />
     Remove
   </Button>

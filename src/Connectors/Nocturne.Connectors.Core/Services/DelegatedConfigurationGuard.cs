@@ -60,7 +60,7 @@ public static class DelegatedConfigurationGuard
         var after = Bind(baseline, proposed);
 
         var carries = Carries(properties, before, holdsStoredSecret)
-                      || properties.Any(p => SendsRecords(p) && p.GetValue(after) is true);
+                      || IsSendingRecords(properties, after);
 
         return properties
             .Where(p =>
@@ -91,6 +91,12 @@ public static class DelegatedConfigurationGuard
             .ToList();
     }
 
+    /// <summary>
+    ///     Whether <paramref name="config"/> on its own, with nothing stored, has the connector carry
+    ///     something to its destination.
+    /// </summary>
+    public static bool Carries(object config) => Carries(Properties(config), config, holdsStoredSecret: false);
+
     private static List<PropertyInfo> Properties(object baseline) =>
         baseline.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Where(p => p.CanWrite)
@@ -99,7 +105,10 @@ public static class DelegatedConfigurationGuard
     private static bool Carries(List<PropertyInfo> properties, object before, bool holdsStoredSecret) =>
         holdsStoredSecret
         || properties.Any(p => IsSecret(p) && p.GetValue(before) is string { Length: > 0 })
-        || properties.Any(p => SendsRecords(p) && p.GetValue(before) is true);
+        || IsSendingRecords(properties, before);
+
+    private static bool IsSendingRecords(List<PropertyInfo> properties, object config) =>
+        properties.Any(p => SendsRecords(p) && p.GetValue(config) is true);
 
     private static bool IsSecret(PropertyInfo property) =>
         property.GetCustomAttribute<ConnectorPropertyAttribute>()?.Secret == true;

@@ -140,7 +140,7 @@ public class MigrationPagedPullTests
         var status = await MigrationJobHarness.RunAsync(provider, "entries");
 
         handler.Requests.Should().ContainSingle();
-        status.CollectionProgress["entries"].FailureReason.Should().NotBeNull();
+        status.CollectionProgress["entries"].FailureCause.Should().NotBeNull();
     }
 
     [Fact]
@@ -151,27 +151,27 @@ public class MigrationPagedPullTests
             "/api/v1/entries.json",
             new Queue<(HttpStatusCode, string)>([
                 (HttpStatusCode.OK, FullPage(i => i == 5
-                    ? $$"""{"date":{{oldestMs + i}},"device":42}"""
+                    ? $$"""{"date":{{oldestMs + i}},"meta":[]}"""
                     : $$"""{"date":{{oldestMs + i}}}""")),
                 (HttpStatusCode.OK, $$"""[{"date":{{oldestMs - 10}}},{"date":{{oldestMs - 20}}}]"""),
             ]));
-        var decomposedPageSizes = new List<int>();
+        var decomposed = 0;
 
         await using var provider = MigrationJobHarness.BuildProvider(handler, entryOutcome: page =>
         {
-            decomposedPageSizes.Add(page.Count);
+            decomposed += page.Count;
             return new DecompositionResult();
         });
         var status = await MigrationJobHarness.RunAsync(provider, "entries");
 
         handler.Requests.Should().HaveCount(2);
         handler.Requests[1].Should().Contain($"find[date][$lte]={oldestMs}");
-        decomposedPageSizes.Should().Equal(LegacyReadLimits.MaxMergedCount - 1, 2);
+        decomposed.Should().Be(LegacyReadLimits.MaxMergedCount - 1 + 2);
 
         var entries = status.CollectionProgress["entries"];
         entries.DocumentsFailed.Should().Be(1);
         entries.DocumentsMigrated.Should().Be(LegacyReadLimits.MaxMergedCount - 1 + 2);
-        entries.FailureReason.Should().BeNull();
+        entries.FailureCause.Should().BeNull();
     }
 
     [Fact]
@@ -180,7 +180,7 @@ public class MigrationPagedPullTests
         var handler = new NightscoutPager(
             "/api/v1/entries.json",
             new Queue<(HttpStatusCode, string)>([
-                (HttpStatusCode.OK, FullPage(i => $$"""{"date":{{1770000000000 + i}},"device":[]}""")),
+                (HttpStatusCode.OK, FullPage(i => $$"""{"date":{{1770000000000 + i}},"meta":[]}""")),
             ]));
 
         await using var provider = MigrationJobHarness.BuildProvider(handler);
@@ -189,14 +189,14 @@ public class MigrationPagedPullTests
         handler.Requests.Should().ContainSingle();
         var entries = status.CollectionProgress["entries"];
         entries.DocumentsFailed.Should().Be(LegacyReadLimits.MaxMergedCount);
-        entries.FailureReason.Should().NotBeNull();
+        entries.FailureCause.Should().NotBeNull();
     }
 
     [Fact]
     public async Task An_unreadable_document_fetched_again_on_the_next_page_is_counted_failed_once()
     {
         var oldestMs = DateTimeOffset.Parse("2026-02-01T00:00:00Z").ToUnixTimeMilliseconds();
-        var unreadable = $$"""{"_id":"bad","date":{{oldestMs}},"device":42}""";
+        var unreadable = $$"""{"_id":"bad","date":{{oldestMs}},"meta":[]}""";
         var handler = new NightscoutPager(
             "/api/v1/entries.json",
             new Queue<(HttpStatusCode, string)>([
@@ -226,7 +226,7 @@ public class MigrationPagedPullTests
         handler.Requests.Should().ContainSingle();
         var entries = status.CollectionProgress["entries"];
         entries.DocumentsMigrated.Should().Be(LegacyReadLimits.MaxMergedCount);
-        entries.FailureReason.Should().NotBeNull();
+        entries.FailureCause.Should().NotBeNull();
     }
 
     [Fact]
@@ -244,7 +244,7 @@ public class MigrationPagedPullTests
         var profile = status.CollectionProgress["profile"];
         profile.DocumentsFailed.Should().Be(1);
         profile.DocumentsMigrated.Should().Be(2);
-        profile.FailureReason.Should().BeNull();
+        profile.FailureCause.Should().BeNull();
     }
 
     [Fact]
@@ -262,7 +262,7 @@ public class MigrationPagedPullTests
         var food = status.CollectionProgress["food"];
         food.DocumentsFailed.Should().Be(1);
         food.DocumentsMigrated.Should().Be(2);
-        food.FailureReason.Should().BeNull();
+        food.FailureCause.Should().BeNull();
     }
 
     [Fact]

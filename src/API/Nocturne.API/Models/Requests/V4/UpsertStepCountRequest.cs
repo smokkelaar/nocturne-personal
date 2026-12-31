@@ -19,10 +19,11 @@ public class UpsertStepCountRequest
     /// <summary>
     /// Step count metric value for the measurement period.
     /// </summary>
-    public int Metric { get; set; }
+    public required int Metric { get; set; }
 
     /// <summary>
-    /// Source identifier for the step data (device-specific).
+    /// An opaque device number, stored as sent, such as 585775070. Its bits are not read as flags except on
+    /// an xDrip <c>steps-total</c> record.
     /// </summary>
     public int Source { get; set; }
 

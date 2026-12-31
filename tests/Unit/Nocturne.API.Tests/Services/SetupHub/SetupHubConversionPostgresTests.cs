@@ -56,7 +56,7 @@ public class SetupHubConversionPostgresTests(SetupHubConversionPostgresTests.Dat
         {
             var tenant = await SeedTenantAsync();
             var factory = Context(tenant).AsFactory();
-            var patientDevices = new PatientDeviceRepository(factory, NullLogger<PatientDeviceRepository>.Instance);
+            var patientDevices = new PatientDeviceRepository(factory, NullLogger<PatientDeviceRepository>.Instance, time: TimeProvider.System);
             await patientDevices.CreateAsync(new PatientDevice
             {
                 DeviceCategory = DeviceCategory.InsulinPump, Manufacturer = "SOOIL", Model = "Dana-i",
@@ -65,7 +65,7 @@ public class SetupHubConversionPostgresTests(SetupHubConversionPostgresTests.Dat
 
             var deviceEvents = new Mock<IDeviceEventRepository>();
             deviceEvents.Setup(r => r.GetLatestByEventTypesAsync(
-                    It.IsAny<DeviceEventType[]>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+                    It.IsAny<DeviceEventType[]>(), It.IsAny<Guid?>(), It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new DeviceEvent
                 {
                     Id = Guid.NewGuid(), EventType = DeviceEventType.SiteChange, Timestamp = DateTime.UtcNow.AddHours(-20),
@@ -76,20 +76,22 @@ public class SetupHubConversionPostgresTests(SetupHubConversionPostgresTests.Dat
 
             var hub = new DeviceSetupService(
                 factory,
-                new ConnectorConfigurationRepository(factory),
+                new ConnectorConfigurationRepository(factory, time: TimeProvider.System),
                 patientDevices,
-                new PatientInsulinRepository(factory, NullLogger<PatientInsulinRepository>.Instance),
-                Mock.Of<IDeviceReattributionService>(),
-                new TrackerRepository(Context(tenant).AsFactory()),
-                new TrackerRepository(Context(tenant).AsFactory()),
+                new PatientInsulinRepository(factory, NullLogger<PatientInsulinRepository>.Instance, time: TimeProvider.System),
+                new PatientRecordRepository(factory, NullLogger<PatientRecordRepository>.Instance),
+                Mock.Of<IPatientDeviceHistory>(),
+                DeviceDateClockDoubles.Utc(),
+                new TrackerRepository(Context(tenant).AsFactory(), timeProvider: TimeProvider.System),
+                new TrackerRepository(Context(tenant).AsFactory(), timeProvider: TimeProvider.System),
                 Mock.Of<ITrackerAlertRuleSyncService>(),
                 Mock.Of<ITherapySettingsResolver>(),
                 Writer(),
                 TimeProvider.System,
                 NullLogger<DeviceSetupService>.Instance);
             var conversion = new LegacyFallbackService(
-                new TrackerRepository(Context(tenant).AsFactory()),
-                new TrackerRepository(Context(tenant).AsFactory()),
+                new TrackerRepository(Context(tenant).AsFactory(), timeProvider: TimeProvider.System),
+                new TrackerRepository(Context(tenant).AsFactory(), timeProvider: TimeProvider.System),
                 deviceEvents.Object,
                 patientDevices,
                 Writer(),

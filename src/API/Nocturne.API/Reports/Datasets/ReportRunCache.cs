@@ -7,6 +7,7 @@ using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Authorization;
 using Nocturne.Core.Models.V4;
+using Nocturne.Infrastructure.Data;
 
 namespace Nocturne.API.Reports.Datasets;
 
@@ -31,9 +32,6 @@ namespace Nocturne.API.Reports.Datasets;
 /// </remarks>
 internal sealed class ReportRunCache
 {
-    /// <summary>The population whose target range a run's analysis measures time in range against.</summary>
-    internal const DiabetesPopulation Population = DiabetesPopulation.Type1Adult;
-
     /// <summary>The interval the chart payload's IOB, COB and basal series are computed at.</summary>
     private const int ChartIntervalMinutes = 5;
 
@@ -66,10 +64,11 @@ internal sealed class ReportRunCache
     private readonly List<InsulinRead> _insulin = [];
     private readonly List<BasalScheduleRead> _basalSchedules = [];
     private readonly Dictionary<(long From, long To), InsulinDeliveryStatistics?> _insulinFigures = [];
-    private Task<TargetRangeSchedule?>? _schedule;
-    private readonly Dictionary<(long From, long To), ExtendedGlucoseAnalytics> _analysis = [];
+    private readonly Dictionary<long, Task<TargetRangeSchedule?>> _schedules = [];
+    private readonly Dictionary<((long From, long To) Range, DiabetesPopulation Population), ExtendedGlucoseAnalytics> _analysis = [];
     private readonly Dictionary<(long From, long To), DashboardChartData> _chart = [];
     private readonly HashSet<(long From, long To)> _chartRefused = [];
+    private Task<DiabetesPopulation>? _population;
     private TenantClock? _clock;
     private IServiceProvider? _reader;
 
@@ -125,16 +124,17 @@ internal sealed class ReportRunCache
     /// </summary>
     /// <remarks>
     /// The read is the request's own range, never wider, in pieces of at most <see cref="MaxGlucoseReadSpan"/> and
-    /// <see cref="ReportDatasetRequest.MaxWholeRows"/> rows. Every row filter the repository applies is a property of the
-    /// row alone, so the rows of a range inside a read are the rows a read of that range returns.
+    /// <see cref="ReportDatasetRequest.MaxWholeRows"/> rows. Every row filter the repository applies is decided by the
+    /// row and the exclusion spans over its time, never by the range read, so the rows of a range inside a read are the
+    /// rows a read of that range returns.
     /// </remarks>
     /// <exception cref="ReportReadTooLargeException">The read, with the reads it does not replace and the chart payloads
     /// held, holds more than <see cref="MaxHeldReadings"/> glucose points.</exception>
     public async Task<IReadOnlyList<SensorGlucose>> GlucoseAsync(ReportDatasetRequest request, CancellationToken cancellationToken)
     {
         var services = ReaderOf(request);
-        var from = AtDatabasePrecision(request.From.UtcDateTime);
-        var to = AtDatabasePrecision(request.To.UtcDateTime);
+        var from = NocturneDbContext.AtStoredPrecision(request.From.UtcDateTime);
+        var to = NocturneDbContext.AtStoredPrecision(request.To.UtcDateTime);
         if (_glucose.Find(r => r.From <= from && to <= r.To) is { } held)
             return held.Slice(from, to);
 
@@ -190,13 +190,6 @@ internal sealed class ReportRunCache
         }
     }
 
-    /// <summary>
-    /// <paramref name="at"/> as the database compares it: a timestamp is stored to the microsecond, and a bound is
-    /// sent truncated to it.
-    /// </summary>
-    private static DateTime AtDatabasePrecision(DateTime at) =>
-        new(at.Ticks - at.Ticks % TimeSpan.TicksPerMicrosecond, at.Kind);
-
     /// <summary>One read of the readings: its inclusive bounds and its rows in observation order.</summary>
     private sealed record GlucoseRead(DateTime From, DateTime To, SensorGlucose[] Rows)
     {
@@ -230,14 +223,13 @@ internal sealed class ReportRunCache
     /// audit, once.
     /// </summary>
     /// <remarks>
-    /// Each repository bounds its read by the record's own time, both ends inclusive, and temp basals from
-    /// <see cref="StatisticsService.TempBasalReadStart"/>, which is earlier for an earlier start, so a read holds the
-    /// records of every range inside it.
+    /// Each repository bounds its read by the record's own time, both ends inclusive, and <see cref="BasalRecords"/>
+    /// reach a fixed time around their window, so a read holds the records of every range inside it.
     /// </remarks>
     public async Task<InsulinDeliveryRecords> InsulinAsync(ReportDatasetRequest request, CancellationToken cancellationToken)
     {
-        var from = AtDatabasePrecision(request.From.UtcDateTime);
-        var to = AtDatabasePrecision(request.To.UtcDateTime);
+        var from = NocturneDbContext.AtStoredPrecision(request.From.UtcDateTime);
+        var to = NocturneDbContext.AtStoredPrecision(request.To.UtcDateTime);
         var services = ReaderOf(request);
         if (_insulin.Find(r => r.From <= from && to <= r.To) is { } held)
             return held.Slice(from, to);
@@ -253,8 +245,8 @@ internal sealed class ReportRunCache
     /// <summary>
     /// The insulin delivery figures over the request's range, as <c>GET /api/v4/statistics/insulin-delivery-stats</c>
     /// computes them from the records of <see cref="InsulinAsync"/>, or null when no insulin or carb record is in it.
-    /// With <see cref="Scope.TherapyRead"/> the profile's basal schedule counts for the time no delivery covers
-    /// (<see cref="InsulinDeliveryReader.ScheduledBasalFillUnlessInjectedAsync"/>); without it the schedule is not read and
+    /// With <see cref="Scope.TherapyRead"/> the profile's basal schedule counts for the time a pump reported nothing
+    /// (<see cref="InsulinDeliveryReader.DeliverAsync"/>); without it the schedule is not read and
     /// the basal is the recorded delivery, which <see cref="InsulinDeliveryStatistics.IsBasalEstimated"/> says. Computed
     /// once per range.
     /// </summary>
@@ -270,17 +262,12 @@ internal sealed class ReportRunCache
         if (records.Count > 0)
         {
             var reader = request.Services.GetRequiredService<InsulinDeliveryReader>();
-            ScheduledBasalFill? fill = null;
-            if (request.HasScope(Scope.TherapyRead)
-                && !reader.InjectionsReachWindow(records.Insulin.BasalInjections, request.From.UtcDateTime, request.To.UtcDateTime))
-            {
-                var schedule = await BasalScheduleAsync(request, cancellationToken);
-                var insulin = records.Insulin;
-                fill = await reader.ScheduledBasalFillUnlessInjectedAsync(
-                    insulin.TempBasals, insulin.AlgorithmBoluses, insulin.Suspensions, request.From.UtcDateTime, request.To.UtcDateTime,
-                    insulin.BasalInjections, cancellationToken, schedule.Segments, schedule.Overrides);
-            }
-            figures = reader.Calculate(records, request.From.UtcDateTime, request.To.UtcDateTime, fill);
+            var (from, to) = (request.From.UtcDateTime, request.To.UtcDateTime);
+            var schedule = request.HasScope(Scope.TherapyRead)
+                ? BasalScheduleAccess.From(async ct => await BasalScheduleAsync(request, ct))
+                : BasalScheduleAccess.NotReadable;
+            var basal = await reader.DeliverAsync(records.Insulin.Basal, from, to, schedule, cancellationToken);
+            figures = reader.Calculate(records, basal, from, to);
         }
         _insulinFigures[key] = figures;
         return figures;
@@ -294,8 +281,8 @@ internal sealed class ReportRunCache
     public async Task<ProfileBasalSchedule> BasalScheduleAsync(ReportDatasetRequest request, CancellationToken cancellationToken)
     {
         var services = ReaderOf(request);
-        var from = AtDatabasePrecision(request.From.UtcDateTime);
-        var to = AtDatabasePrecision(request.To.UtcDateTime);
+        var from = NocturneDbContext.AtStoredPrecision(request.From.UtcDateTime);
+        var to = NocturneDbContext.AtStoredPrecision(request.To.UtcDateTime);
         if (_basalSchedules.Find(r => r.From <= from && to <= r.To) is { } held)
             return held.Schedule;
 
@@ -321,41 +308,58 @@ internal sealed class ReportRunCache
                 new InsulinRecords(
                     Within(insulin.ManualBoluses, b => b.Timestamp, from),
                     Within(insulin.AlgorithmBoluses, b => b.Timestamp, from),
-                    Within(insulin.TempBasals, t => t.StartTimestamp, StatisticsService.TempBasalReadStart(from)),
-                    insulin.Suspensions,
-                    Within(insulin.BasalInjections, i => i.Timestamp, from)),
+                    insulin.Basal.Within(from, to)),
                 Within(Records.Carbs, c => c.Timestamp, from));
         }
     }
 
     /// <summary>
-    /// The target range schedule in force, read by <paramref name="read"/> once: the schedule active now, which no range
-    /// changes.
+    /// The target range schedule in force at the request's end, read by <paramref name="read"/> once per end.
     /// </summary>
     public Task<TargetRangeSchedule?> ScheduleAsync(ReportDatasetRequest request, Func<Task<TargetRangeSchedule?>> read)
     {
         ReaderOf(request);
-        return _schedule ??= read();
+        var end = request.To.UtcDateTime.ToMills();
+        if (!_schedules.TryGetValue(end, out var held))
+            _schedules[end] = held = read();
+        return held;
     }
 
     /// <summary>
     /// The readings' analysis as <c>GET /api/v4/statistics/range-analytics</c> computes it
-    /// (<see cref="RangeAnalyticsReader.Analyse"/>), once per range. No treatment is read for it, so it
-    /// has no <see cref="ExtendedGlucoseAnalytics.TreatmentSummary"/>, whatever the caller's scopes.
+    /// (<see cref="RangeAnalyticsReader.Analyse"/>), once per range and population. No treatment is read for it, so it
+    /// has no <see cref="ExtendedGlucoseAnalytics.TreatmentSummary"/>, whatever the caller's scopes. It measures against
+    /// the person's target group (<see cref="PopulationAsync"/>), or the standard's fixed ranges for a read that asks for
+    /// them (<see cref="GlucoseAnalysisParameters.StandardRanges"/>).
     /// </summary>
     public async Task<ExtendedGlucoseAnalytics> AnalysisAsync(ReportDatasetRequest request, CancellationToken cancellationToken)
     {
         ReaderOf(request);
-        var key = Key(request);
+        var population = request.Parameters is GlucoseAnalysisParameters { StandardRanges: true }
+            ? TargetGroups.Default
+            : await PopulationAsync(request, cancellationToken);
+        var key = (Key(request), population);
         if (_analysis.TryGetValue(key, out var cached))
             return cached;
 
         var entries = await GlucoseAsync(request, cancellationToken);
         var clock = await ClockAsync(request, cancellationToken);
         var analysis = request.Services.GetRequiredService<RangeAnalyticsReader>().Analyse(
-            entries, request.From.UtcDateTime, request.To.UtcDateTime, Population, clock);
+            entries, request.From.UtcDateTime, request.To.UtcDateTime, population, clock);
         _analysis[key] = analysis;
         return analysis;
+    }
+
+    /// <summary>
+    /// The population whose target range a run's analysis measures time in range against: the person's target
+    /// group (<see cref="IPatientRecordRepository.GetTargetPopulationAsync"/>), read once per run and recorded for the
+    /// audit in each log that uses it.
+    /// </summary>
+    public async Task<DiabetesPopulation> PopulationAsync(ReportDatasetRequest request, CancellationToken cancellationToken)
+    {
+        var population = await (_population ??= ReaderOf(request).GetRequiredService<IPatientRecordRepository>().GetTargetPopulationAsync(cancellationToken));
+        request.ReadLog.Record(ReportReadCategory.TargetGroup, 0);
+        return population;
     }
 
     /// <summary>The tenant's clock, resolved once per run.</summary>

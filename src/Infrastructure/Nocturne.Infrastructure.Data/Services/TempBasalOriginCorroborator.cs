@@ -1,6 +1,4 @@
 using System.Globalization;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.V4;
 using Nocturne.Infrastructure.Data.Extensions;
@@ -44,19 +42,22 @@ public static class TempBasalOriginCorroborator
     /// </summary>
     private static readonly TimeSpan RepeatedEnactment = TimeSpan.FromMinutes(10);
 
-    private const string PageSql = """
+    private static readonly string PageSql = LiveRows.Expand("""
         SELECT id, start_timestamp, rate, device, app, data_source, origin, origin_evidence,
                additional_properties ->> 'automatic', aps_snapshot_id, sys_updated_at, legacy_id
-        FROM temp_basals
-        WHERE tenant_id = @tenant
-          AND deleted_at IS NULL AND (origin_evidence IS NULL OR origin_evidence = 'Uploader')
+        FROM temp_basals b
+        WHERE LIVE_ROWS(b)
+          AND (origin_evidence IS NULL OR origin_evidence = 'Uploader')
           AND sys_updated_at < @settled
           AND (start_timestamp, id) > (@after_at, @after_id)
         ORDER BY start_timestamp, id
         LIMIT @size
-        """;
+        """,
+        // Stryker disable once String : the tenant parameter name is read only by Postgres, which the integration tests exercise and Stryker.NET does not run
+        "@tenant",
+        "b");
 
-    private const string ProposalSql = """
+    private static readonly string ProposalSql = LiveRows.Expand("""
         SELECT DISTINCT ON (a.id) a.id, a.device, a.timestamp,
                COALESCE(a.enacted_json ->> 'timestamp', a.loop_json #>> '{enacted,timestamp}'),
                CASE WHEN a.enacted THEN a.enacted_rate END,
@@ -66,34 +67,43 @@ public static class TempBasalOriginCorroborator
         FROM unnest(@starts) AS w(start)
         JOIN aps_snapshots a
           ON a.timestamp >= w.start - @before AND a.timestamp <= w.start + @after
-        WHERE a.tenant_id = @tenant AND a.deleted_at IS NULL
+        WHERE LIVE_ROWS(a)
           AND a.timestamp >= @from AND a.timestamp <= @to
         ORDER BY a.id
-        """;
+        """,
+        // Stryker disable once String : the tenant parameter name is read only by Postgres, which the integration tests exercise and Stryker.NET does not run
+        "@tenant",
+        "a");
 
-    private const string WriteSql = """
+    private static readonly string WriteSql = LiveRows.Expand("""
         UPDATE temp_basals t
         SET origin = u.origin, origin_evidence = u.evidence, aps_snapshot_id = u.snapshot
         FROM unnest(@ids, @origins, @evidences, @snapshots, @read_at, @read_evidence)
             AS u(id, origin, evidence, snapshot, read_at, read_evidence)
-        WHERE t.id = u.id AND t.tenant_id = @tenant AND t.deleted_at IS NULL
+        WHERE t.id = u.id AND LIVE_ROWS(t)
           AND t.sys_updated_at = u.read_at
           AND t.origin_evidence IS NOT DISTINCT FROM u.read_evidence
-        """;
+        """,
+        // Stryker disable once String : the tenant parameter name is read only by Postgres, which the integration tests exercise and Stryker.NET does not run
+        "@tenant",
+        "t");
 
-    private const string FreshSnapshotsSql = """
+    private static readonly string FreshSnapshotsSql = LiveRows.Expand("""
         SELECT date_bin('1 hour', timestamp, 'epoch'::timestamptz) AS hour, max(sys_updated_at)
-        FROM aps_snapshots
-        WHERE tenant_id = @tenant AND sys_updated_at > @after AND deleted_at IS NULL
+        FROM aps_snapshots a
+        WHERE LIVE_ROWS(a) AND sys_updated_at > @after
         GROUP BY 1
         ORDER BY 1
-        """;
+        """,
+        // Stryker disable once String : the tenant parameter name is read only by Postgres, which the integration tests exercise and Stryker.NET does not run
+        "@tenant",
+        "a");
 
-    private const string ReopenSql = """
+    private static readonly string ReopenSql = LiveRows.Expand("""
         WITH page AS (
             SELECT id, start_timestamp
-            FROM temp_basals
-            WHERE tenant_id = @tenant AND deleted_at IS NULL AND origin_evidence = 'Uncorroborated'
+            FROM temp_basals b
+            WHERE LIVE_ROWS(b) AND origin_evidence = 'Uncorroborated'
               AND start_timestamp >= @from AND start_timestamp <= @to
               AND (start_timestamp, id) > (@after_at, @after_id)
             ORDER BY start_timestamp, id
@@ -105,7 +115,10 @@ public static class TempBasalOriginCorroborator
             RETURNING 1)
         SELECT (SELECT count(*) FROM reopened), last.start_timestamp, last.id
         FROM (SELECT start_timestamp, id FROM page ORDER BY start_timestamp DESC, id DESC LIMIT 1) last
-        """;
+        """,
+        // Stryker disable once String : the tenant parameter name is read only by Postgres, which the integration tests exercise and Stryker.NET does not run
+        "@tenant",
+        "b");
 
     /// <summary>What a snapshot proposed, and when.</summary>
     /// <param name="SnapshotId">The snapshot.</param>
@@ -133,14 +146,24 @@ public static class TempBasalOriginCorroborator
         var nearby = read
             .Where(p => p.Proposal.Timestamp >= start - Window && p.Proposal.Timestamp <= start + Window + RepeatedEnactment)
             .ToList();
+        return OfItsLoop(device, nearby);
+    }
+
+    /// <summary>
+    /// Of the uploads near a temp basal that names <paramref name="device"/>, those of its loop, by the rule of
+    /// <see cref="ProposalsFor"/>.
+    /// </summary>
+    internal static (IReadOnlyList<T> Uploads, bool OtherDevice) OfItsLoop<T>(
+        string? device, IReadOnlyCollection<(string? Device, T Upload)> nearby)
+    {
         var own = device is null
             ? []
             : nearby.Where(p => string.Equals(p.Device, device, StringComparison.Ordinal)).ToList();
         if (own.Count > 0)
-            return (own.Select(p => p.Proposal).ToList(), false);
+            return (own.Select(p => p.Upload).ToList(), false);
 
         return nearby.Select(p => p.Device).Distinct(StringComparer.Ordinal).Count() == 1
-            ? (nearby.Select(p => p.Proposal).ToList(), true)
+            ? (nearby.Select(p => p.Upload).ToList(), true)
             : ([], false);
     }
 
@@ -171,8 +194,9 @@ public static class TempBasalOriginCorroborator
             return new Verdict(uploaderDefault, TempBasalOriginEvidence.Uncorroborated, null);
 
         var match = rated
-            .Where(p => p.Rates.Any(proposed => TempBasalOriginProvenance.SameRate(proposed, r)))
-            .OrderBy(p => p.Distance)
+            .Where(p => p.Rates.Any(proposed => PumpStep.Same(proposed, r)))
+            .OrderByDescending(p => p.Rates.Any(proposed => PumpStep.LessThanAStepApart(proposed, r)))
+            .ThenBy(p => p.Distance)
             .Select(p => p.Proposal)
             .FirstOrDefault();
 
@@ -256,7 +280,7 @@ public static class TempBasalOriginCorroborator
         var hours = await db.ExecuteInTransactionAsync(
             async attemptCt =>
             {
-                await using var command = Command(db, FreshSnapshotsSql);
+                await using var command = db.TenantCommand(FreshSnapshotsSql);
                 command.Parameters.AddWithValue("tenant", tenantId);
                 command.Parameters.AddWithValue("after", snapshotsWrittenAfter);
                 var read = new List<(DateTime Hour, DateTime WrittenAt)>();
@@ -270,36 +294,11 @@ public static class TempBasalOriginCorroborator
             return (0, null);
 
         var reopened = 0;
-        foreach (var (from, to) in Spans(hours.Select(h => h.Hour)))
+        // A snapshot at t judges a temp starting from t less the repeated enactment and window to t plus the window.
+        foreach (var (from, to) in HourSpans.Of(hours.Select(h => h.Hour), Window + RepeatedEnactment, Window))
             reopened += await ReopenSpanAsync(db, tenantId, from, to, pageSize, ct);
 
         return (reopened, hours.Max(h => h.WrittenAt));
-    }
-
-    /// <summary>
-    /// The start times a temp near a snapshot in each run of consecutive hours can have: a snapshot
-    /// at <c>t</c> judges a temp starting from <c>t</c> less the repeated enactment and window to
-    /// <c>t</c> plus the window.
-    /// </summary>
-    private static IEnumerable<(DateTime From, DateTime To)> Spans(IEnumerable<DateTime> orderedHours)
-    {
-        var hour = TimeSpan.FromHours(1);
-        (DateTime First, DateTime Last)? run = null;
-        foreach (var h in orderedHours)
-        {
-            if (run is { } r && h - r.Last <= hour)
-            {
-                run = (r.First, h);
-                continue;
-            }
-
-            if (run is { } done)
-                yield return (done.First - Window - RepeatedEnactment, done.Last + hour + Window);
-            run = (h, h);
-        }
-
-        if (run is { } last)
-            yield return (last.First - Window - RepeatedEnactment, last.Last + hour + Window);
     }
 
     private static async Task<int> ReopenSpanAsync(
@@ -313,7 +312,7 @@ public static class TempBasalOriginCorroborator
             var page = await db.ExecuteInTransactionAsync(
                 async attemptCt =>
                 {
-                    await using var command = Command(db, ReopenSql);
+                    await using var command = db.TenantCommand(ReopenSql);
                     command.Parameters.AddWithValue("tenant", tenantId);
                     command.Parameters.AddWithValue("from", from);
                     command.Parameters.AddWithValue("to", to);
@@ -413,7 +412,7 @@ public static class TempBasalOriginCorroborator
         int pageSize,
         CancellationToken ct)
     {
-        await using var command = Command(db, PageSql);
+        await using var command = db.TenantCommand(PageSql);
         command.Parameters.AddWithValue("tenant", tenantId);
         command.Parameters.AddWithValue("settled", settledBefore);
         command.Parameters.AddWithValue("after_at", afterAt);
@@ -445,7 +444,7 @@ public static class TempBasalOriginCorroborator
     private static async Task<List<(string? Device, Proposal Proposal)>> ReadProposalsAsync(
         NocturneDbContext db, Guid tenantId, List<Row> rows, CancellationToken ct)
     {
-        await using var command = Command(db, ProposalSql);
+        await using var command = db.TenantCommand(ProposalSql);
         command.Parameters.AddWithValue("tenant", tenantId);
         command.Parameters.Add(new NpgsqlParameter("starts", NpgsqlDbType.Array | NpgsqlDbType.TimestampTz)
         {
@@ -474,7 +473,7 @@ public static class TempBasalOriginCorroborator
     private static async Task<int> WriteAsync(
         NocturneDbContext db, Guid tenantId, List<(Row Row, Verdict Verdict)> verdicts, CancellationToken ct)
     {
-        await using var command = Command(db, WriteSql);
+        await using var command = db.TenantCommand(WriteSql);
         command.Parameters.AddWithValue("tenant", tenantId);
         command.Parameters.AddWithValue("ids", verdicts.Select(v => v.Row.Id).ToArray());
         command.Parameters.AddWithValue("origins", verdicts.Select(v => v.Verdict.Origin.ToString()).ToArray());
@@ -494,14 +493,6 @@ public static class TempBasalOriginCorroborator
 
         return await command.ExecuteNonQueryAsync(ct);
     }
-
-    // Plain ADO.NET on the context's connection, which carries its tenant: EF's raw SQL would read
-    // the JSON paths' braces as format placeholders.
-    private static NpgsqlCommand Command(NocturneDbContext db, string sql) =>
-        new(sql, (NpgsqlConnection)db.Database.GetDbConnection())
-        {
-            Transaction = (NpgsqlTransaction?)db.Database.CurrentTransaction?.GetDbTransaction(),
-        };
 
     private static DateTime? ParseInstant(string value) =>
         DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var instant)

@@ -31,8 +31,10 @@ internal static class LoopAnalysisDatasetRun
         CancellationToken ct) =>
         ResolveAsync(request.Services, request.From, request.To, request.GrantedScopes, request.HistoryClamped, parameters, comparison, ct, request.Now);
 
-    /// <summary>The request for the local days <paramref name="from"/> to <paramref name="to"/> touch, for a caller outside a report panel.</summary>
-    /// <param name="asOf">The instant <paramref name="from"/> and <paramref name="to"/> were resolved against.</param>
+    /// <summary>
+    /// The request for the local days <paramref name="from"/> to <paramref name="to"/> touch, for a caller outside a report
+    /// panel. <paramref name="asOf"/> is the instant the two were resolved against; null for the clock's now.
+    /// </summary>
     public static async Task<LoopAnalysisRequest> ResolveAsync(
         IServiceProvider services,
         DateTimeOffset from,
@@ -67,6 +69,30 @@ internal static class LoopAnalysisDatasetRun
     /// <summary>The page's response filled and narrowed for the caller, as the controller serves it.</summary>
     public static T Serve<T>(LoopAnalysisRequest resolved, T response, ReportDatasetRequest request) where T : LoopAnalysisResponse =>
         Serve(resolved, response, request.GrantedScopes);
+
+    /// <summary>
+    /// The only way a report panel calls the Loop Analysis service. The service is called when the request
+    /// resolved a filter and <paramref name="when"/> holds, and the masks it loads (the state span categories
+    /// of <see cref="LoopAnalysisService.MaskCategories"/>, the marked exercise adjustments and the APS and pump
+    /// snapshots) are recorded in the read log then, whether or not the caller's scopes later withhold a series.
+    /// Otherwise the result is <paramref name="empty"/> and nothing is recorded. The response is not yet served.
+    /// </summary>
+    public static async Task<T> CallServiceAsync<T>(
+        ReportDatasetRequest request,
+        LoopAnalysisRequest resolved,
+        Func<LoopAnalysisFilter, TimeZoneInfo, Task<T>> call,
+        Func<T> empty,
+        bool when = true)
+    {
+        if (!when || resolved.Filter is not { } filter || resolved.Zone is not { } zone)
+            return empty();
+        var report = await call(filter, zone);
+        foreach (var category in LoopAnalysisService.MaskCategories)
+            request.ReadLog.Record(ReportReadCategory.Of(category), 0);
+        request.ReadLog.Record(ReportReadCategory.ExerciseMarks, 0);
+        request.ReadLog.Record(ReportReadCategory.DeviceStatus, 0);
+        return report;
+    }
 
     public static T Serve<T>(LoopAnalysisRequest resolved, T response, IReadOnlySet<string> grantedScopes) where T : LoopAnalysisResponse =>
         LoopAnalysisReadScopeGuard.Redact(resolved.Fill(response), grantedScopes);

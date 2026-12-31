@@ -4,6 +4,9 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using Nocturne.API.Services.Legacy;
+using Nocturne.API.Tests.Infrastructure;
+using Nocturne.Core.Contracts.Platform;
 using Nocturne.API.Controllers.V3;
 using Nocturne.Core.Contracts.Alerts;
 using Nocturne.Core.Contracts.DeviceStatuses;
@@ -40,10 +43,10 @@ public class V3CreateResponseTests
             .ReturnsAsync((IEnumerable<Profile> p, CancellationToken _) =>
                 [.. p.Select(x => { x.Id = StoredId; return x; })]);
         var controller = WithContext(new ProfileController(
-            Mock.Of<IProfileProjectionService>(),
+            ProfileProjectionDoubles.Empty(),
             writer.Object,
             Mock.Of<IDocumentProcessingService>(),
-            NullLogger<ProfileController>.Instance));
+            NullLogger<ProfileController>.Instance, Mock.Of<ICollectionLastModifiedReader>()));
 
         var result = await controller.CreateProfile(Json("""{"defaultProfile":"Default","startDate":"2024-09-30T00:00:00.000Z"}"""));
 
@@ -98,7 +101,7 @@ public class V3CreateResponseTests
                 new BulkWrite<DeviceStatus>(statuses, 0));
         var controller = WithContext(new DeviceStatusController(
             deviceStatuses.Object,
-            Mock.Of<IDocumentProcessingService>(),
+            new DocumentProcessingService(TimeProvider.System, NullLogger<DocumentProcessingService>.Instance),
             NullLogger<DeviceStatusController>.Instance));
 
         var result = await controller.CreateDeviceStatus(
@@ -121,14 +124,30 @@ public class V3CreateResponseTests
     public async Task A_deduplicated_entry_answers_the_stored_identifier_not_the_submitted_one()
     {
         var stored = new Entry { Id = StoredId, Type = "sgv", Sgv = 120, Mills = SrvModified, SrvModified = SrvModified };
-        var (controller, service) = EntriesController(existing: stored);
+        var (controller, service) = EntriesController(
+            existing: stored, body: $$"""{"identifier":"{{SubmittedId}}","type":"sgv","sgv":120,"date":{{SrvModified}}}""");
 
         var result = await controller.CreateEntry(new Entry { Id = SubmittedId, Type = "sgv", Sgv = 120, Mills = SrvModified });
 
-        AssertDeduplicated(result, controller);
+        AssertDeduplicated(result, controller, written: true);
+        service.Verify(s => s.ReplaceEntryAsync(StoredId, It.IsAny<Entry>(), It.IsAny<CancellationToken>()), Times.Once);
         service.Verify(
             s => s.CreateEntriesAsync(It.IsAny<IEnumerable<Entry>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()),
             Times.Never);
+    }
+
+    [Fact]
+    public async Task An_entry_whose_match_is_gone_before_the_replace_is_created()
+    {
+        var stored = new Entry { Id = StoredId, Type = "sgv", Sgv = 120, Mills = SrvModified, SrvModified = SrvModified };
+        var (controller, service) = EntriesController(stored);
+        service.Setup(s => s.ReplaceEntryAsync(StoredId, It.IsAny<Entry>(), It.IsAny<CancellationToken>())).ReturnsAsync((Entry?)null);
+
+        var result = await controller.CreateEntry(new Entry { Id = SubmittedId, Type = "sgv", Sgv = 120, Mills = SrvModified });
+
+        result.Should().BeOfType<CreatedAtActionResult>();
+        service.Verify(
+            s => s.CreateEntriesAsync(It.IsAny<IEnumerable<Entry>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -145,7 +164,8 @@ public class V3CreateResponseTests
     public async Task A_deduplicated_treatment_answers_the_stored_identifier()
     {
         var stored = new Treatment { Id = StoredId, EventType = "Note", SrvModified = SrvModified };
-        var (controller, service) = TreatmentsController(existing: stored);
+        var (controller, service) = TreatmentsController(
+            existing: stored, body: $$"""{"identifier":"{{SubmittedId}}","eventType":"Note"}""");
 
         var result = await controller.CreateTreatment(new Treatment { Id = SubmittedId, EventType = "Note" });
 
@@ -156,6 +176,54 @@ public class V3CreateResponseTests
     }
 
     [Fact]
+    public async Task A_treatment_create_marked_invalid_is_written_rather_than_answered_as_a_duplicate()
+    {
+        var stored = new Treatment { Id = StoredId, EventType = "Note", SrvModified = SrvModified };
+        var (controller, service) = TreatmentsController(
+            existing: stored, body: $$"""{"identifier":"{{SubmittedId}}","eventType":"Note","isValid":false}""");
+
+        var result = await controller.CreateTreatment(
+            new Treatment { Id = SubmittedId, EventType = "Note", IsValid = false });
+
+        result.Should().BeOfType<OkObjectResult>();
+        service.Verify(
+            s => s.CreateTreatmentsAsync(It.IsAny<IEnumerable<Treatment>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task A_deduplicated_devicestatus_answers_the_stored_identifier()
+    {
+        var (controller, service) = DeviceStatusController(
+            new DeviceStatus { Id = StoredId, Device = "openaps://phone", SrvModified = SrvModified });
+
+        var result = await controller.CreateDeviceStatus(
+            Json($$"""{"_id":"{{SubmittedId}}","device":"openaps://phone","app":"AAPS"}"""));
+
+        AssertDeduplicated(result, controller);
+        service.Verify(
+            s => s.CreateDeviceStatusesAsync(
+                It.IsAny<IReadOnlyList<DeviceStatus>>(), It.IsAny<string?>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task A_devicestatus_create_marked_invalid_is_not_a_duplicate_of_the_stored_one()
+    {
+        var (controller, service) = DeviceStatusController(
+            new DeviceStatus { Id = StoredId, Device = "openaps://phone", SrvModified = SrvModified });
+
+        var result = await controller.CreateDeviceStatus(
+            Json($$"""{"_id":"{{SubmittedId}}","device":"openaps://phone","app":"AAPS","isValid":false}"""));
+
+        result.Should().BeOfType<CreatedAtActionResult>();
+        service.Verify(
+            s => s.CreateDeviceStatusesAsync(
+                It.IsAny<IReadOnlyList<DeviceStatus>>(), It.IsAny<string?>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
     public async Task A_profile_array_create_still_answers_the_created_documents()
     {
         var writer = new Mock<IProfileWriteService>();
@@ -163,10 +231,10 @@ public class V3CreateResponseTests
             .Setup(w => w.CreateProfilesAsync(It.IsAny<IEnumerable<Profile>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((IEnumerable<Profile> p, CancellationToken _) => [.. p]);
         var controller = WithContext(new ProfileController(
-            Mock.Of<IProfileProjectionService>(),
+            ProfileProjectionDoubles.Empty(),
             writer.Object,
             Mock.Of<IDocumentProcessingService>(),
-            NullLogger<ProfileController>.Instance));
+            NullLogger<ProfileController>.Instance, Mock.Of<ICollectionLastModifiedReader>()));
 
         var result = await controller.CreateProfile(Json("""[{"defaultProfile":"A"},{"defaultProfile":"B"}]"""));
 
@@ -175,7 +243,7 @@ public class V3CreateResponseTests
         status.Value.Should().BeOfType<Profile[]>().Which.Should().HaveCount(2);
     }
 
-    private static (EntriesController, Mock<IEntryService>) EntriesController(Entry? existing)
+    private static (EntriesController, Mock<IEntryService>) EntriesController(Entry? existing, string? body = null)
     {
         var processing = new Mock<IDocumentProcessingService>();
         processing.Setup(p => p.ProcessEntry(It.IsAny<Entry>())).Returns<Entry>(e => e);
@@ -184,23 +252,32 @@ public class V3CreateResponseTests
             .Setup(s => s.CheckForDuplicateEntryAsync(It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(existing);
         service
+            .Setup(s => s.ReplaceEntryAsync(StoredId, It.IsAny<Entry>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, Entry entry, CancellationToken _) => entry);
+        service
             .Setup(s => s.CreateEntriesAsync(It.IsAny<IEnumerable<Entry>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((IEnumerable<Entry> e, WriteOrigin _, CancellationToken _) => new BulkWrite<Entry>(e.ToList(), 0));
         var controller = WithContext(new EntriesController(
             processing.Object,
             service.Object,
-            NullLogger<EntriesController>.Instance));
+            NullLogger<EntriesController>.Instance), body ?? "{}");
         return (controller, service);
     }
 
-    private static (TreatmentsController, Mock<ITreatmentService>) TreatmentsController(Treatment? existing)
+    private static (TreatmentsController, Mock<ITreatmentService>) TreatmentsController(Treatment? existing, string? body = null)
     {
         var processing = new Mock<IDocumentProcessingService>();
         processing.Setup(p => p.ProcessTreatment(It.IsAny<Treatment>())).Returns<Treatment>(t => t);
         var service = new Mock<ITreatmentService>();
         service
-            .Setup(s => s.GetTreatmentByIdAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Setup(s => s.GetUploadedTreatmentAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(existing);
+        service
+            .Setup(s => s.GetUploadsAtAsync(It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        service
+            .Setup(s => s.ReplaceTreatmentAsync(SubmittedId, It.IsAny<Treatment>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, Treatment _, CancellationToken _) => new Treatment { Id = StoredId, SrvModified = SrvModified });
         service
             .Setup(s => s.CreateTreatmentsAsync(It.IsAny<IEnumerable<Treatment>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((IEnumerable<Treatment> t, WriteOrigin _, CancellationToken _) =>
@@ -208,7 +285,28 @@ public class V3CreateResponseTests
         var controller = WithContext(new TreatmentsController(
             processing.Object,
             service.Object,
-            NullLogger<TreatmentsController>.Instance));
+            NullLogger<TreatmentsController>.Instance), body ?? "{}");
+        return (controller, service);
+    }
+
+    private static (DeviceStatusController, Mock<IDeviceStatusService>) DeviceStatusController(DeviceStatus existing)
+    {
+        var service = new Mock<IDeviceStatusService>();
+        service
+            .Setup(s => s.GetDeviceStatusByUploadedIdAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(existing);
+        service
+            .Setup(s => s.ReplaceDeviceStatusAsync(StoredId, It.IsAny<DeviceStatus>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(existing);
+        service
+            .Setup(s => s.CreateDeviceStatusesAsync(
+                It.IsAny<IReadOnlyList<DeviceStatus>>(), It.IsAny<string?>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<DeviceStatus> statuses, string? _, WriteOrigin _, CancellationToken _) =>
+                new BulkWrite<DeviceStatus>(statuses.Select(x => { x.Id = StoredId; return x; }).ToList(), 0));
+        var controller = WithContext(new DeviceStatusController(
+            service.Object,
+            new DocumentProcessingService(TimeProvider.System, NullLogger<DocumentProcessingService>.Instance),
+            NullLogger<DeviceStatusController>.Instance));
         return (controller, service);
     }
 
@@ -229,7 +327,7 @@ public class V3CreateResponseTests
             .Should().Be(DateTimeOffset.FromUnixTimeMilliseconds(lastModified).UtcDateTime.ToString("R"));
     }
 
-    private static void AssertDeduplicated(IActionResult result, ControllerBase controller)
+    private static void AssertDeduplicated(IActionResult result, ControllerBase controller, bool written = false)
     {
         var ok = result.Should().BeOfType<OkObjectResult>().Subject;
         var body = JsonSerializer.SerializeToElement(ok.Value);
@@ -238,16 +336,27 @@ public class V3CreateResponseTests
         body.GetProperty("status").GetInt32().Should().Be(200);
         body.GetProperty("isDeduplication").GetBoolean().Should().BeTrue();
         body.GetProperty("identifier").GetString().Should().Be(StoredId);
-        body.GetProperty("lastModified").GetInt64().Should().Be(SrvModified);
+        var lastModified = body.GetProperty("lastModified").GetInt64();
+        if (written)
+            lastModified.Should().BeCloseTo(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), 60_000);
+        else
+            lastModified.Should().Be(SrvModified);
         controller.Response.Headers["Last-Modified"].ToString()
-            .Should().Be(DateTimeOffset.FromUnixTimeMilliseconds(SrvModified).UtcDateTime.ToString("R"));
+            .Should().Be(DateTimeOffset.FromUnixTimeMilliseconds(lastModified).UtcDateTime.ToString("R"));
     }
 
     private static JsonElement Json(string json) => JsonDocument.Parse(json).RootElement.Clone();
 
-    private static T WithContext<T>(T controller) where T : ControllerBase
+    private static T WithContext<T>(T controller, string? body = "{}") where T : ControllerBase
     {
-        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+        var context = new DefaultHttpContext();
+        if (body is not null)
+        {
+            context.Request.ContentType = "application/json";
+            context.Request.Body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(body));
+        }
+
+        controller.ControllerContext = new ControllerContext { HttpContext = context };
         return controller;
     }
 }

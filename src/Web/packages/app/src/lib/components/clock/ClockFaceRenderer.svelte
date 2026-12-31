@@ -17,23 +17,33 @@
 
 <script lang="ts">
   import { browser } from "$app/env";
+  import { shortElementName } from "#lib/clock-builder/labels.svelte.js";
   import { Now } from "#lib/hooks/now.svelte.js";
   import { getClockGlucoseSource } from "#lib/stores/realtime-store.svelte.js";
   import {
+    backgroundImageUrl,
     buildCustomCssString,
     buildStyleString,
     clockBackgroundStyle,
     elementInfo,
     elementSize,
     getElementColor,
+    isFilledByGlucose,
     getFontClass,
     getFontWeightClass,
+    isBackgroundChart,
   } from "#lib/clock-builder/index.js";
   import { faceUnits, renderClockElementValue } from "#lib/components/clock/element-value.js";
-  import TrendArrow from "#lib/components/clock/TrendArrow.svelte";
+  import TrendArrow from "@nocturne/ui/ui/trend-arrow.svelte";
+  import { shownDirection } from "@nocturne/ui/glucose";
   import ClockChart from "#lib/components/clock/ClockChart.svelte";
   import ClockTrackers from "#lib/components/clock/ClockTrackers.svelte";
-  import { getClockFaceDataSource, visibleTrackers } from "#lib/components/clock/clock-face-data.svelte.js";
+  import {
+    clockDefaultsOf,
+    getClockFaceDataSource,
+    visibleTrackers,
+  } from "#lib/components/clock/clock-face-data.svelte.js";
+  import { getChartOptions } from "#lib/api/generated/metadatas.generated.remote.js";
   import type { ClockElement, ClockFaceConfig } from "#lib/api/index.js";
   import {
     advance,
@@ -44,6 +54,9 @@
   } from "#lib/components/clock/screensaver-math.js";
   import ScreensaverPulse from "#lib/components/clock/ScreensaverPulse.svelte";
   import { isClockReadingStale } from "#lib/components/clock/staleness.js";
+  import { serverTime } from "#lib/stores/server-clock.svelte.js";
+  import { summaryReads } from "#lib/stores/current-glucose-status.svelte.js";
+  import { glucoseReadingText } from "#lib/utils/glucose-reading-text.svelte.js";
 
   interface Props {
     config: ClockFaceConfig;
@@ -55,6 +68,8 @@
     class?: string;
     /** Enable bouncing screensaver mode. Only honour from fullscreen views. */
     screensaver?: boolean;
+    /** Speak the reading politely when it changes. Only the screen a person watches does. */
+    announce?: boolean;
     /** Set in the editor, where an element that shows nothing is named so it can be selected. */
     editor?: ClockFaceEditor;
   }
@@ -65,33 +80,46 @@
     showCharts = true,
     class: className = "",
     screensaver = false,
+    announce = false,
     editor,
   }: Props = $props();
 
   // Live glucose source: the realtime store in authenticated previews, or the
   // polling PublicClockStore on an anonymous public clock link.
-  const glucose = getClockGlucoseSource();
+  const glucose = getClockGlucoseSource(summaryReads);
   // Everything else the elements show: IOB, COB, basal, forecast, time in range, trackers, charts.
   const faceData = getClockFaceDataSource();
+  // What an element draws for a setting it does not name; none until the API has served them.
+  const chartOptions = getChartOptions();
+  const defaults = $derived(clockDefaultsOf(chartOptions.current));
 
   const currentBG = $derived(glucose.currentBG);
   const direction = $derived(glucose.direction);
+  const arrowDirection = $derived(shownDirection(direction, glucose.outsideSensorRange));
   const lastUpdated = $derived(glucose.lastUpdated);
 
   const clock = new Now(1000);
   const currentTime = $derived(new Date(clock.current));
 
   const isStale = $derived(
-    isClockReadingStale(
-      config?.settings?.staleMinutes,
-      lastUpdated,
-      currentTime.getTime()
-    )
+    isClockReadingStale(config?.settings?.staleMinutes, lastUpdated, serverTime(clock.current))
   );
 
-  function isBackgroundChart(element: ClockElement): boolean {
-    return element.type === "chart" && (element.chartConfig?.asBackground ?? false);
-  }
+  // A stale reading has no range, so neither its colours nor its text claim one.
+  const faceStatus = $derived(isStale ? undefined : glucose.status);
+
+  const readingText = $derived(
+    glucoseReadingText(
+      {
+        value: currentBG,
+        outsideSensorRange: glucose.outsideSensorRange,
+        direction,
+        status: faceStatus,
+      },
+      faceUnits(config?.settings),
+      !isStale
+    )
+  );
 
   const backgroundChart = $derived.by(() => {
     const rows = config?.rows ?? [];
@@ -103,14 +131,12 @@
     return null;
   });
 
-  const bgStyle = $derived(
-    clockBackgroundStyle(config?.settings, currentBG, "var(--background)", glucose.thresholds)
-  );
+  const filled = $derived(isFilledByGlucose(config?.settings, faceStatus));
+  const bgStyle = $derived(clockBackgroundStyle(config?.settings, faceStatus, "var(--background)"));
 
+  const hasImage = $derived(backgroundImageUrl(config?.settings) !== undefined);
   const overlayOpacity = $derived(
-    config?.settings?.backgroundImage
-      ? (100 - (config.settings.backgroundOpacity ?? 100)) / 100
-      : 0
+    hasImage ? (100 - (config.settings?.backgroundOpacity ?? 100)) / 100 : 0
   );
 
   // Screensaver bouncing state
@@ -258,11 +284,12 @@
 </script>
 
 {#snippet placeholder(element: ClockElement)}
+  {@const info = elementInfo(element.type)}
   <span
-    class="leading-none italic opacity-60"
-    style={buildStyleString(element, currentBG, scale, glucose.thresholds)}
+    class="leading-none italic"
+    style={buildStyleString(element, faceStatus, scale, filled, true)}
   >
-    {elementInfo(element.type)?.name ?? element.type}
+    {info ? shortElementName(info.type) : element.type}
   </span>
 {/snippet}
 
@@ -270,27 +297,37 @@
   {#if element.type === "chart"}
     <div
       class="overflow-hidden rounded {showCharts ? '' : 'border border-current/10'}"
-      style="width: {(element.width || 400) * scale}px; height: {(element.height || 200) * scale}px;"
+      style="width: {(element.width || 400) * scale}px; height: {(element.height || 200) *
+      scale}px;"
     >
-      {#if showCharts}
+      {#if showCharts && defaults}
         <ClockChart
           chartConfig={element.chartConfig}
           hours={element.hours}
           glucoseUnits={faceUnits(config?.settings)}
+          {defaults}
         />
       {/if}
     </div>
+  {:else if isStale && (element.type === "arrow" || element.type === "delta")}
+    <!-- A trend describes the reading as it was, so an old one has none. -->
+    {#if editor}
+      {@render placeholder(element)}
+    {/if}
   {:else if element.type === "arrow"}
     {@const size = elementSize(element) * scale}
     {@const customCss = buildCustomCssString(element)}
     <div
       class="flex items-center"
-      style="color: {getElementColor(element, currentBG, glucose.thresholds)}; opacity: {element.style?.opacity ?? 1.0};{customCss ? ` ${customCss}` : ''}"
+      style="color: {getElementColor(element, faceStatus, filled)}; opacity: {element.style
+        ?.opacity ?? 1.0};{customCss ? ` ${customCss}` : ''}"
     >
-      <TrendArrow {direction} {size} />
+      {#if arrowDirection !== null}
+        <TrendArrow direction={arrowDirection} {size} />
+      {/if}
     </div>
   {:else if element.type === "tracker" || element.type === "trackers"}
-    {@const trackers = visibleTrackers(element, faceData.data)}
+    {@const trackers = visibleTrackers(element, faceData.data, clock.current)}
     {@const customCss = buildCustomCssString(element)}
     {#if editor && trackers.length === 0}
       {@render placeholder(element)}
@@ -300,17 +337,33 @@
         show={element.show}
         size={elementSize(element) * scale}
         class="{getFontClass(element.style?.font)} {getFontWeightClass(element.style?.fontWeight)}"
-        style="color: {getElementColor(element, currentBG, glucose.thresholds)}; opacity: {element.style?.opacity ?? 1.0};{customCss ? ` ${customCss}` : ''}"
+        style="color: {getElementColor(element, faceStatus, filled)}; opacity: {element.style
+          ?.opacity ?? 1.0};{customCss ? ` ${customCss}` : ''}"
       />
     {/if}
   {:else}
-    {@const value = renderClockElementValue(element, config.settings, glucose, currentTime, faceData.data)}
+    {@const value = renderClockElementValue(
+      element,
+      config.settings,
+      glucose,
+      currentTime,
+      faceData.data,
+      defaults
+    )}
     {#if editor && !value}
       {@render placeholder(element)}
     {:else}
       <span
-        class="leading-none tabular-nums {getFontClass(element.style?.font)} {getFontWeightClass(element.style?.fontWeight)} {isStale && element.type === 'sg' ? 'line-through opacity-60' : ''}"
-        style={buildStyleString(element, currentBG, scale, glucose.thresholds)}
+        class="leading-none tabular-nums {getFontClass(element.style?.font)} {getFontWeightClass(
+          element.style?.fontWeight
+        )} {isStale && element.type === 'sg' ? 'line-through' : ''}"
+        style={buildStyleString(
+          element,
+          faceStatus,
+          scale,
+          filled,
+          isStale && element.type === "sg"
+        )}
       >
         {value}
       </span>
@@ -319,21 +372,24 @@
 {/snippet}
 
 {#snippet body()}
+  {#if announce}
+    <span role="status" aria-live="polite" aria-atomic="true" class="sr-only">
+      {readingText.announcement}
+    </span>
+  {/if}
   <!-- Background overlay for image opacity -->
-  {#if config?.settings?.backgroundImage}
-    <div
-      class="absolute inset-0 bg-black"
-      style="opacity: {overlayOpacity}"
-    ></div>
+  {#if hasImage}
+    <div class="absolute inset-0 bg-black" style="opacity: {overlayOpacity}"></div>
   {/if}
 
   {#if backgroundChart}
     <div class="absolute inset-0 z-0">
-      {#if showCharts}
+      {#if showCharts && defaults}
         <ClockChart
           chartConfig={backgroundChart.element.chartConfig}
           hours={backgroundChart.element.hours}
           glucoseUnits={faceUnits(config?.settings)}
+          {defaults}
         />
       {/if}
     </div>
@@ -347,12 +403,12 @@
   <div
     data-testid="clock-face-rows"
     class="relative z-10 flex flex-col items-center p-2"
-    style="gap: {3 * scale}px;"
+    style="gap: min({12 * scale}px, 2vmin);"
   >
     {@render editor?.above()}
     {#each config?.rows ?? [] as row, rowIndex (rowIndex)}
       {#snippet rowContent()}
-        <div class="flex items-center" style="gap: {2 * scale}px;">
+        <div class="flex items-center" style="gap: min({8 * scale}px, 2vmin);">
           {#each row.elements ?? [] as element, elementIndex (elementIndex)}
             {#if !isBackgroundChart(element)}
               {#snippet content()}

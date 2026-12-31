@@ -18,20 +18,16 @@ const reads = $state<{
   reviews: Record<string, TenantReviewResponse | undefined>;
 }>({ overviews: {}, reviews: {} });
 
-/**
- * What a read of the overview answers, by whether it asks for goals and the
- * search it holds.
- */
-const overviewAt = (goals: boolean, search = "") =>
-  `${goals ? "goals" : "plain"}:${search}`;
+/** What a read of the overview answers, by whether it asks for goals and the search it holds. */
+const overviewAt = (goals: boolean, search = "") => `${goals ? "goals" : "plain"}:${search}`;
 
 const nav = vi.hoisted(() => ({
   afterNavigate: () => {},
   address: new URL("http://localhost/"),
 }));
 
-vi.mock("$app/navigation", () => ({
-  goto: async () => {},
+vi.mock("$app/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("$app/navigation")>()),
   replaceState: (url: string | URL) => {
     nav.address = new URL(url, nav.address.href);
   },
@@ -56,11 +52,8 @@ vi.mock(
 
 handlers.person = pendingQuery;
 handlers.overview = (args) =>
-  remoteQuery(
-    () => reads.overviews[overviewAt(!!args.goals, args.query?.search ?? "")]
-  );
-handlers.review = (args) =>
-  remoteQuery(() => reads.reviews[args.query?.search ?? ""]);
+  remoteQuery(() => reads.overviews[overviewAt(!!args.goals, args.query?.search ?? "")]);
+handlers.review = (args) => remoteQuery(() => reads.reviews[args.query?.search ?? ""]);
 
 import PeoplePage from "./PeoplePage.svelte";
 
@@ -86,13 +79,11 @@ const goalCells = () => page.getByTestId("goals-count");
 async function openReviewThenShowGoals() {
   pageState.url = new URL("http://localhost/?lens=review");
   nav.address = new URL(pageState.url.href);
-  render(PeoplePage);
+  await render(PeoplePage);
   await expect.element(page.getByTestId("review-row").first()).toBeVisible();
   expect(goalCells().elements()).toHaveLength(0);
 
-  pageState.url = new URL(
-    "http://localhost/?lens=review&cols=time-in-ranges.goals"
-  );
+  pageState.url = new URL("http://localhost/?lens=review&cols=time-in-ranges.goals");
   nav.afterNavigate();
 }
 
@@ -110,9 +101,7 @@ describe("the Goals column of the Review lens", () => {
   it("loads each person's goals until the read that asks for them answers, then counts them", async () => {
     await openReviewThenShowGoals();
 
-    await expect
-      .element(goalCells().first())
-      .toHaveAttribute("data-kind", "loading");
+    await expect.element(goalCells().first()).toHaveAttribute("data-kind", "loading");
     expect(
       goalCells()
         .elements()
@@ -121,9 +110,7 @@ describe("the Goals column of the Review lens", () => {
 
     reads.overviews[overviewAt(true)] = { tenants: crowd(judged) };
 
-    await expect
-      .element(goalCells().first())
-      .toHaveAttribute("data-kind", "counted");
+    await expect.element(goalCells().first()).toHaveAttribute("data-kind", "counted");
     expect(
       goalCells()
         .elements()
@@ -134,18 +121,12 @@ describe("the Goals column of the Review lens", () => {
   it("keeps the counts on screen while a changed search is read again", async () => {
     await openReviewThenShowGoals();
     reads.overviews[overviewAt(true)] = { tenants: crowd(judged) };
-    await expect
-      .element(goalCells().first())
-      .toHaveAttribute("data-kind", "counted");
+    await expect.element(goalCells().first()).toHaveAttribute("data-kind", "counted");
 
-    pageState.url = new URL(
-      "http://localhost/?lens=review&cols=time-in-ranges.goals&q=am"
-    );
+    pageState.url = new URL("http://localhost/?lens=review&cols=time-in-ranges.goals&q=am");
     nav.afterNavigate();
 
-    await expect
-      .element(page.getByTestId("people-list"))
-      .toHaveAttribute("aria-busy", "true");
+    await expect.element(page.getByTestId("people-list")).toHaveAttribute("aria-busy", "true");
     expect(
       goalCells()
         .elements()
@@ -159,19 +140,15 @@ describe("the Goals column of the Review lens", () => {
     nav.address = new URL(pageState.url.href);
     reads.overviews[overviewAt(false)] = { tenants: crowd() };
     reads.reviews[""] = reviewOf(crowd());
-    render(PeoplePage);
+    await render(PeoplePage);
     await expect.element(page.getByTestId("review-row").first()).toBeVisible();
 
     reads.overviews[overviewAt(true, "am")] = { tenants: crowd(judged) };
     pageState.url = new URL(`${sorted}&q=am&cols=time-in-ranges.goals`);
     nav.afterNavigate();
 
-    await expect
-      .element(page.getByTestId("people-list"))
-      .toHaveAttribute("aria-busy", "true");
-    await expect
-      .element(goalCells().first())
-      .toHaveAttribute("data-kind", "loading");
+    await expect.element(page.getByTestId("people-list")).toHaveAttribute("aria-busy", "true");
+    await expect.element(goalCells().first()).toHaveAttribute("data-kind", "loading");
     expect(
       goalCells()
         .elements()
@@ -180,26 +157,57 @@ describe("the Goals column of the Review lens", () => {
 
     reads.reviews["am"] = reviewOf(crowd());
 
-    await expect
-      .element(goalCells().first())
-      .toHaveAttribute("data-kind", "counted");
+    await expect.element(goalCells().first()).toHaveAttribute("data-kind", "counted");
   });
 
   it("states no goals for a reader the API gives none, once the read has answered", async () => {
     await openReviewThenShowGoals();
-    await expect
-      .element(goalCells().first())
-      .toHaveAttribute("data-kind", "loading");
+    await expect.element(goalCells().first()).toHaveAttribute("data-kind", "loading");
 
     reads.overviews[overviewAt(true)] = { tenants: crowd() };
 
-    await expect
-      .element(goalCells().first())
-      .toHaveAttribute("data-kind", "absent");
+    await expect.element(goalCells().first()).toHaveAttribute("data-kind", "absent");
     expect(
       goalCells()
         .elements()
         .map((cell) => cell.getAttribute("data-kind"))
     ).toEqual(SLUGS.map(() => "absent"));
+  });
+
+  it("keeps the overview's order under a sort by goals, whatever order the review answers in", async () => {
+    const order = ["dan", "amy", "eve", "ben", "cat"];
+    reads.overviews[overviewAt(true)] = {
+      tenants: order.map((slug) => makePerson({ slug, goals: judged })),
+    };
+    pageState.url = new URL(
+      "http://localhost/?lens=review&cols=time-in-ranges.goals&sort=goals-not-met.desc"
+    );
+    nav.address = new URL(pageState.url.href);
+    await render(PeoplePage);
+
+    await expect.element(goalCells().first()).toHaveAttribute("data-kind", "counted");
+    expect(
+      page
+        .getByTestId("review-row")
+        .elements()
+        .map((each) => each.querySelector("[data-person]")?.getAttribute("data-person"))
+    ).toEqual(order);
+  });
+
+  it("says how many people a filter by a goal not met is still being checked for", async () => {
+    const response = { tenants: [makePerson({ slug: "amy", goals: judged })] };
+    reads.overviews[overviewAt(false)] = {
+      ...response,
+      peopleWithRulesPending: 9,
+      peopleLeftOutPending: 2,
+    };
+    pageState.url = new URL("http://localhost/?filters=goal-not-met");
+    nav.address = new URL(pageState.url.href);
+    await render(PeoplePage);
+
+    await expect
+      .element(page.getByTestId("people-still-checking"))
+      .toMatchTextContent("Still checking 2 people. The list may grow.");
+    await expect.element(page.getByTestId("people-filter")).toMatchTextContent("A goal is not met");
   });
 });

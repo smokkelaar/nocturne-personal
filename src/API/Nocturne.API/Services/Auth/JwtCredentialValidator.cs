@@ -1,31 +1,25 @@
 using Nocturne.Core.Contracts.Auth;
+using Nocturne.Core.Models.Authorization;
 
 namespace Nocturne.API.Services.Auth;
 
 /// <summary>
-/// Validates a bearer JWT down to the point where a transport has to decide for itself.
+/// Validates a bearer JWT down to the point where a transport has to decide for itself, so every
+/// transport runs the one chain in the one order. Token introspection still carries its own copy;
+/// it answers a different question (describing a token rather than admitting one).
 ///
-/// The HTTP handler, the SignalR hub authorizer and the overview hub's in-band authorize each ran
-/// this chain independently, in three different orders, and had drifted: the overview hub checked
-/// the revocation cache but never asked whether the token's GRANT had been revoked. Nothing
-/// reachable got past it — every grant-bound token is minted with its grant's tenant pin and that
-/// hub refuses pinned tokens — but the divergence was invisible and free to widen. Token
-/// introspection still carries its own copy; it answers a different question (describing a token
-/// rather than admitting one) and is left for a follow-up.
-///
-/// The tenant pin is deliberately NOT decided here. The three transports disagree on purpose: an
-/// HTTP request accepts an unpinned token because <c>MemberScopeMiddleware</c> re-resolves
-/// membership per request, a tenant hub requires the pin to match its connection because nothing
-/// re-checks after the handshake, and the overview hub requires the token to be unpinned because
-/// it spans every tenant the subject belongs to. Folding those into one rule would erase a
-/// distinction each site chose. Callers read <see cref="JwtClaims.TenantId"/> off the result and
+/// The tenant pin is deliberately NOT decided here. The transports disagree on purpose: an HTTP
+/// request accepts an unpinned token because <c>MemberScopeMiddleware</c> re-resolves membership
+/// per request, and a tenant hub requires the pin to match its connection because nothing
+/// re-checks after the handshake. Callers read <see cref="JwtClaims.TenantId"/> off the result and
 /// apply their own.
 /// </summary>
 public interface IJwtCredentialValidator
 {
     /// <summary>
     /// Validates <paramref name="token"/>'s signature and lifetime, then checks that the token has
-    /// not been revoked and the grant behind it is live: neither revoked nor past its expiry.
+    /// not been revoked and the grant behind it is live: neither revoked nor past its expiry. The claims
+    /// returned are what the token and its grant both give now (<see cref="GrantNarrowing"/>).
     /// </summary>
     Task<JwtCredentialResult> ValidateAsync(string token, CancellationToken cancellationToken = default);
 }
@@ -64,6 +58,32 @@ public sealed record JwtCredentialResult
 
     internal static JwtCredentialResult Refused(JwtCredentialRejection rejection, string error) =>
         new() { Rejection = rejection, Error = error };
+}
+
+/// <summary>
+/// Holds an access token to its grant as the grant is now. A token's scopes are fixed when it is minted.
+/// </summary>
+public static class GrantNarrowing
+{
+    /// <summary>
+    /// Cuts <paramref name="claims"/> to what <paramref name="grant"/> also gives; a grant widened since adds
+    /// nothing. False when scopes the token carried are all gone, so it authorizes nothing.
+    /// </summary>
+    public static bool TryNarrowTo(this JwtClaims claims, OAuthGrantState grant)
+    {
+        claims.LimitTo24Hours |= grant.LimitTo24Hours;
+        if (claims.Scopes.Count == 0)
+            return true;
+
+        var carried = Scope.Normalize(claims.Scopes);
+        var given = Scope.Normalize(grant.Scopes);
+        if (carried.All(scope => Scope.Satisfies(given, scope)))
+            return true;
+
+        claims.Scopes = [.. Scope.Common(carried, given).Order(StringComparer.Ordinal)];
+        claims.Permissions = [.. ScopeTranslator.ToPermissions(claims.Scopes)];
+        return claims.Scopes.Count > 0;
+    }
 }
 
 /// <inheritdoc cref="IJwtCredentialValidator"/>
@@ -112,10 +132,20 @@ public sealed class JwtCredentialValidator : IJwtCredentialValidator
                     JwtCredentialRejection.Revoked, "Token has been revoked");
             }
 
-            if (!await _grantService.IsGrantLiveAsync(claims.GrantId.Value, claims.TenantId.Value, cancellationToken))
+            if (await _grantService.FindLiveGrantAsync(claims.GrantId.Value, claims.TenantId.Value, cancellationToken)
+                is not { } grant)
             {
                 _logger.LogDebug(
                     "Access token's grant is revoked or expired (grant: {GrantId})", claims.GrantId);
+                return JwtCredentialResult.Refused(
+                    JwtCredentialRejection.Revoked, "Token has been revoked");
+            }
+
+            if (!claims.TryNarrowTo(grant))
+            {
+                // A token with no scope left would read as one that carries no delegation at all.
+                _logger.LogDebug(
+                    "Access token holds nothing its grant still gives (grant: {GrantId})", claims.GrantId);
                 return JwtCredentialResult.Refused(
                     JwtCredentialRejection.Revoked, "Token has been revoked");
             }

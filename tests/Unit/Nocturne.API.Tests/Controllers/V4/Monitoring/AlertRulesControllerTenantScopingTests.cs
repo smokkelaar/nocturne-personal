@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Moq;
+using Nocturne.API.Tests.Services.Relay;
 using Nocturne.API.Tests.TestDoubles;
 using Nocturne.API.Controllers.V4.Monitoring;
 using Nocturne.API.Services.Alerts;
@@ -102,11 +103,13 @@ public class AlertRulesControllerTenantScopingTests
         var factory = new TestNocturneDbContextFactory(seedContext);
 
         return new AlertRulesController(
+            TestRelayGate.Off,
             factory,
             new TenantMembershipRepository(factory, AccountLinkRoutes.Off),
-            new SubjectRepository(factory, AccountLinkRoutes.Off),
+            new SubjectRepository(factory, AccountLinkRoutes.Off, time: TimeProvider.System),
             new AlertRepository(factory),
             new AlertRuleRepository(factory, TimeProvider.System),
+            new DndWindowRepository(factory, TimeProvider.System),
             SettableTenantAccessor.Resolved(tenantId),
             Mock.Of<IAlertReferenceService>(),
             Mock.Of<IAlertDeliveryService>(),
@@ -115,7 +118,7 @@ public class AlertRulesControllerTenantScopingTests
             Mock.Of<ISecretEncryptionService>(),
             Rearms.Unannounced(),
             new AlertRuleRetirement(Mock.Of<IExcursionTracker>(), Mock.Of<IExcursionResolutionHandler>(), Mock.Of<IUnevaluableRuleNotice>(), Mock.Of<IAlertSupersessionCheck>()),
-            Mock.Of<ILogger<AlertRulesController>>(), TimeProvider.System);
+            Mock.Of<ILogger<AlertRulesController>>(), TimeProvider.System).AsOwner();
     }
 
     private static List<AlertRuleResponse> OkValue(ActionResult<List<AlertRuleResponse>> result)

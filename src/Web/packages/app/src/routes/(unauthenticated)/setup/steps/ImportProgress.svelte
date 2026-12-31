@@ -1,11 +1,15 @@
 <script lang="ts">
-  import { formatNumber } from "#lib/utils/formatting.js";
+  import { formatNumber, wholePercent } from "#lib/utils/formatting.js";
   import AlertTriangle from "@lucide/svelte/icons/triangle-alert";
   import Loader2 from "@lucide/svelte/icons/loader-circle";
   import * as migrationRemote from "#lib/api/generated/migrations.generated.remote.js";
   import { MigrationJobState, MigrationPhase } from "#lib/api/index.js";
   import type { CollectionProgress } from "#lib/api/index.js";
-  import { remoteErrorMessage } from "#lib/api/remote-error.js";
+  import { CODED_READ_SURFACE, describeRemoteError } from "#lib/forms/submit-error.js";
+  import {
+    migrationRunNote,
+    migrationRunNoteIsFault,
+  } from "#lib/migration/migration-failure-copy.svelte.js";
   import { findSessionJob } from "../migration-session";
   import CollectionLanes from "#lib/components/migration/CollectionLanes.svelte";
   import TimeRemaining from "#lib/components/migration/TimeRemaining.svelte";
@@ -31,11 +35,14 @@
     onProgressChange?: (pct: number) => void;
     /** Fires once the server reports the run ended, including a run that ended before this mounted. */
     onResult?: (result: Exclude<ImportResult, null>) => void;
-    /** Fires once there is nothing left to wait for here: the run ended, none exists, or status polling was lost. */
+    /**
+     * Fires once there is nothing left to wait for here: the run ended, none exists, or status
+     * polling was lost.
+     */
     onSettled?: () => void;
     /**
-     * Fires once a live run has its recent data in and only older history left. Watching ends
-     * here: the app follows the rest of the run.
+     * Fires once a live run has its recent data in and only older history left. Watching ends here:
+     * the app follows the rest of the run.
      */
     onRecentReady?: (jobId: string) => void;
     onComplete: () => void;
@@ -77,11 +84,9 @@
 
       if (!resolvedJobId) {
         try {
-          resolvedJobId = findSessionJob(
-            await fresh(migrationRemote.getHistory())
-          );
+          resolvedJobId = findSessionJob(await fresh(migrationRemote.getHistory()));
         } catch (err) {
-          error = remoteErrorMessage(err, "Could not look for the import.");
+          error = describeRemoteError(err, "Could not look for the import.", CODED_READ_SURFACE);
           loading = false;
           onSettled?.();
           return;
@@ -134,8 +139,8 @@
             // Already done on the very first poll — user navigated back to review
             if (firstPoll) wasAlreadyDone = true;
             done = true;
-            caveat = status.errorMessage ?? null;
-            caveatIsFault = status.hasFailures ?? false;
+            caveat = migrationRunNote(status);
+            caveatIsFault = migrationRunNoteIsFault(status);
             realProgress = 100;
             onResult?.(caveatIsFault ? "partial" : "complete");
             onSettled?.();
@@ -152,7 +157,7 @@
                 ? "The import was canceled."
                 : status.state === MigrationJobState.Interrupted
                   ? "The import stopped because the server restarted. Start it again from Settings."
-                  : (status.errorMessage ?? "The import stopped because of an error.");
+                  : "The import failed. Check the source details, then start it again from Settings.";
             onResult?.("failed");
             onSettled?.();
             break;
@@ -266,17 +271,15 @@
     </h1>
     {#if !nothingToShow}
       <p class="max-w-140 text-base leading-relaxed text-muted-foreground">
-        Nocturne is copying entries, treatments, and profiles from Nightscout.
-        The import continues on the server if you close this page.
+        Nocturne is copying entries, treatments, and profiles from Nightscout. The import continues
+        on the server if you close this page.
       </p>
     {/if}
   </div>
 
   {#if loading}
     <div class="flex flex-col items-center justify-center py-16 gap-4">
-      <Loader2
-        class="h-12 w-12 animate-spin text-primary"
-      />
+      <Loader2 class="h-12 w-12 animate-spin text-primary" />
       <p class="text-sm text-muted-foreground">Looking for the import...</p>
     </div>
   {:else if nothingToShow}
@@ -294,7 +297,7 @@
           ? 'text-warning'
           : 'text-primary'}"
       >
-        {Math.round(progress)}%
+        {wholePercent(progress)}
       </span>
       <Progress
         value={progress}

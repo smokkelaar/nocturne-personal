@@ -1,14 +1,14 @@
 using System.Net;
-using System.Security.Cryptography;
-using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Nocturne.API.Authorization;
 using Nocturne.API.Extensions;
 using Nocturne.API.Middleware;
 using Nocturne.API.Services.Audit;
 using Nocturne.API.Tests.TestDoubles;
 using Nocturne.Core.Constants;
+using Nocturne.Tests.Shared.Infrastructure;
 
 namespace Nocturne.API.Tests.Middleware;
 
@@ -25,7 +25,7 @@ public class ClientAddressMiddlewareTests
     [Fact]
     public async Task ASignedAddress_IsTheAddressTheAuditContextRecords()
     {
-        var auditContext = await AuditedAsync(RequestFrom(Browser, Sign(Browser, InstanceKey)));
+        var auditContext = await AuditedAsync(RequestFrom(Browser, ClientAddressSignature.Of(Browser, InstanceKey)));
 
         auditContext.IpAddress.Should().Be(Browser);
     }
@@ -43,7 +43,7 @@ public class ClientAddressMiddlewareTests
     [Fact]
     public async Task AnAddressSignedWithAnotherKey_IsNotRecorded()
     {
-        var auditContext = await AuditedAsync(RequestFrom(Browser, Sign(Browser, "not-the-instance-key")));
+        var auditContext = await AuditedAsync(RequestFrom(Browser, ClientAddressSignature.Of(Browser, "not-the-instance-key")));
 
         auditContext.IpAddress.Should().Be(WebContainer);
     }
@@ -51,7 +51,7 @@ public class ClientAddressMiddlewareTests
     [Fact]
     public async Task ARecorderBeforeTheAuditContext_ReadsTheResolvedAddress()
     {
-        var context = RequestFrom(Browser, Sign(Browser, InstanceKey));
+        var context = RequestFrom(Browser, ClientAddressSignature.Of(Browser, InstanceKey));
 
         await new ClientAddressMiddleware(_ => Task.CompletedTask, Resolver()).InvokeAsync(context);
 
@@ -59,11 +59,22 @@ public class ClientAddressMiddlewareTests
     }
 
     [Fact]
-    public void WithoutTheMiddleware_ARecorderNeverReadsTheHeader()
+    public void WithoutTheMiddlewareOrAResolver_ARecorderReadsTheConnection()
     {
-        var context = RequestFrom(Browser, Sign(Browser, InstanceKey));
+        var context = RequestFrom(Browser, ClientAddressSignature.Of(Browser, InstanceKey));
 
         context.GetClientAddress().Should().Be(WebContainer);
+    }
+
+    [Theory]
+    [InlineData(true, Browser)]
+    [InlineData(false, WebContainer)]
+    public void WithoutTheMiddleware_TheRegisteredResolverSettlesTheAddress(bool signed, string expected)
+    {
+        var context = RequestFrom(Browser, signed ? ClientAddressSignature.Of(Browser, InstanceKey) : "forged");
+        context.RequestServices = new ServiceCollection().AddSingleton(Resolver()).BuildServiceProvider();
+
+        context.GetClientAddress().Should().Be(expected);
     }
 
     private static async Task<AuditContext> AuditedAsync(HttpContext context)
@@ -98,9 +109,4 @@ public class ClientAddressMiddlewareTests
             context.Request.Headers[ServiceNames.Headers.ClientIpSignature] = signature;
         return context;
     }
-
-    private static string Sign(string value, string instanceKey) =>
-        Convert.ToHexStringLower(HMACSHA256.HashData(
-            Encoding.UTF8.GetBytes(instanceKey),
-            Encoding.UTF8.GetBytes(value)));
 }

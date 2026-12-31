@@ -1,3 +1,4 @@
+using Nocturne.API.Tests.TestDoubles;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
@@ -48,19 +49,21 @@ public class ConnectorConfigurationUnknownKeyTests : IDisposable
         _dbContext.SaveChanges();
 
         _service = new ConnectorConfigurationService(
-            new ConnectorConfigurationRepository(_dbContext.AsFactory()),
-            new SubjectRepository(_dbContext.AsFactory(), AccountLinkRoutes.Off),
+            new ConnectorConfigurationRepository(_dbContext.AsFactory(), time: TimeProvider.System),
+            new SubjectRepository(_dbContext.AsFactory(), AccountLinkRoutes.Off, time: TimeProvider.System),
             new OAuthGrantRepository(_dbContext.AsFactory()),
             new SecretEncryptionService(new ConfigurationBuilder().Build(), NullLogger<SecretEncryptionService>.Instance),
             Mock.Of<ISignalRBroadcastService>(),
-            Mock.Of<IAuditContext>(),
+            new TestAuditActor(),
             new ConfigurationBuilder().Build(),
+            FixedOnlySite.Yes,
+            NoPrivateOrigins.Instance,
             Mock.Of<IHostEnvironment>(),
             Enumerable.Empty<IConnectorCacheInvalidator>(),
             TimeProvider.System,
             NullLogger<ConnectorConfigurationService>.Instance);
 
-        _controller = new ConfigurationController(_service, NullLogger<ConfigurationController>.Instance)
+        _controller = new ConfigurationController(_service, _service, NullLogger<ConfigurationController>.Instance)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() },
         };
@@ -106,6 +109,36 @@ public class ConnectorConfigurationUnknownKeyTests : IDisposable
               "errors": { "serverr": ["Unknown field 'serverr'"] }
             }
             """);
+    }
+
+    [Fact]
+    public async Task Save_QuotesALongUnknownKeyAndALongEnumValueCutToTheBound()
+    {
+        var key = new string('k', 500);
+        var server = new string('s', 500);
+
+        var result = await SaveAsync($$"""{"username":"u","server":"{{server}}","{{key}}":1}""");
+
+        var problem = result.Result.ShouldBeProblem(StatusCodes.Status400BadRequest)
+            .Should().BeOfType<ValidationProblemDetails>().Subject;
+        var cutKey = new string('k', 61) + "...";
+        problem.Errors.Keys.Should().Contain(cutKey);
+        problem.Errors[cutKey].Should().Equal($"Unknown field '{cutKey}'");
+        problem.Errors["server"].Should().ContainSingle().Which.Should().Contain($"'{new string('s', 61)}...'");
+        JsonSerializer.Serialize(problem).Should().NotContain(new string('k', 62)).And.NotContain(new string('s', 62));
+    }
+
+    [Fact]
+    public async Task Save_QuotesALongEnumValueCutToTheBound()
+    {
+        var sent = new string('g', 500);
+
+        var result = await SaveAsync($$"""{"username":"u","glucoseProcessing":"{{sent}}"}""");
+
+        var problem = result.Result.ShouldBeProblem(StatusCodes.Status400BadRequest)
+            .Should().BeOfType<ValidationProblemDetails>().Subject;
+        problem.Errors["glucoseProcessing"].Should().Equal(
+            $"Field 'glucoseProcessing' value '{new string('g', 61)}...' is not one of: Smoothed, Unsmoothed");
     }
 
     [Fact]
@@ -186,7 +219,7 @@ public class ConnectorConfigurationUnknownKeyTests : IDisposable
         returned.RootElement.TryGetProperty("syncTempBasals", out _).Should().BeFalse();
         returned.RootElement.TryGetProperty("syncGlucose", out _).Should().BeFalse();
         returned.RootElement.GetProperty("server").GetString().Should().Be("US");
-        var saved = await _controller.SaveConfiguration(ConnectorName, returned, CancellationToken.None);
+        var saved = await _controller.SaveConfiguration(ConnectorName, returned, approvedOrigins: null, CancellationToken.None);
         saved.Result.Should().BeOfType<OkObjectResult>();
     }
 
@@ -249,7 +282,7 @@ public class ConnectorConfigurationUnknownKeyTests : IDisposable
         await StoreAsync("""{"username":"u","isActive":false,"removedSetting":1}""");
 
         var sent = await GetConfigurationAsync();
-        var result = await _controller.SaveConfiguration(ConnectorName, sent, CancellationToken.None);
+        var result = await _controller.SaveConfiguration(ConnectorName, sent, approvedOrigins: null, CancellationToken.None);
 
         result.Result.Should().BeOfType<OkObjectResult>();
         var rewritten = (await _service.GetConfigurationAsync(ConnectorName))!.Configuration.RootElement.GetRawText();
@@ -257,7 +290,7 @@ public class ConnectorConfigurationUnknownKeyTests : IDisposable
     }
 
     private Task<ActionResult<ConnectorConfigurationResponse>> SaveAsync(string body) =>
-        _controller.SaveConfiguration(ConnectorName, JsonDocument.Parse(body), CancellationToken.None);
+        _controller.SaveConfiguration(ConnectorName, JsonDocument.Parse(body), approvedOrigins: null, CancellationToken.None);
 
     private async Task StoreAsync(string body)
     {

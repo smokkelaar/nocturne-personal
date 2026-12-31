@@ -1,10 +1,12 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
 using Nocturne.Connectors.Core.Interfaces;
 using Nocturne.Connectors.Core.Models;
 using Nocturne.Connectors.Core.Utilities;
 using Nocturne.Core.Contracts.Connectors;
 using Nocturne.Core.Models;
+using Nocturne.Core.Models.Connectors;
 
 namespace Nocturne.Connectors.Core.Services;
 
@@ -22,6 +24,31 @@ public abstract partial class BaseConnectorService<TConfig>
     /// <summary>The reset request of a run that has not signed in yet; null outside a reset run and once applied.</summary>
     private SyncRequest? _pendingReset;
 
+    /// <summary>Whether the run is a re-correction (<see cref="SyncRequest.IsRecorrection"/>).</summary>
+    private bool _recorrecting;
+
+    /// <summary>
+    ///     Whether the run re-corrects imported data after a time zone history change, so a type whose
+    ///     publish skips a stored row (<see cref="PublishRoute{T}.Redate"/>) moves it to the time the
+    ///     source now reads.
+    /// </summary>
+    protected bool Recorrecting => _recorrecting;
+
+    /// <summary>
+    ///     Whether the run moves the stored rows of the records it publishes to the time it reads for them
+    ///     (<see cref="PublishRoute{T}.Redate"/>), as a re-correction does, and publishes as any other run. A
+    ///     connector sets it once it knows that it reads its source in a zone the stored rows were not read in.
+    /// </summary>
+    protected bool MovesStoredRecords { get; set; }
+
+    private readonly HashSet<Type> _redatedRecordTypes = [];
+
+    /// <summary>
+    ///     Records that a connector moved the stored rows of <typeparamref name="T"/> itself, from every
+    ///     record it fetched, so a re-correction does not move them again when it publishes the type.
+    /// </summary>
+    protected void MarkRedated<T>() => _redatedRecordTypes.Add(typeof(T));
+
     private IConnectorStateStore? State => _publisher is { IsAvailable: true } p ? p.State : null;
 
     private async Task<Dictionary<string, DateTime>> ResumeStateAsync(CancellationToken cancellationToken) =>
@@ -32,8 +59,9 @@ public abstract partial class BaseConnectorService<TConfig>
 
     /// <remarks>
     ///     The crawl writes with <see cref="CancellationToken.None"/>: <c>CatchUpAsync</c> and
-    ///     <c>ResumeGapAsync</c> record what they owe from their <c>catch</c>, where the run's token
-    ///     may already be cancelled and would throw before the owed range was written.
+    ///     <c>ResumeGapAsync</c> record what they owe from their <c>catch</c>, and <c>CrawlFullAsync</c>
+    ///     from its <c>finally</c>, where the run's token may already be cancelled and would throw
+    ///     before the owed range was written.
     /// </remarks>
     private async Task WriteResumeStateAsync(
         Dictionary<string, DateTime?> changes, CancellationToken cancellationToken)
@@ -103,6 +131,57 @@ public abstract partial class BaseConnectorService<TConfig>
         }
     }
 
+    /// <summary>
+    ///     The device that owns the bare record keys: the one the vendor state names, else
+    ///     <paramref name="device"/>, recorded as the owner when <paramref name="remember"/> before
+    ///     anything is published. Every other device of the tenant writes keys its identity qualifies.
+    /// </summary>
+    /// <remarks>
+    ///     Not best effort: a store that cannot say who owns the bare keys throws, since the guess would
+    ///     key a device's records over another's. A caller either lets that fail the run (Tandem) or
+    ///     publishes nothing keyed by the owner and records the failure for that type (Glooko's profiles).
+    /// </remarks>
+    protected async Task<string> BareKeyOwnerAsync(string device, bool remember, CancellationToken cancellationToken)
+    {
+        var stored = await VendorStateAsync<JsonNode>(BareKeyOwner.StateKey, cancellationToken);
+        var owner = stored switch
+        {
+            null => null,
+            JsonValue value when value.TryGetValue<string>(out var id) => id,
+            _ => throw new InvalidOperationException(
+                "The stored owner of the bare keys is not a string, so the run cannot tell which device owns them."),
+        };
+        if (string.IsNullOrEmpty(owner))
+        {
+            owner = device;
+            if (remember)
+                await SetVendorStateAsync(BareKeyOwner.StateKey, owner, cancellationToken);
+        }
+
+        return owner;
+    }
+
+    /// <summary>
+    ///     Since when every record is stored from <paramref name="account"/> (<see cref="AccountRead"/>), or null when the
+    ///     state cannot tell. Call it before the records of a run are published.
+    /// </summary>
+    protected Task<DateTime?> AccountSinceAsync(string? account, CancellationToken cancellationToken) =>
+        string.IsNullOrEmpty(account)
+            ? Task.FromResult<DateTime?>(null)
+            : ReadStateBestEffortAsync<DateTime?>(
+                "tell which account the stored records are from; deleting none", null,
+                async () =>
+                {
+                    var hash = HashUtils.Sha256Hex(account);
+                    if (await VendorStateAsync<AccountRead>(AccountRead.VendorStateKey, cancellationToken) is { } known
+                        && known.Account == hash)
+                        return known.Since;
+
+                    var now = Clock.GetUtcNow().UtcDateTime;
+                    await SetVendorStateAsync(AccountRead.VendorStateKey, new AccountRead(hash, now), cancellationToken);
+                    return now;
+                }, cancellationToken);
+
     /// <summary>Stores <paramref name="value"/> under <paramref name="key"/> in the vendor state, or removes the key when it is the default.</summary>
     protected Task SetVendorStateAsync<T>(string key, T? value, CancellationToken cancellationToken) =>
         State is { } state
@@ -156,6 +235,55 @@ public abstract partial class BaseConnectorService<TConfig>
             return false;
         }
     }
+
+    /// <summary>Keeps the zone the run reads its source's clock in where the connection list finds it.</summary>
+    protected Task RememberTimeZoneAsync(ConnectorTimeZone zone, CancellationToken cancellationToken) =>
+        WriteStateBestEffortAsync(
+            "record the time zone in use",
+            async () =>
+            {
+                if (await VendorStateAsync<ConnectorTimeZone>(ConnectorTimeZone.VendorStateKey, cancellationToken) is { } known
+                    && known.Id == zone.Id && known.Source == zone.Source)
+                    return;
+
+                await SetVendorStateAsync(ConnectorTimeZone.VendorStateKey, zone, cancellationToken);
+            },
+            cancellationToken);
+
+    /// <summary>
+    ///     Keeps <paramref name="person"/> as the one whose data the site holds, or answers why the run must store
+    ///     nothing: the settings name nobody, and the account lists another person than the one kept
+    ///     (<see cref="FollowedPerson"/>). Called before anything is published.
+    /// </summary>
+    /// <remarks>Not best effort: without the store nothing tells whether the person is the same.</remarks>
+    protected async Task<ConnectorSyncReason?> KeepPersonAsync(
+        ListedPerson person, bool named, CancellationToken cancellationToken)
+    {
+        if (State is not { } state)
+            return null;
+
+        var kept = FollowedPerson.FromStored(
+            await state.VendorAsync(ConnectorSource, FollowedPerson.VendorStateKey, cancellationToken));
+        var isOther = !named && kept is not null && !IsSamePerson(kept.Person, person);
+        if (isOther)
+            _logger.LogWarning(
+                "[{ConnectorSource}] The account lists another person than the one whose data is stored; storing nothing",
+                ConnectorSource);
+
+        var next = isOther ? kept! with { Other = person } : new FollowedPerson(person, null);
+        if (next != kept)
+            await SetVendorStateAsync(FollowedPerson.VendorStateKey, next, cancellationToken);
+
+        return isOther ? ConnectorSyncReason.OtherPersonListed : null;
+    }
+
+    /// <summary>
+    ///     Whether the two are one person: by their ids, or by their names when one of them has no id and goes by the
+    ///     name instead.
+    /// </summary>
+    private static bool IsSamePerson(ListedPerson one, ListedPerson other) =>
+        LinkedPerson.IsSame(one.Id, other.Id)
+        || ((one.Id == one.Name || other.Id == other.Name) && LinkedPerson.IsSame(one.Name, other.Name));
 
     /// <summary>
     ///     Whether a cursor reset that re-pulls every data type the connector fetches also clears its
@@ -226,7 +354,7 @@ public abstract partial class BaseConnectorService<TConfig>
             return;
 
         var active = ResolveActiveTypes(request, config);
-        var enabled = config.GetEnabledDataTypes(SupportedDataTypes).ToHashSet();
+        var enabled = EnabledTypes(config);
         bool Repulls(IEnumerable<SyncDataType> types)
         {
             var governed = types.Where(enabled.Contains).ToList();

@@ -1,147 +1,119 @@
 using System.Diagnostics.CodeAnalysis;
-using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Mvc.Controllers;
-using Microsoft.AspNetCore.Routing.Patterns;
 using Nocturne.API.Attributes;
+using Nocturne.API.Multitenancy;
 
 namespace Nocturne.API.Configuration;
 
 /// <summary>
 /// Replaces each <see cref="CredentialRouteValueAttribute"/> segment of a request path with its
-/// route parameter name, e.g. <c>/api/v2/authorization/request/{accessToken}</c>, and the value of
-/// a <c>token</c>, <c>secret</c> or <c>access_token</c> query parameter with the parameter name, as
-/// clients authenticate with <c>?token=</c>, <c>?secret=</c> and, on SignalR, <c>?access_token=</c>.
+/// route parameter name, e.g. <c>/api/v2/authorization/request/{accessToken}</c>, the value of each of
+/// <see cref="CredentialQueryParameters"/> with the parameter name, and the credentials inside each of
+/// <see cref="ReturnAddressParameters"/>. In a host it replaces the token of a public share.
 /// </summary>
 /// <remarks>
 /// Paths are matched against the routes themselves rather than the matched endpoint, because the
-/// hosting log scope and request lines capture the path before routing runs. A parameter segment
+/// hosting log scope and request lines capture the path before routing runs. A path below a
+/// credential is redacted whether or not a route answers it. A parameter segment
 /// matches any value and constraints are ignored, so a path that also fits another route, such as
-/// <c>DELETE api/v4/alert-invites/{id:guid}</c>, is redacted too. The routes are read in
+/// <c>DELETE api/v4/alert-invites/{id:guid}</c> or <c>member-invites/{inviteId:guid}</c>, is redacted too. The routes are read in
 /// <see cref="Load"/>, once every endpoint is mapped.
 /// </remarks>
-public sealed class CredentialPathRedactor : IRequestPathRedactor
+public sealed partial class CredentialPathRedactor : IRequestPathRedactor
 {
-    public const string CredentialRouteMessage = "The path holds a Nocturne credential, which is never sent to another host.";
+    /// <summary>
+    /// The parameters a caller authenticates with (<c>?token=</c>, <c>?secret=</c> and, on SignalR,
+    /// <c>?access_token=</c>), and the ones that finish a sign-in, a device sign-in or a chat link.
+    /// </summary>
+    public static readonly IReadOnlyList<string> CredentialQueryParameters =
+        ["token", "secret", "access_token", "code", "user_code", "claim", "state"];
 
-    private static readonly string[] CredentialQueryParameters = ["token", "secret", "access_token"];
+    /// <summary>
+    /// The parameters that hold the address of a page to return to, which can itself hold a credential.
+    /// </summary>
+    public static readonly IReadOnlyList<string> ReturnAddressParameters = ["returnUrl", "redirect", "next"];
 
-    private static readonly Uri ResolutionBase = new("http://localhost/");
+    /// <summary>
+    /// How deep return addresses are followed into each other. A deeper one is replaced whole: each
+    /// level encodes the ones inside it again, so an unlimited depth lets one long query cost seconds.
+    /// </summary>
+    private const int MaxAddressDepth = 4;
 
-    private volatile CredentialRoute[] _routes = [];
+    private volatile IReadOnlyList<CredentialRoute> _apiRoutes = [];
 
     public void Load(IEnumerable<Endpoint> endpoints)
     {
-        _routes = endpoints
-            .OfType<RouteEndpoint>()
-            .Select(CredentialRoute.From)
-            .OfType<CredentialRoute>()
-            .ToArray();
+        _apiRoutes =
+        [
+            .. CredentialRoute.From(endpoints
+                    .OfType<RouteEndpoint>()
+                    .Select(endpoint => (
+                        endpoint.RoutePattern,
+                        endpoint.Metadata.GetMetadata<ControllerActionDescriptor>()?.MethodInfo)))
+                // A path below two of them holds the credentials of the longer one.
+                .OrderByDescending(route => route.PrefixLength),
+        ];
+    }
+
+    public bool TryRedactHost(string text, [NotNullWhen(true)] out string? redacted)
+    {
+        redacted = text.Contains(ShareLabel, StringComparison.OrdinalIgnoreCase) && ShareToken().IsMatch(text)
+            ? ShareToken().Replace(text, "{token}")
+            : null;
+        return redacted is not null;
     }
 
     public bool TryRedact(string path, [NotNullWhen(true)] out string? redacted)
     {
-        redacted = null;
-        if (!path.StartsWith('/') && !path.StartsWith('?'))
-        {
-            return false;
-        }
+        redacted = path.StartsWith('/') || path.StartsWith('?') ? RedactTarget(path, 0) : null;
+        return redacted is not null;
+    }
 
+    private string? RedactTarget(string path, int depth)
+    {
         var queryStart = path.IndexOf('?');
         var pathPart = queryStart < 0 ? path : path[..queryStart];
         var query = queryStart < 0 ? "" : path[queryStart..];
 
         var redactedPath = RedactRoute(pathPart);
-        var redactedQuery = RedactQuery(query);
-        if (redactedPath is null && redactedQuery is null)
-        {
-            return false;
-        }
-
-        redacted = (redactedPath ?? pathPart) + (redactedQuery ?? query);
-        return true;
+        var redactedQuery = RedactQuery(query, depth);
+        return redactedPath is null && redactedQuery is null
+            ? null
+            : (redactedPath ?? pathPart) + (redactedQuery ?? query);
     }
-
-    /// <summary>
-    /// <paramref name="pathAndQuery"/> without the query parameters that carry the caller's own
-    /// credential, so it can be sent to a host that is not Nocturne. Other parameters keep their
-    /// order and encoding.
-    /// </summary>
-    public static string WithoutCredentialQuery(string pathAndQuery)
-    {
-        var queryStart = pathAndQuery.IndexOf('?');
-        if (queryStart < 0)
-        {
-            return pathAndQuery;
-        }
-
-        var kept = pathAndQuery[(queryStart + 1)..]
-            .Split('&', StringSplitOptions.RemoveEmptyEntries)
-            .Where(pair => CredentialQueryName(pair.AsSpan(0, NameLength(pair))) is null)
-            .ToArray();
-
-        return kept.Length == 0
-            ? pathAndQuery[..queryStart]
-            : string.Concat(pathAndQuery.AsSpan(0, queryStart + 1), string.Join('&', kept));
-    }
-
-    private static int NameLength(string pair)
-    {
-        var equals = pair.IndexOf('=');
-        return equals < 0 ? pair.Length : equals;
-    }
-
-    /// <summary>
-    /// Whether <paramref name="pathAndQuery"/>, resolved as <see cref="Uri"/> resolves a relative
-    /// path (dot segments, backslashes and escapes) and with empty segments dropped, names a route
-    /// with a <see cref="CredentialRouteValueAttribute"/> segment. Nocturne minted that credential,
-    /// so no other host has a use for it and the request is never sent to one. A path that does not
-    /// resolve counts as one, as its target host may resolve it differently.
-    /// </summary>
-    public bool CarriesCredentialRoute(string pathAndQuery) =>
-        !Uri.TryCreate(ResolutionBase, pathAndQuery.TrimStart('/'), out var resolved)
-        || MatchingRoute(Segments(resolved.AbsolutePath)) is not null;
 
     /// <summary>
     /// The segments a route is matched against: a doubled, leading or trailing slash adds none, as
-    /// the server's own resolution drops empty segments.
+    /// the server's own resolution drops empty segments, and an escaped literal is the literal.
     /// </summary>
-    private static string[] Segments(string path) => path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+    private static string[] Segments(string path)
+    {
+        var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < segments.Length; i++)
+        {
+            segments[i] = Uri.UnescapeDataString(segments[i]);
+        }
+
+        return segments;
+    }
 
     private string? RedactRoute(string path)
     {
-        if (MatchingRoute(Segments(path)) is not { } route)
-        {
-            return null;
-        }
-
-        return route.Redact(path.Split('/'));
-    }
-
-    private CredentialRoute? MatchingRoute(string[] segments)
-    {
-        var routes = _routes;
-        if (routes.Length == 0 || segments.Length == 0)
-        {
-            return null;
-        }
-
-        foreach (var route in routes)
-        {
-            if (route.Matches(segments))
-            {
-                return route;
-            }
-        }
-
-        return null;
+        var segments = Segments(path);
+        return _apiRoutes.Concat(CredentialPages.Routes)
+            .FirstOrDefault(route => route.HoldsCredential(segments))
+            ?.Redact(path.Split('/'));
     }
 
     /// <summary>
     /// Names match after URL decoding, and the whole query is scanned because a server-side query
-    /// has no fragment.
+    /// has no fragment. A query found in a log text can run on into the text after it, such as the next
+    /// items of a JSON list, so a pair that holds no credential of its own is searched for a further
+    /// query and for paths.
     /// </summary>
-    private static string? RedactQuery(string query)
+    private string? RedactQuery(string query, int depth)
     {
         if (query.Length == 0)
         {
@@ -151,137 +123,154 @@ public sealed class CredentialPathRedactor : IRequestPathRedactor
         StringBuilder? builder = null;
         var copied = 0;
         var position = 1;
+        var separator = PairSeparator().Match(query, position);
         while (position <= query.Length)
         {
-            var next = query.IndexOf('&', position);
-            var pairEnd = next < 0 ? query.Length : next;
-            var pair = query.AsSpan(position, pairEnd - position);
-            var equals = pair.IndexOf('=');
-            if (equals >= 0
-                && pair.Length > equals + 1
-                && CredentialQueryName(pair[..equals]) is { } name)
+            if (separator.Success && separator.Index < position)
             {
-                var valueStart = position + equals + 1;
+                separator = PairSeparator().Match(query, position);
+            }
+
+            var pairEnd = separator.Success ? separator.Index : query.Length;
+            var pair = query.AsSpan(position, pairEnd - position);
+            var next = separator.Success ? pairEnd + separator.Length : query.Length + 1;
+            var start = position;
+            string? replacement = null;
+            var examined = false;
+            var equals = pair.IndexOfAny('=', '?');
+            if (equals >= 0 && pair[equals] == '=' && pair.Length > equals + 1)
+            {
+                start = position + equals + 1;
+                examined = TryRedactValue(pair[..equals], pair[(equals + 1)..], depth, out replacement, out var length);
+                if (examined && start + length < pairEnd)
+                {
+                    pairEnd = next = start + length;
+                }
+            }
+
+            if (!examined)
+            {
+                start = position;
+                if (pair.IndexOf('?') is var inner and >= 0)
+                {
+                    pairEnd = position + inner;
+                    next = pairEnd + 1;
+                    pair = pair[..inner];
+                }
+
+                replacement = RedactPathsIn(pair);
+            }
+
+            if (replacement is not null)
+            {
                 builder ??= new StringBuilder(query.Length);
-                builder.Append(query, copied, valueStart - copied).Append('{').Append(name).Append('}');
+                builder.Append(query, copied, start - copied).Append(replacement);
                 copied = pairEnd;
             }
 
-            if (next < 0)
-            {
-                break;
-            }
-
-            position = next + 1;
+            position = next;
         }
 
         return builder?.Append(query, copied, query.Length - copied).ToString();
     }
 
-    private static string? CredentialQueryName(ReadOnlySpan<char> encodedName)
+    private string? RedactPathsIn(ReadOnlySpan<char> pair)
     {
-        var name = encodedName.IndexOfAny('%', '+') < 0
-            ? encodedName.ToString()
-            : Uri.UnescapeDataString(encodedName.ToString().Replace('+', ' '));
-        foreach (var credential in CredentialQueryParameters)
+        if (!pair.Contains('/'))
         {
-            if (name.Equals(credential, StringComparison.OrdinalIgnoreCase))
-            {
-                return credential;
-            }
+            return null;
         }
 
-        return null;
+        var text = pair.ToString();
+        var redacted = PathInText().Replace(text, match =>
+        {
+            var path = match.Groups["path"];
+            return RedactRoute(path.Value) is { } route ? match.Value[..(path.Index - match.Index)] + route : match.Value;
+        });
+        return redacted == text ? null : redacted;
     }
 
-    /// <param name="Segments">A literal, or null for a parameter.</param>
-    /// <param name="CredentialNames">The parameter name at each credential segment, else null.</param>
-    private sealed record CredentialRoute(string?[] Segments, string?[] CredentialNames)
+    /// <summary>
+    /// Whether the name is that of a credential or a return address. Such a value is examined once, whole,
+    /// also when <paramref name="replacement"/> is null because it holds no credential: reading it again
+    /// from each query inside it would cost the square of its length at every level of encoding.
+    /// </summary>
+    /// <remarks>
+    /// <paramref name="length"/> is how much of <paramref name="value"/> was examined. An address holds no
+    /// quote, so it ends at one; a secret can hold one.
+    /// </remarks>
+    private bool TryRedactValue(
+        ReadOnlySpan<char> encodedName,
+        ReadOnlySpan<char> value,
+        int depth,
+        out string? replacement,
+        out int length)
     {
-        public static CredentialRoute? From(RouteEndpoint endpoint)
+        length = value.Length;
+        if (NameIn(CredentialQueryParameters, encodedName) is { } credential)
         {
-            var credentials = CredentialParameterNames(endpoint);
-            if (credentials.Count == 0)
-            {
-                return null;
-            }
-
-            var pattern = endpoint.RoutePattern;
-            var segments = new string?[pattern.PathSegments.Count];
-            var names = new string?[pattern.PathSegments.Count];
-            for (var i = 0; i < segments.Length; i++)
-            {
-                switch (pattern.PathSegments[i].Parts)
-                {
-                    case [RoutePatternLiteralPart literal]:
-                        segments[i] = literal.Content;
-                        break;
-                    case [RoutePatternParameterPart { IsCatchAll: false, IsOptional: false } parameter]:
-                        names[i] = credentials.Remove(parameter.Name) ? parameter.Name : null;
-                        break;
-                    default:
-                        throw new InvalidOperationException(
-                            $"Route '{pattern.RawText}' carries a credential but has a segment the "
-                            + "redactor cannot match; give each segment one literal or one required parameter."
-                        );
-                }
-            }
-
-            if (credentials.Count > 0)
-            {
-                throw new InvalidOperationException(
-                    $"Route '{pattern.RawText}' marks {string.Join(", ", credentials)} with "
-                    + $"{nameof(CredentialRouteValueAttribute)}, but the route has no such parameter."
-                );
-            }
-
-            return new CredentialRoute(segments, names);
-        }
-
-        public bool Matches(string[] segments)
-        {
-            if (segments.Length != Segments.Length)
-            {
-                return false;
-            }
-
-            for (var i = 0; i < segments.Length; i++)
-            {
-                if (Segments[i] is { } literal && !segments[i].Equals(literal, StringComparison.OrdinalIgnoreCase))
-                {
-                    return false;
-                }
-            }
-
+            replacement = $"{{{credential}}}";
             return true;
         }
 
-        /// <param name="parts">The path split on every slash, empty parts included; they are kept as written.</param>
-        public string Redact(string[] parts)
+        if (NameIn(ReturnAddressParameters, encodedName) is not { } returnAddress)
         {
-            var index = 0;
-            for (var i = 0; i < parts.Length; i++)
-            {
-                if (parts[i].Length == 0)
-                {
-                    continue;
-                }
-
-                if (CredentialNames[index++] is { } name)
-                {
-                    parts[i] = $"{{{name}}}";
-                }
-            }
-
-            return string.Join('/', parts);
+            replacement = null;
+            return false;
         }
 
-        private static HashSet<string> CredentialParameterNames(RouteEndpoint endpoint) =>
-            endpoint.Metadata.GetMetadata<ControllerActionDescriptor>() is { } action
-                ? action.MethodInfo.GetParameters()
-                    .Where(p => p.GetCustomAttribute<CredentialRouteValueAttribute>() is not null)
-                    .Select(p => p.Name!)
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase)
-                : [];
+        foreach (var quote in Quote().EnumerateMatches(value))
+        {
+            length = quote.Index;
+            value = value[..length];
+            break;
+        }
+
+        replacement = depth == MaxAddressDepth
+            ? $"{{{returnAddress}}}"
+            : RedactAddress(Unescape(value), depth + 1) is { } redacted ? Uri.EscapeDataString(redacted) : RedactPathsIn(value);
+        return true;
     }
+
+    /// <summary>A path or an absolute URL, with its credentials replaced; null when it holds none.</summary>
+    private string? RedactAddress(string address, int depth)
+    {
+        var origin = Origin().Match(address).Length;
+        var redacted = RedactTarget(address[origin..], depth) is { } target ? address[..origin] + target : null;
+        return TryRedactHost(redacted ?? address, out var hostRedacted) ? hostRedacted : redacted;
+    }
+
+    private static string Unescape(ReadOnlySpan<char> encoded) =>
+        encoded.IndexOfAny('%', '+') < 0
+            ? encoded.ToString()
+            : Uri.UnescapeDataString(encoded.ToString().Replace('+', ' '));
+
+    private static string? NameIn(IReadOnlyList<string> parameters, ReadOnlySpan<char> encodedName)
+    {
+        var name = Unescape(encodedName);
+        return parameters.FirstOrDefault(parameter => name.Equals(parameter, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private const string ShareLabel = "." + SubdomainParser.ShareSubdomainLabel + ".";
+
+    /// <summary>
+    /// The label before <see cref="ShareLabel"/>, anywhere a host can stand. A match starts only where a
+    /// label does, after an escape such as <c>%2F</c> too, so a long text costs one pass.
+    /// </summary>
+    [GeneratedRegex(@"(?:(?<![\w%-])|(?<=%[0-9a-f]{2}))[\w-]+(?=\." + SubdomainParser.ShareSubdomainLabel + @"\.)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ShareToken();
+
+    [GeneratedRegex(@"^[a-z][a-z0-9+.-]*://[^/?#]*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Origin();
+
+    /// <summary>An <c>&amp;</c>, also as HTML and as System.Text.Json escape it.</summary>
+    [GeneratedRegex(@"&(?:amp;)?|\\u0026")]
+    private static partial Regex PairSeparator();
+
+    [GeneratedRegex(@"""|\\u0022")]
+    private static partial Regex Quote();
+
+    /// <summary>A path up to the first character that no route or token holds, after the host when a URL has one.</summary>
+    [GeneratedRegex("""(?:://[^\s/"'`<>]*)?(?<path>/[\w\-.~%+=@$*/{}]*)""")]
+    private static partial Regex PathInText();
 }

@@ -1,12 +1,18 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { glucoseChartLookback, glucoseUnits } from "#lib/stores/appearance-store.svelte.js";
 import {
+  offeredReadOnly,
   paletteItems,
   paletteItemsFor,
   paletteKeywordWords,
   paletteStatValues,
   type PaletteKeywordKey,
 } from "./command-palette-items.svelte.js";
+import {
+  buildAppNavigation,
+  readOnlyMenu,
+  type NavViewer,
+} from "#lib/navigation/app-navigation.svelte.js";
 import { isTenantlessRoute } from "#lib/navigation/tenantless-navigation.js";
 import {
   reportCategories,
@@ -22,9 +28,7 @@ const GLUCOSE_ONLY: ReportViewer = {
 };
 
 function paletteReports(viewer: ReportViewer) {
-  return paletteItemsFor(false, viewer).filter(
-    (item) => item.group === "reports"
-  );
+  return paletteItemsFor(false, viewer).filter((item) => item.group === "reports");
 }
 
 function registryReports(viewer: ReportViewer) {
@@ -83,7 +87,9 @@ describe("a viewer who may not read teams", () => {
     const teams = all.find((item) => item.id === "settings-teams");
 
     expect(teams?.needsTeamReads).toBe(true);
-    expect(all.filter((item) => item.needsTeamReads).map((item) => item.id)).toEqual(["settings-teams"]);
+    expect(all.filter((item) => item.needsTeamReads).map((item) => item.id)).toEqual([
+      "settings-teams",
+    ]);
   });
 });
 
@@ -92,9 +98,9 @@ describe("the reports group", () => {
     const expected = registryReports(OWNER);
 
     expect(expected.length).toBeGreaterThan(0);
-    expect(
-      paletteReports(OWNER).map((i) => [i.label, i.description, i.href, i.icon])
-    ).toEqual(expected.map((r) => [r.title, r.description, r.href, r.icon]));
+    expect(paletteReports(OWNER).map((i) => [i.label, i.description, i.href, i.icon])).toEqual(
+      expected.map((r) => [r.title, r.description, r.href, r.icon])
+    );
   });
 
   it("lists the registry's reports for a viewer short of some scopes", () => {
@@ -158,9 +164,15 @@ describe("search keywords", () => {
     paletteItemsFor(false, OWNER, words).find((item) => item.id === id)?.keywords;
 
   it("finds a setting, a page and an action by a translated word and by the English one", () => {
-    expect(keywordsOf("settings-appearance")).toEqual(expect.arrayContaining(["Erscheinungsbild", "dunkler Modus", "theme"]));
-    expect(keywordsOf("page-dashboard")).toEqual(expect.arrayContaining(["Startseite", "overview"]));
-    expect(keywordsOf("action-manual-sync")).toEqual(expect.arrayContaining(["synchronisieren", "refresh"]));
+    expect(keywordsOf("settings-appearance")).toEqual(
+      expect.arrayContaining(["Erscheinungsbild", "dunkler Modus", "theme"])
+    );
+    expect(keywordsOf("page-dashboard")).toEqual(
+      expect.arrayContaining(["Startseite", "overview"])
+    );
+    expect(keywordsOf("action-manual-sync")).toEqual(
+      expect.arrayContaining(["synchronisieren", "refresh"])
+    );
   });
 
   it("keeps one entry's translated words out of another's", () => {
@@ -175,12 +187,18 @@ describe("search keywords", () => {
   it("lists each word once", () => {
     const words = { settingsAccount: ["account", "Konto"] };
 
-    expect(keywordsOf("settings-account", words)).toEqual(["account", "Konto", "email", "password"]);
+    expect(keywordsOf("settings-account", words)).toEqual([
+      "account",
+      "Konto",
+      "email",
+      "password",
+    ]);
   });
 
   it("has translatable words for every entry, and keeps an English word for each", () => {
     const translated = paletteKeywordWords();
-    const keyOf = (id: string) => id.replace(/-(.)/g, (_, c: string) => c.toUpperCase()) as PaletteKeywordKey;
+    const keyOf = (id: string) =>
+      id.replace(/-(.)/g, (_, c: string) => c.toUpperCase()) as PaletteKeywordKey;
     const english = paletteItems({});
     const localised = paletteItems(translated);
 
@@ -188,9 +206,11 @@ describe("search keywords", () => {
       const words = translated[keyOf(item.id)];
       expect(words?.length, item.id).toBeGreaterThan(0);
       expect(english.find((i) => i.id === item.id)?.keywords, item.id).toEqual(
-        expect.arrayContaining(words.map((word) => word.toLowerCase())),
+        expect.arrayContaining(words.map((word) => word.toLowerCase()))
       );
-      expect(localised.find((i) => i.id === item.id)?.keywords, item.id).toEqual(expect.arrayContaining(words));
+      expect(localised.find((i) => i.id === item.id)?.keywords, item.id).toEqual(
+        expect.arrayContaining(words)
+      );
     }
   });
 
@@ -250,17 +270,99 @@ describe("stat labels", () => {
     expect(labelOf("stat-sage", { iob: "1.2 U" })).toBe("SAGE");
   });
 
-  it("read the pills and the consumable ages off the realtime store", () => {
-    const values = paletteStatValues({
-      pillsData: { iob: { display: "1.2 U" } },
-      nowMinute: NOW,
-      legacyFallbacks: [
-        { kind: "Site", latestEventAt: new Date(NOW - 50 * 3600_000).toISOString(), ageHours: 1 },
-      ],
-      legacyCoverage: [],
-      trackerInstances: [],
-    } as unknown as Parameters<typeof paletteStatValues>[0]);
+  it("take the pills' figures and the consumable ages of the realtime store", () => {
+    const values = paletteStatValues(
+      {
+        nowMinute: NOW,
+        legacyFallbacks: [
+          { kind: "Site", latestEventAt: new Date(NOW - 50 * 3600_000).toISOString(), ageHours: 1 },
+        ],
+        legacyCoverage: [],
+        trackerInstances: [],
+      } as unknown as Parameters<typeof paletteStatValues>[0],
+      { iob: { display: "1.2 U" }, cob: null }
+    );
 
     expect(values).toEqual({ iob: "1.2 U", cob: undefined, cage: "2d 2h", sage: undefined });
+  });
+});
+
+describe("a viewer who may only read", () => {
+  const MEMBER: NavViewer = {
+    user: { subjectId: "s1" },
+    isGuestSession: false,
+    isPlatformAdmin: false,
+    grantedScopes: ["*"],
+    tenantCount: 1,
+    tenantless: false,
+  };
+  const share = (...grantedScopes: string[]): NavViewer => ({
+    ...MEMBER,
+    user: null,
+    grantedScopes,
+  });
+
+  function offered(viewer: NavViewer) {
+    const inMenu = readOnlyMenu(viewer);
+    return paletteItemsFor(false, {
+      grantedScopes: viewer.grantedScopes,
+      anonymous: !viewer.user,
+    }).filter((item) => !inMenu || offeredReadOnly(item, inMenu));
+  }
+  const hrefs = (viewer: NavViewer) =>
+    offered(viewer)
+      .flatMap((item) => item.href ?? [])
+      .sort();
+  const menu = (viewer: NavViewer) =>
+    buildAppNavigation(viewer)
+      .flatMap((item) => [item.href, ...(item.children ?? []).map((child) => child.href)])
+      .filter((href) => href !== undefined);
+
+  it.each([
+    ["a share of glucose", share("glucose.read")],
+    ["a share of glucose and reports", share("glucose.read", "reports.read")],
+    ["a share of everything", share("*")],
+    ["a guest link", { ...MEMBER, isGuestSession: true }],
+    [
+      "a guest link of glucose",
+      { ...MEMBER, isGuestSession: true, grantedScopes: ["glucose.read"] },
+    ],
+  ])("offers %s the pages of its menu and no other", (_, viewer) => {
+    const pages = menu(viewer);
+    // The menu has one entry for a report of several pages, and the palette one for each page.
+    const reportOf = (href: string) =>
+      pages.find((page) => page !== "/reports" && href.startsWith(`${page}/`)) ?? href;
+
+    expect(pages).toContain("/");
+    // The palette has no entry for the page that lists the reports.
+    expect(new Set(hrefs(viewer).map(reportOf))).toEqual(
+      new Set(pages.filter((href) => href !== "/reports"))
+    );
+  });
+
+  it("offers no action, and no figure that leads to a withheld report", () => {
+    const viewer = share("glucose.read", "reports.read");
+    const pages = menu(viewer);
+
+    expect(offered(viewer).filter((item) => item.group === "actions")).toEqual([]);
+    const figures = offered(viewer).filter((item) => item.group === "stats");
+    expect(figures.map((item) => item.id)).toContain("stat-tir");
+    expect(figures.map((item) => item.id)).not.toContain("stat-cob");
+    for (const figure of figures) expect(pages).toContain(figure.linkedHref);
+  });
+
+  it("keeps the settings of the viewer's own device", () => {
+    expect(
+      offered(share("glucose.read"))
+        .filter((item) => item.group === "quick-settings")
+        .map((item) => item.id)
+    ).toEqual(["qs-dark-mode", "qs-glucose-units", "qs-chart-lookback"]);
+  });
+
+  it("leaves a member every entry", () => {
+    expect(readOnlyMenu(MEMBER)).toBeNull();
+    expect(offered(MEMBER)).toHaveLength(
+      paletteItemsFor(false, { grantedScopes: ["*"], anonymous: false }).length
+    );
   });
 });

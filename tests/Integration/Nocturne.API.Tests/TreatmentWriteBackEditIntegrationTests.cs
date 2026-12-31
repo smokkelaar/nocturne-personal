@@ -20,7 +20,9 @@ using Nocturne.Core.Contracts.Treatments;
 using Nocturne.Core.Contracts.V4;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
+using Nocturne.Infrastructure.Data.Entities.V4;
 using Nocturne.Infrastructure.Data.Services;
+using Nocturne.Tests.Shared.Infrastructure;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -66,7 +68,8 @@ public class TreatmentWriteBackEditIntegrationTests(ApiIntegrationTestFixture fi
         var sink = new NightscoutTreatmentWriteBackSink(
             new HttpClient(upstream, disposeHandler: false),
             loader.Object,
-            new NightscoutCircuitBreaker(),
+            new NightscoutCircuitBreaker(TimeProvider.System),
+            Mock.Of<ITenantAccessor>(),
             scope.ServiceProvider.GetRequiredService<IWriteBackSentRecords>(),
             NullLogger<NightscoutTreatmentWriteBackSink>.Instance);
 
@@ -207,7 +210,12 @@ public class TreatmentWriteBackEditIntegrationTests(ApiIntegrationTestFixture fi
         var upstream = new FakeNightscoutTreatments(version);
         await PostUpstreamAsync(upstream, new JsonObject
         {
-            ["_id"] = sentUnder, ["identifier"] = sentUnder, ["eventType"] = "Temp Basal", ["duration"] = 30.0, ["absolute"] = 1.2, ["created_at"] = At(slot),
+            ["_id"] = sentUnder,
+            ["identifier"] = sentUnder,
+            ["eventType"] = "Temp Basal",
+            ["duration"] = 30.0,
+            ["absolute"] = 1.2,
+            ["created_at"] = At(slot),
         });
 
         await WithWriteBackAsync(upstream, service => service.UpdateTreatmentAsync(
@@ -240,7 +248,11 @@ public class TreatmentWriteBackEditIntegrationTests(ApiIntegrationTestFixture fi
         var upstream = new FakeNightscoutTreatments(version);
         await PostUpstreamAsync(upstream, new JsonObject
         {
-            ["_id"] = sentUnder, ["identifier"] = sentUnder, ["eventType"] = "Correction Bolus", ["insulin"] = 0.7, ["created_at"] = At(slot),
+            ["_id"] = sentUnder,
+            ["identifier"] = sentUnder,
+            ["eventType"] = "Correction Bolus",
+            ["insulin"] = 0.7,
+            ["created_at"] = At(slot),
         });
 
         await WithWriteBackAsync(upstream, service => service.PatchTreatmentAsync(
@@ -390,8 +402,13 @@ public class TreatmentWriteBackEditIntegrationTests(ApiIntegrationTestFixture fi
         var legacyId = MongoObjectId.NewObjectId();
         JsonObject Document(double duration) => new()
         {
-            ["_id"] = legacyId, ["eventType"] = eventType, ["duration"] = duration, ["created_at"] = At(slot),
-            ["profile"] = "Default", ["targetTop"] = 120.0, ["targetBottom"] = 100.0,
+            ["_id"] = legacyId,
+            ["eventType"] = eventType,
+            ["duration"] = duration,
+            ["created_at"] = At(slot),
+            ["profile"] = "Default",
+            ["targetTop"] = 120.0,
+            ["targetBottom"] = 100.0,
         };
         (await AuthenticatedClient.PostAsJsonAsync("/api/v1/treatments", new JsonArray(Document(30))))
             .IsSuccessStatusCode.Should().BeTrue();
@@ -463,7 +480,11 @@ public class TreatmentWriteBackEditIntegrationTests(ApiIntegrationTestFixture fi
         {
             (await client.PutAsJsonAsync($"{UpstreamUrl}/api/v1/treatments", new JsonObject
             {
-                ["_id"] = bolus.ToString(), ["identifier"] = bolus.ToString(), ["eventType"] = "Correction Bolus", ["insulin"] = 0.7, ["created_at"] = At(slot),
+                ["_id"] = bolus.ToString(),
+                ["identifier"] = bolus.ToString(),
+                ["eventType"] = "Correction Bolus",
+                ["insulin"] = 0.7,
+                ["created_at"] = At(slot),
             })).IsSuccessStatusCode.Should().BeTrue();
         }
 
@@ -519,7 +540,12 @@ public class TreatmentWriteBackEditIntegrationTests(ApiIntegrationTestFixture fi
         var upstream = new PreBolusSplittingNightscout(v15_0_8);
         Treatment Meal(double carbs, double preBolus) => new()
         {
-            Id = legacyId, EventType = "Meal Bolus", Insulin = 2, Carbs = carbs, PreBolus = preBolus, CreatedAt = At(slot),
+            Id = legacyId,
+            EventType = "Meal Bolus",
+            Insulin = 2,
+            Carbs = carbs,
+            PreBolus = preBolus,
+            CreatedAt = At(slot),
         };
 
         await WithWriteBackAsync(upstream, service =>
@@ -557,7 +583,12 @@ public class TreatmentWriteBackEditIntegrationTests(ApiIntegrationTestFixture fi
         var upstream = new PreBolusSplittingNightscout(v15_0_8);
         Treatment Meal() => new()
         {
-            Id = legacyId, EventType = "Meal Bolus", Insulin = 2, Carbs = 30, PreBolus = 15, CreatedAt = At(slot),
+            Id = legacyId,
+            EventType = "Meal Bolus",
+            Insulin = 2,
+            Carbs = 30,
+            PreBolus = 15,
+            CreatedAt = At(slot),
         };
         await WithWriteBackAsync(upstream, service => service.CreateTreatmentsAsync([Meal()]));
 
@@ -615,7 +646,12 @@ public class TreatmentWriteBackEditIntegrationTests(ApiIntegrationTestFixture fi
         var upstream = new PreBolusSplittingNightscout(v15_0_8);
         Treatment Meal(double carbs, double preBolus) => new()
         {
-            Id = legacyId, EventType = "Meal Bolus", Insulin = 2, Carbs = carbs, PreBolus = preBolus, CreatedAt = At(slot),
+            Id = legacyId,
+            EventType = "Meal Bolus",
+            Insulin = 2,
+            Carbs = carbs,
+            PreBolus = preBolus,
+            CreatedAt = At(slot),
         };
         await WithWriteBackAsync(upstream, service => service.CreateTreatmentsAsync([Meal(30, 15)]));
         var bolus = (await LiveBolusesAsync(slot)).Single().Id;
@@ -626,5 +662,133 @@ public class TreatmentWriteBackEditIntegrationTests(ApiIntegrationTestFixture fi
             .Should().Equal((At(slot), 2d, 60d));
         await PullBackAsync(upstream);
         (await CarbIntakesAsync(slot)).Should().Equal((slot, 60d));
+    }
+
+    /// <summary>
+    /// A dose a pump uploaded and the Nightscout connector also pulled is one group led by the
+    /// pump's copy. An edit of the group lands on the document the connector pulled, whichever copy
+    /// arrived first, rather than writing the dose upstream a second time.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnEditOfABolusGroupNightscoutRelayed_LandsOnTheDocumentTheConnectorPulled(bool relayFirst)
+    {
+        var (slot, upstreamId, upstream, servedId) = await SeedRelayedBolusGroupAsync(relayFirst);
+
+        await WithWriteBackAsync(upstream, service => service.UpdateTreatmentAsync(
+            servedId, new Treatment { EventType = "Correction Bolus", Insulin = 3, CreatedAt = At(slot) }));
+
+        upstream.Documents.Select(d => (d.Id, (double?)d.Document["insulin"])).Should().Equal((upstreamId, 3d));
+    }
+
+    /// <summary>
+    /// A v1 PUT of a meal with a preBolus is written as a create under the stored record's key, and is
+    /// announced as the update it is. Its bolus lands on the document the connector pulled.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AMealPutOfABolusGroupNightscoutRelayed_LandsOnTheDocumentTheConnectorPulled(bool relayFirst)
+    {
+        var (slot, upstreamId, upstream, servedId) = await SeedRelayedBolusGroupAsync(relayFirst);
+
+        await WithWriteBackAsync(upstream, service => service.UpdateV1TreatmentAsync(
+            servedId, new Treatment { EventType = "Meal Bolus", Insulin = 3, Carbs = 30, PreBolus = 15, CreatedAt = At(slot) }));
+
+        upstream.Documents.Where(d => d.Document["insulin"] is not null)
+            .Select(d => (d.Id, (double?)d.Document["insulin"])).Should().Equal((upstreamId, 3d));
+    }
+
+    /// <summary>
+    /// A v1 POST that sends a served id again changes the record the id names. Upstream is sent what reads serve, on the
+    /// document the connector pulled: the pump's amount, unless the pump's record is the one named.
+    /// </summary>
+    [Theory]
+    [InlineData(true, 2.45)]
+    [InlineData(false, 3)]
+    public async Task ARepostOfABolusGroupNightscoutRelayed_LandsOnTheDocumentTheConnectorPulled(bool relayFirst, double expected)
+    {
+        var (slot, upstreamId, upstream, servedId) = await SeedRelayedBolusGroupAsync(relayFirst);
+
+        await WithWriteBackAsync(upstream, service => service.CreateV1TreatmentsAsync(
+            [new Treatment { Id = servedId, EventType = "Correction Bolus", Insulin = 3, CreatedAt = At(slot) }]));
+
+        upstream.Documents.Select(d => (d.Id, (double?)d.Document["insulin"])).Should().Equal((upstreamId, expected));
+    }
+
+    /// <summary>
+    /// A bolus the Nightscout connector pulled and a pump's copy of it, linked as one group in the given
+    /// arrival order, and upstream holding the pulled document. Returns the id v1 serves the group under.
+    /// </summary>
+    private async Task<(DateTimeOffset Slot, string UpstreamId, FakeNightscoutTreatments Upstream, string ServedId)>
+        SeedRelayedBolusGroupAsync(bool relayFirst)
+    {
+        var slot = UniqueSlot();
+        var upstreamId = MongoObjectId.NewObjectId();
+        var upstream = new FakeNightscoutTreatments("15.0.8");
+        upstream.Add(upstreamId, slot, d =>
+        {
+            d["eventType"] = "Correction Bolus";
+            d["insulin"] = 2.5;
+        });
+        var relay = new BolusEntity
+        {
+            Timestamp = slot.UtcDateTime,
+            Insulin = 2.5,
+            DataSource = DataSources.NightscoutConnector,
+            LegacyId = upstreamId,
+        };
+        var device = new BolusEntity
+        {
+            Timestamp = slot.UtcDateTime.AddSeconds(30),
+            Insulin = 2.45,
+            DataSource = DataSources.DexcomConnector,
+            LegacyId = $"pump-bolus-{Guid.NewGuid():N}",
+        };
+        foreach (var row in relayFirst ? new[] { relay, device } : [device, relay])
+        {
+            row.Id = Guid.CreateVersion7();
+            await using var db = Fixture.CreateDbContext(Fixture.TenantId);
+            db.Boluses.Add(row);
+            await db.SaveChangesAsync();
+        }
+
+        await using (var link = Fixture.CreateDbContext(Fixture.TenantId))
+        {
+            await DuplicateGroups.LinkAsync(link, RecordType.Bolus, device.Id, relay.Id);
+        }
+
+        return (slot, upstreamId, upstream, MongoObjectId.FromGuid((relayFirst ? relay : device).Id));
+    }
+
+    /// <summary>
+    /// AAPS re-sends a site change with only a new <c>location</c>. Its event row holds what it held, but
+    /// the placement moved, so the treatment is announced as an update and its copy upstream moves too.
+    /// </summary>
+    [Fact]
+    public async Task A_resent_site_change_with_only_a_new_location_moves_its_copy_upstream()
+    {
+        var slot = UniqueSlot();
+        var legacyId = MongoObjectId.NewObjectId();
+        Treatment SiteChange(string location) => new()
+        {
+            Id = legacyId,
+            EventType = "Site Change",
+            CreatedAt = At(slot),
+            EnteredBy = "openaps://AAPS",
+            Location = location,
+            Arrow = "Up Left",
+        };
+        var upstream = new FakeNightscoutTreatments("15.0.8");
+
+        await WithWriteBackAsync(upstream, service => service.CreateTreatmentsAsync([SiteChange("Front Left Lower Abdomen")]));
+        upstream.Documents.Should().ContainSingle().Which.Document["location"]!.GetValue<string>()
+            .Should().Be("Front Left Lower Abdomen");
+
+        await WithWriteBackAsync(upstream, service => service.CreateTreatmentsAsync([SiteChange("Side Right Upper Thigh")]));
+
+        var copy = upstream.Documents.Should().ContainSingle().Subject.Document;
+        ((string?)copy["location"], (string?)copy["arrow"]).Should().Be(("Side Right Upper Thigh", "Up Left"));
     }
 }

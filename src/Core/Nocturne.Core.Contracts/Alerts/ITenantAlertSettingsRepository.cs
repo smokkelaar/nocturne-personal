@@ -1,3 +1,5 @@
+using Nocturne.Core.Contracts.Auth;
+using Nocturne.Core.Models.Authorization;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Alerts;
 
@@ -25,4 +27,22 @@ public interface ITenantAlertSettingsRepository
     /// the manual mute alone.
     /// </summary>
     Task UpdateAsync(TenantAlertSettingsSnapshot settings, ManualDndToggle? manual, CancellationToken ct);
+
+    /// <summary>
+    /// The tenant's fallback channels for Nocturne Relay as stored, empty when it set none or the
+    /// stored value cannot be read.
+    /// </summary>
+    Task<IReadOnlyList<RelayFallbackChannel>> GetRelayFallbackChannelsAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Replaces the tenant's fallback channels for Nocturne Relay with what <paramref name="change"/> makes of the
+    /// stored ones, creating its settings row when it has none. The read and the write are one step to every other
+    /// change of the channels, and <paramref name="change"/> is given <paramref name="saver"/> with the end of their
+    /// access as it is then.
+    /// </summary>
+    /// <exception cref="MemberAccessChangedException">The saver was read as a member and is one no longer.</exception>
+    Task ChangeRelayFallbackChannelsAsync(
+        CredentialMaker? saver,
+        Func<IReadOnlyList<RelayFallbackChannel>, CredentialMaker?, IReadOnlyList<RelayFallbackChannel>> change,
+        CancellationToken ct);
 }

@@ -1,9 +1,11 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using OpenApi.Remote.Attributes;
 using Nocturne.API.Authorization;
 using Nocturne.API.Controllers.V4.Base;
 using Nocturne.API.Extensions;
+using Nocturne.API.Helpers;
 using Nocturne.Core.Contracts.Auth;
 using Nocturne.Core.Models.Authorization;
 using Nocturne.Core.Models.Configuration;
@@ -22,11 +24,27 @@ public class UserPreferencesController : ControllerBase
     private readonly ISubjectRepository _subjects;
     private readonly ILogger<UserPreferencesController> _logger;
 
-    // Supported language codes - must match supportedLocales.json
-    private static readonly HashSet<string> SupportedLanguages = new(StringComparer.OrdinalIgnoreCase)
+    private const string SupportedLocalesResource = "Nocturne.API.supportedLocales.json";
+
+    /// <summary>
+    /// The language codes the web app offers, read once from the same file it reads. A missing or
+    /// unreadable file throws, since an empty set would refuse every language.
+    /// </summary>
+    internal static readonly HashSet<string> SupportedLanguages = ParseSupportedLanguages(
+        typeof(UserPreferencesController).Assembly.GetManifestResourceStream(SupportedLocalesResource));
+
+    internal static HashSet<string> ParseSupportedLanguages(Stream? stream)
     {
-        "en", "es", "fr", "de", "it", "pt", "nl", "ru", "zh", "ja", "ko", "cs"
-    };
+        if (stream is null)
+            throw new InvalidOperationException($"Embedded resource {SupportedLocalesResource} is missing.");
+
+        using var _ = stream;
+        var codes = JsonSerializer.Deserialize<string[]>(stream);
+        if (codes is not { Length: > 0 })
+            throw new InvalidOperationException($"Embedded resource {SupportedLocalesResource} lists no languages.");
+
+        return new HashSet<string>(codes, StringComparer.OrdinalIgnoreCase);
+    }
 
     public UserPreferencesController(
         ISubjectRepository subjects,
@@ -41,7 +59,6 @@ public class UserPreferencesController : ControllerBase
     /// </summary>
     /// <returns>User preferences</returns>
     [HttpGet]
-    [RemoteQuery]
     [ProducesResponseType(typeof(UserPreferencesResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<UserPreferencesResponse>> GetPreferences()
@@ -73,7 +90,7 @@ public class UserPreferencesController : ControllerBase
     /// <returns>Updated preferences</returns>
     [HttpPatch]
     [DenyDemoSubject]
-    [RemoteCommand(Invalidates = ["GetPreferences"])]
+    [RemoteCommand]
     [ProducesResponseType(typeof(UserPreferencesResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -89,7 +106,7 @@ public class UserPreferencesController : ControllerBase
         // Validate language code if provided
         if (request.PreferredLanguage != null && !SupportedLanguages.Contains(request.PreferredLanguage))
         {
-            return this.BadRequestProblem($"Language '{request.PreferredLanguage}' is not supported. Supported languages: {string.Join(", ", SupportedLanguages)}");
+            return this.BadRequestProblem($"Language '{LogText.Quote(request.PreferredLanguage)}' is not supported. Supported languages: {string.Join(", ", SupportedLanguages)}");
         }
 
         // Validate the constrained display-preference values if provided.

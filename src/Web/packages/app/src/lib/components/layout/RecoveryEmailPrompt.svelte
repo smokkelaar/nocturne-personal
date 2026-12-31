@@ -42,7 +42,8 @@
         {:else}
           <p class="font-medium">Add a recovery email</p>
           <p>
-            If you lose your sign-in, we send a link to your recovery email so you can get back in. Add an address that only you can read.
+            If you lose your sign-in, we send a link to your recovery email so you can get back in.
+            Add an address that only you can read.
           </p>
         {/if}
       </div>
@@ -51,7 +52,7 @@
       <Button size="sm" variant="outline" href="/settings/account#recovery-email">
         Recovery email settings
       </Button>
-      <Button size="sm" variant="ghost" aria-label="Dismiss" onclick={dismiss}>
+      <Button size="icon-sm" variant="ghost" aria-label="Dismiss" onclick={dismiss}>
         <X class="h-3 w-3" />
       </Button>
     </div>

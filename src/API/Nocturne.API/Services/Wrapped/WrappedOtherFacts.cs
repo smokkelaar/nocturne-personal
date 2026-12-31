@@ -1,4 +1,3 @@
-using System.Collections.Frozen;
 using Nocturne.Core.Clinical.Wrapped;
 using Nocturne.Core.Constants;
 using Nocturne.Core.Models;
@@ -436,19 +435,12 @@ public static class WrappedOtherFacts
             .FirstOrDefault(n => !string.IsNullOrWhiteSpace(n))?.Trim();
 
     /// <summary>
-    /// The connectors that copy records another server or service already holds. A stream described under one of their
-    /// names (category <c>connector</c>) carried no device of its own, so it stands for that server, not for the
-    /// person's kit.
+    /// Whether a stream described as <paramref name="info"/> is named by a relay connector
+    /// (<see cref="DataSources.IsRelay"/>). A stream described under one of their names (category <c>connector</c>)
+    /// carried no device of its own, so it stands for that server, not for the person's kit.
     /// </summary>
-    private static readonly FrozenSet<string> RelayDataSources = FrozenSet.Create(
-        DataSources.NightscoutConnector,
-        DataSources.NocturneRemoteConnector,
-        DataSources.TidepoolConnector,
-        DataSources.GlookoConnector);
-
-    /// <summary>Whether a stream described as <paramref name="info"/> is named by a relay connector.</summary>
     public static bool IsRelay(DataSourceInfo info) =>
-        info.Category == "connector" && RelayDataSources.Contains(info.SourceType);
+        info.Category == "connector" && DataSources.IsRelay(info.SourceType);
 
     /// <summary>
     /// The records of one kind (a <see cref="SourceDataTypes"/> name) a device or app sent, and what it is, and

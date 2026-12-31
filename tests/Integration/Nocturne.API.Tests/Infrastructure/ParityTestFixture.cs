@@ -16,7 +16,7 @@ using Xunit;
 namespace Nocturne.API.Tests.Integration.Infrastructure;
 
 /// <summary>
-/// The fixture of one parity shard (<see cref="ParityShards"/>): a Nightscout 15.0.3 with its own
+/// The fixture of one parity shard (<see cref="ParityShards"/>): a Nightscout 15.0.9 with its own
 /// MongoDB, and a Nocturne host on its own database.
 /// </summary>
 public class ParityTestFixture : IAsyncLifetime
@@ -63,6 +63,19 @@ public class ParityTestFixture : IAsyncLifetime
             await _stack.DisposeAsync();
             _stack = null;
         }
+    }
+
+    /// <summary>Sets the glucose units of the Nocturne tenant, "mg/dl" or "mmol"; null is the mg/dL it starts with.</summary>
+    public async Task SetTenantUnitsAsync(string? units, CancellationToken cancellationToken = default)
+    {
+        await using var conn = new NpgsqlConnection(_stack!.SuperuserConnectionString);
+        await conn.OpenAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand("UPDATE tenants SET default_glucose_units = $1 WHERE id = $2", conn)
+        {
+            Parameters = { new() { Value = (object?)units ?? DBNull.Value }, new() { Value = _stack.TenantId } },
+        };
+        await cmd.ExecuteNonQueryAsync(cancellationToken);
+        await ApiIntegrationTestFixture.ClearApiCachesAsync(_stack.Services, _stack.TenantId, cancellationToken);
     }
 
     /// <summary>

@@ -3,10 +3,12 @@
   import { Button } from "#lib/components/ui/button/index.js";
   import { ConfirmDialog } from "#lib/components/ui/confirm-dialog/index.js";
   import * as Table from "#lib/components/ui/table/index.js";
+  import { DisclosureSummary } from "#lib/components/ui/disclosure/index.js";
   import {
     getRejectedUploads,
     clearRejectedUploads,
   } from "#lib/api/generated/rejectedUploads.generated.remote.js";
+  import { documentAnswers } from "#lib/reports/document-answers.svelte.js";
   import { contextResource } from "#lib/hooks/resource-context.svelte.js";
   import { formatDateTime, formatNumber } from "#lib/utils/formatting.js";
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
@@ -20,10 +22,10 @@
   const pageSize = 25;
   let offset = $state(0);
 
-  const resource = contextResource(
-    () => getRejectedUploads({ limit: pageSize, offset }),
-    { errorTitle: "Error loading rejected uploads" }
-  );
+  const readUploads = documentAnswers().over("getRejectedUploads", getRejectedUploads);
+  const resource = contextResource(() => readUploads({ limit: pageSize, offset }), {
+    errorTitle: "Error loading rejected uploads",
+  });
 
   const rows = $derived<RejectedUpload[]>(resource.current?.data ?? []);
   const total = $derived(resource.current?.pagination?.total ?? 0);
@@ -45,6 +47,11 @@
   function prettyPayload(payload: string | undefined): string {
     const value = parsed(payload);
     return typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  }
+
+  /** Only a treatment keeps its record. */
+  function keepsRecord(row: RejectedUpload): boolean {
+    return (row.payload ?? "{}") !== "{}";
   }
 
   function shortened(row: RejectedUpload): boolean {
@@ -93,7 +100,7 @@
 
 <div class="@container space-y-6">
   <a
-    href={resolve('reports/data-quality')}
+    href={resolve("reports/data-quality")}
     class="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
   >
     <ArrowLeft class="size-4" aria-hidden="true" />
@@ -108,10 +115,12 @@
       <div class="space-y-1">
         <h1 class="text-xl font-semibold">Rejected uploads</h1>
         <p class="text-sm text-muted-foreground">
-          Records an uploader sent that Nocturne answered but could not store, because a value
-          in them could not be stored as sent. Most uploaders treat them as saved, so they are
-          not in your data. Each is listed once, with how many times it was sent. Long text in
-          a record is shortened here.
+          Records an uploader or a connector sent that Nocturne could not store, because a value in
+          them could not be stored as sent. Most uploaders show them as saved, but they are not in
+          your data. When the reason says that the rest of the treatment is stored, only the value
+          it names was not stored. A dose that was stored before stays as it was. Nocturne keeps a
+          copy of a treatment, with long text made shorter. For other records, Nocturne keeps only
+          the cause and the number of records.
         </p>
       </div>
     </div>
@@ -122,10 +131,7 @@
           Export this page
         </Button>
 
-        <Button
-          variant="outline"
-          onclick={() => showClearConfirm = true}
-        >
+        <Button variant="outline" onclick={() => (showClearConfirm = true)}>
           <Trash2 class="mr-2 size-4" aria-hidden="true" />
           Clear this page
         </Button>
@@ -144,7 +150,7 @@
         <Table.Header>
           <Table.Row>
             <Table.Head>Last sent</Table.Head>
-            <Table.Head>Times sent</Table.Head>
+            <Table.Head>Count</Table.Head>
             <Table.Head>From</Table.Head>
             <Table.Head>Reason</Table.Head>
             <Table.Head>Record</Table.Head>
@@ -165,17 +171,21 @@
               <Table.Cell>{source(row)}</Table.Cell>
               <Table.Cell>{row.reason}</Table.Cell>
               <Table.Cell>
-                <details>
-                  <summary class="cursor-pointer text-sm text-muted-foreground">
-                    {row.recordType}
-                  </summary>
-                  {#if shortened(row)}
-                    <p class="mt-2 text-xs text-muted-foreground">
-                      Shortened from {formatNumber(row.payloadBytes ?? 0)} bytes.
-                    </p>
-                  {/if}
-                  <pre class="mt-2 max-w-md overflow-x-auto rounded bg-muted p-2 text-xs">{prettyPayload(row.payload)}</pre>
-                </details>
+                {#if keepsRecord(row)}
+                  <details>
+                    <DisclosureSummary>{row.recordType}</DisclosureSummary>
+                    {#if shortened(row)}
+                      <p class="mt-2 text-xs text-muted-foreground">
+                        Shortened from {formatNumber(row.payloadBytes ?? 0)} bytes.
+                      </p>
+                    {/if}
+                    <pre class="mt-2 max-w-md overflow-x-auto rounded bg-muted p-2 text-xs">{
+                      prettyPayload(row.payload)
+                    }</pre>
+                  </details>
+                {:else}
+                  <span class="text-sm text-muted-foreground">{row.recordType}</span>
+                {/if}
               </Table.Cell>
             </Table.Row>
           {/each}
@@ -187,7 +197,7 @@
             variant="outline"
             size="sm"
             disabled={!hasPrevious}
-            onclick={() => offset = Math.max(0, offset - pageSize)}
+            onclick={() => (offset = Math.max(0, offset - pageSize))}
           >
             <ChevronLeft class="mr-1 size-4" aria-hidden="true" />
             Newer
@@ -196,7 +206,7 @@
             variant="outline"
             size="sm"
             disabled={!hasNext}
-            onclick={() => offset += pageSize}
+            onclick={() => (offset += pageSize)}
           >
             Older
             <ChevronRight class="ml-1 size-4" aria-hidden="true" />
@@ -216,8 +226,8 @@
   onConfirm={handleClear}
 >
   {#snippet description()}
-    Remove the {formatNumber(rows.length)} rejected uploads on this page? Export them first to
-    keep a copy. They are not in your data and cannot be recovered once cleared. Uploads not on
-    this page are kept.
+    Remove the {formatNumber(rows.length)} rejected uploads on this page? Export them first to keep
+    a copy of what is listed. You cannot recover this list after you clear it. Uploads not on this
+    page are kept.
   {/snippet}
 </ConfirmDialog>

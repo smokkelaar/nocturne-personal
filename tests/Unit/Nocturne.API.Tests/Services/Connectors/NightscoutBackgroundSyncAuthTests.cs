@@ -27,9 +27,9 @@ public class NightscoutBackgroundSyncAuthTests
             Mock.Of<ILogger<NightscoutConnectorService>>(),
             Mock.Of<IRetryDelayStrategy>(),
             new ConnectorRegistration<NightscoutConnectorConfiguration>(startupDefaults, "Nightscout"),
-            new NightscoutLookups(),
+            new RecordLookups(),
             SettableTenantAccessor.Resolved(),
-            publisher: null);
+            publisher: null, timeProvider: TimeProvider.System);
     }
 
     private static GlurooConnectorService CreateGlurooService(
@@ -43,9 +43,9 @@ public class NightscoutBackgroundSyncAuthTests
             Mock.Of<ILogger<GlurooConnectorService>>(),
             Mock.Of<IRetryDelayStrategy>(),
             new ConnectorRegistration<GlurooConnectorConfiguration>(startupDefaults, "Gluroo"),
-            new NightscoutLookups(),
+            new RecordLookups(),
             SettableTenantAccessor.Resolved(),
-            publisher: null);
+            publisher: null, timeProvider: TimeProvider.System);
     }
 
     private static HttpMessageHandler RespondOkJson(string json = "[]") =>

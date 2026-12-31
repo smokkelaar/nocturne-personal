@@ -2,6 +2,7 @@
 import { getRequestEvent, command } from "$app/server";
 import { z } from "zod";
 import { UserDisplayPreferencesSchema } from "@nocturne/api-client/schemas";
+import { updatePreferences } from "#lib/api/generated/userPreferences.generated.remote.js";
 
 const updateLanguageSchema = z.object({
   preferredLanguage: z.string(),
@@ -17,47 +18,35 @@ export const updateLanguagePreference = command(
   async ({ preferredLanguage }) => {
     const { locals } = getRequestEvent();
 
-    // Only update if user is authenticated
-    if (!locals.isAuthenticated || !locals.user) {
-      console.log(
-        "User not authenticated, skipping backend language preference update"
-      );
-      return null;
-    }
+    if (!locals.isAuthenticated || !locals.user) return null;
 
     try {
-      return await locals.apiClient.userPreferences.updatePreferences({
-        preferredLanguage,
-      });
+      return await updatePreferences({ preferredLanguage });
     } catch (err) {
       console.error("Error updating language preference:", err);
-      // Don't throw - failing to save preference shouldn't break the UI
+      // A failed save must not break the UI.
       return null;
     }
   }
 );
 
 /**
- * Update the current user's display preferences (units, time format, theme, chart
- * style, widgets). Merged server-side over the stored blob, so a partial payload is fine.
+ * Update the current user's display preferences (units, time format, theme, chart style, widgets).
+ * Merged server-side over the stored blob, so a partial payload is fine.
  */
 export const updateDisplayPreferences = command(
   UserDisplayPreferencesSchema,
   async (preferences) => {
     const { locals } = getRequestEvent();
 
-    // Only persist for authenticated users; guests/anonymous keep client-only prefs.
-    if (!locals.isAuthenticated || !locals.user) {
-      return null;
-    }
+    // Guests keep client-only preferences.
+    if (!locals.isAuthenticated || !locals.user) return null;
 
     try {
-      return await locals.apiClient.userPreferences.updatePreferences({
-        preferences,
-      });
+      return await updatePreferences({ preferences });
     } catch (err) {
       console.error("Error updating display preferences:", err);
-      // Don't throw - failing to save preference shouldn't break the UI
+      // A failed save must not break the UI.
       return null;
     }
   }

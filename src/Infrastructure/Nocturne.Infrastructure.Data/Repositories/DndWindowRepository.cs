@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Nocturne.Core.Contracts.Alerts;
+using Nocturne.Core.Contracts.Events;
 using Nocturne.Core.Models.Alerts;
 using Nocturne.Infrastructure.Data.Entities;
 using Nocturne.Infrastructure.Data.Extensions;
@@ -25,6 +26,11 @@ namespace Nocturne.Infrastructure.Data.Repositories;
 /// the rows it can never accept, which keeps the read bounded, since a window that runs out is
 /// never cleared.
 /// </para>
+/// <para>
+/// A committed write of a window is announced (<see cref="IRecordChangePublisher"/>) as
+/// <see cref="DndWindowRecord"/>, naming no record; one on a unit is announced by the unit's owner
+/// after its commit (<see cref="DbUnitOfWork.AnnounceAsync"/>).
+/// </para>
 /// </remarks>
 public class DndWindowRepository : IDndWindowRepository
 {
@@ -36,12 +42,15 @@ public class DndWindowRepository : IDndWindowRepository
     private readonly INocturneDbContextFactory? _contexts;
     private readonly DbUnitOfWork? _unit;
     private readonly TimeProvider _time;
+    private readonly IRecordChangePublisher? _changes;
 
     /// <summary>A repository whose calls each open their own context and save what they write.</summary>
-    public DndWindowRepository(INocturneDbContextFactory contexts, TimeProvider? time = null)
+    public DndWindowRepository(
+        INocturneDbContextFactory contexts, TimeProvider time, IRecordChangePublisher? changes = null)
     {
         _contexts = contexts;
-        _time = time ?? TimeProvider.System;
+        _time = time;
+        _changes = changes;
     }
 
     /// <summary>
@@ -49,10 +58,10 @@ public class DndWindowRepository : IDndWindowRepository
     /// staged on the unit and the owner saves it, so <see cref="CreateAsync"/> cannot report
     /// <see cref="DndWindowCreateOutcome.IdInUse"/>: the insert fails when the owner saves.
     /// </summary>
-    public DndWindowRepository(DbUnitOfWork unit, TimeProvider? time = null)
+    public DndWindowRepository(DbUnitOfWork unit, TimeProvider time)
     {
         _unit = unit;
-        _time = time ?? TimeProvider.System;
+        _time = time;
     }
 
     private ValueTask<DbContextLease> OpenAsync(CancellationToken ct) => DbContextLease.OpenAsync(_unit, _contexts, ct);
@@ -60,7 +69,20 @@ public class DndWindowRepository : IDndWindowRepository
     private Task SaveAsync(NocturneDbContext db, CancellationToken ct) =>
         _unit is null ? db.SaveChangesAsync(ct) : Task.CompletedTask;
 
+    private Task WroteAsync(DbContextLease lease) => lease.WroteAsync(_changes, typeof(DndWindowRecord));
+
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<DndScope>> GetUsedNarrowScopesAsync(CancellationToken ct)
+    {
+        await using var lease = await OpenAsync(ct);
+        return await lease.Context.DndWindows.AsNoTracking()
+            .Where(w => w.Scope != DndScope.All)
+            .Select(w => w.Scope)
+            .Distinct()
+            .ToListAsync(ct);
+    }
 
     /// <inheritdoc/>
     public virtual async Task<IReadOnlyList<DndWindowRecord>> GetActiveAsync(DndScope? scope, CancellationToken ct)
@@ -173,6 +195,7 @@ public class DndWindowRepository : IDndWindowRepository
                 : new DndWindowCreateResult(DndWindowCreateOutcome.Existing, ToRecord(raced));
         }
 
+        await WroteAsync(lease);
         return new DndWindowCreateResult(DndWindowCreateOutcome.Created, ToRecord(entity));
     }
 
@@ -190,6 +213,7 @@ public class DndWindowRepository : IDndWindowRepository
         {
             window.ClearedAt = Now;
             await SaveAsync(db, ct);
+            await WroteAsync(lease);
         }
 
         return ToRecord(window);
@@ -242,6 +266,7 @@ public class DndWindowRepository : IDndWindowRepository
         }
 
         await SaveAsync(db, ct);
+        await WroteAsync(lease);
     }
 
     /// <inheritdoc/>
@@ -258,6 +283,8 @@ public class DndWindowRepository : IDndWindowRepository
             window.ClearedAt = now;
 
         await SaveAsync(db, ct);
+        if (uncleared.Count > 0)
+            await WroteAsync(lease);
     }
 
     /// <summary>

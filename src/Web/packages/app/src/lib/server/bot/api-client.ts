@@ -3,28 +3,16 @@ import type {
   AcknowledgementResult,
   BotApiClient,
   DirectoryCandidate,
+  LinkedMemberRead,
 } from "@nocturne/bot";
 import type { ApiClient } from "#lib/api/index.js";
-import {
-  createServerApiClient,
-  getApiBaseUrl,
-} from "#lib/server/api-client-factory.js";
+import { createServerApiClient, getApiBaseUrl } from "#lib/server/api-client-factory.js";
 import { getHashedInstanceKey } from "#lib/server/instance-key.js";
 import {
   AlertAcknowledgementOutcome,
-  ChannelType,
   type DirectoryCandidate as ApiDirectoryCandidate,
 } from "@nocturne/api-client";
 import { errorStatus } from "#lib/forms/submit-error.js";
-
-const CHANNEL_TYPES: readonly ChannelType[] = Object.values(ChannelType);
-
-/** The bot names channels by their wire strings; one this API does not know
- *  cannot match a delivery, so it is dropped rather than sent. */
-function toChannelType(value: string): ChannelType[] {
-  const known = CHANNEL_TYPES.find((type) => type === value);
-  return known ? [known] : [];
-}
 
 /** A response with no outcome cannot be reported as any of them, so it fails the acknowledge. */
 function toOutcome(outcome: AlertAcknowledgementOutcome | undefined): AcknowledgementOutcome {
@@ -40,14 +28,23 @@ function toOutcome(outcome: AlertAcknowledgementOutcome | undefined): Acknowledg
   }
 }
 
+/** A 403 says that the link's member may not read it, which is an answer; any other failure is not. */
+async function readAsLinkedMember<T>(read: Promise<T>): Promise<LinkedMemberRead<T>> {
+  try {
+    return { permitted: true, data: await read };
+  } catch (err: unknown) {
+    if (errorStatus(err) === 403) return { permitted: false };
+    throw err;
+  }
+}
+
 /**
  * Adapts a NocturneApiClient to the BotApiClient interface used by @nocturne/bot.
  *
- * Wrap an instance-key-authenticated client built by
- * {@link buildUnscopedBotApiClient} (apex / cross-tenant) or
- * {@link buildScopedBotApiClient} (a specific tenant subdomain). The bot acts
- * as a trusted service, so it must use an explicit instance-key client — never
- * `locals.apiClient`, which carries only the end user's credentials.
+ * Wrap an instance-key-authenticated client built by {@link buildUnscopedBotApiClient} (apex /
+ * cross-tenant) or {@link buildScopedBotApiClient} (a specific tenant subdomain). The bot acts as a
+ * trusted service, so it must use an explicit instance-key client — never `locals.apiClient`, which
+ * carries only the end user's credentials.
  *
  * A client a handler may use after the response is built on the global `fetch`: a request's fetch
  * is not for use then.
@@ -55,27 +52,25 @@ function toOutcome(outcome: AlertAcknowledgementOutcome | undefined): Acknowledg
 export function buildBotApiClient(api: ApiClient): BotApiClient {
   return {
     sensorGlucose: {
-      async getAll(from, to, limit, offset, sort, device, source, signal) {
-        return await api.sensorGlucose.getAll(
-          from,
-          to,
-          limit,
-          offset,
-          sort,
-          device,
-          source,
-          undefined,
-          signal,
-        );
-      },
+      getLatestAsLinkedMember: (linkId, { platform, platformUserId }, signal) =>
+        readAsLinkedMember(
+          api.chatIdentityDirectory
+            .getGlucoseAsLinkedMember(linkId, platform, platformUserId, signal)
+            .then((res) => res.reading ?? null)
+        ),
     },
     alerts: {
-      getActiveAlerts: (signal) => api.alerts.getActiveAlerts(signal),
+      getActiveAsLinkedMember: (linkId, { platform, platformUserId }, signal) =>
+        readAsLinkedMember(
+          api.chatIdentityDirectory
+            .getActiveAlertsAsLinkedMember(linkId, platform, platformUserId, signal)
+            .then((alerts) => alerts ?? [])
+        ),
       acknowledgeAsLinkedMember: async (linkId, request, signal) => {
         const res = await api.chatIdentityDirectory.acknowledgeAsLinkedMember(
           linkId,
           request,
-          signal,
+          signal
         );
         const outcome = toOutcome(res.outcome);
         return outcome === "acknowledged"
@@ -90,8 +85,6 @@ export function buildBotApiClient(api: ApiClient): BotApiClient {
         api.alerts.markDelivered(deliveryId, request, signal),
       markFailed: (deliveryId, request, signal) =>
         api.alerts.markFailed(deliveryId, request, signal),
-      getPendingDeliveries: (channelType, signal) =>
-        api.alerts.getPendingDeliveries(channelType?.flatMap(toChannelType), signal),
       getDeliveryPayload: (deliveryId, signal) => api.alerts.getDeliveryPayload(deliveryId, signal),
     },
     system: {
@@ -100,11 +93,7 @@ export function buildBotApiClient(api: ApiClient): BotApiClient {
     directory: {
       resolve: async (platform, platformUserId, signal) => {
         try {
-          const res = await api.chatIdentityDirectory.resolve(
-            platform,
-            platformUserId,
-            signal,
-          );
+          const res = await api.chatIdentityDirectory.resolve(platform, platformUserId, signal);
           const rows = res.candidates ?? [];
           return rows.map(mapCandidate);
         } catch (err: unknown) {
@@ -120,9 +109,17 @@ export function buildBotApiClient(api: ApiClient): BotApiClient {
         await api.chatIdentityDirectory.revokeByPlatformUser(
           linkId,
           { platform, platformUserId },
-          signal,
+          signal
         );
       },
+      getLinkDisplay: (linkId, platform, platformUserId, forGroup, signal) =>
+        api.chatIdentityDirectory.getLinkDisplay(
+          linkId,
+          platform,
+          platformUserId,
+          forGroup,
+          signal
+        ),
     },
     pendingLinks: {
       create: async (platform, platformUserId, platformUserName, tenantSlug, source, signal) => {
@@ -137,7 +134,7 @@ export function buildBotApiClient(api: ApiClient): BotApiClient {
             tenantSlug: tenantSlug ?? undefined,
             source,
           },
-          signal,
+          signal
         );
         return { token: res.token ?? "" };
       },
@@ -146,20 +143,18 @@ export function buildBotApiClient(api: ApiClient): BotApiClient {
 }
 
 /**
- * Builds the **unscoped** (apex / cross-tenant) BotApiClient using an explicit
- * instance-key client. Pass the forwarded host/proto headers from the incoming
- * request so tenant resolution and HTTPS enforcement on the API match what the
- * caller intended.
+ * Builds the **unscoped** (apex / cross-tenant) BotApiClient using an explicit instance-key client.
+ * Pass the forwarded host/proto headers from the incoming request so tenant resolution and HTTPS
+ * enforcement on the API match what the caller intended.
  *
- * Only for callers whose target tenant is genuinely unknown (webhook command
- * routing, which resolves a chat identity to a tenant first). A caller that
- * already knows the tenant must use {@link buildScopedBotApiClient} instead —
- * a forwarded host from an inbound request is client-controlled and would let
- * the caller pick the tenant these admin-privileged calls act on.
+ * Only for callers whose target tenant is genuinely unknown (webhook command routing, which
+ * resolves a chat identity to a tenant first). A caller that already knows the tenant must use
+ * {@link buildScopedBotApiClient} instead — a forwarded host from an inbound request is
+ * client-controlled and would let the caller pick the tenant these admin-privileged calls act on.
  */
 export function buildUnscopedBotApiClient(
   fetchFn: typeof globalThis.fetch,
-  extraHeaders?: Record<string, string>,
+  extraHeaders?: Record<string, string>
 ): BotApiClient {
   const apiBaseUrl = getApiBaseUrl();
   if (!apiBaseUrl) {
@@ -175,17 +170,16 @@ export function buildUnscopedBotApiClient(
 }
 
 /**
- * Builds a tenant-scoped BotApiClient. The webhook route calls this factory
- * via `BotRequestContext.scopedApiFactory` once `requireLink` has resolved
- * the target tenant.
+ * Builds a tenant-scoped BotApiClient. The webhook route calls this factory via
+ * `BotRequestContext.scopedApiFactory` once `requireLink` has resolved the target tenant.
  *
  * Mechanism: constructs a fresh ApiClient whose X-Forwarded-Host is
- * `<tenantSlug>.<baseDomain-without-port>`, which causes the
- * TenantResolutionMiddleware on the API side to resolve to the correct tenant.
+ * `<tenantSlug>.<baseDomain-without-port>`, which causes the TenantResolutionMiddleware on the API
+ * side to resolve to the correct tenant.
  */
 export function buildScopedBotApiClient(
   fetchFn: typeof globalThis.fetch,
-  tenantSlug: string,
+  tenantSlug: string
 ): BotApiClient {
   const apiBaseUrl = getApiBaseUrl();
   if (!apiBaseUrl) {
@@ -194,9 +188,7 @@ export function buildScopedBotApiClient(
 
   const baseDomain = process.env.BASE_DOMAIN;
   if (!baseDomain) {
-    throw new Error(
-      "BASE_DOMAIN is required to build scoped bot api client",
-    );
+    throw new Error("BASE_DOMAIN is required to build scoped bot api client");
   }
 
   // Strip port from base domain for the Host header

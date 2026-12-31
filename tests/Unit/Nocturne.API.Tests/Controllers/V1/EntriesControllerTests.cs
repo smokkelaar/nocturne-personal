@@ -13,6 +13,7 @@ using Nocturne.Core.Models.Authorization;
 using Nocturne.Core.Models.Extensions;
 using Xunit;
 using Nocturne.Core.Contracts.Entries;
+using Nocturne.Tests.Shared.Logging;
 
 namespace Nocturne.API.Tests.Controllers.V1;
 
@@ -68,12 +69,11 @@ public class EntriesControllerTests
             Type = "sgv",
         };
 
-        // Track what gets passed to ProcessDocuments
+        // Track what gets passed to ProcessTimestamp
         List<Entry>? processedInput = null;
         _mockDocumentProcessingService
-            .Setup(x => x.ProcessDocuments(It.IsAny<IEnumerable<Entry>>()))
-            .Callback<IEnumerable<Entry>>(entries => processedInput = entries.ToList())
-            .Returns<IEnumerable<Entry>>(entries => entries);
+            .Setup(x => x.ProcessTimestamp(It.IsAny<IProcessableDocument>()))
+            .Callback<IProcessableDocument>(document => (processedInput ??= []).Add((Entry)document));
 
         StubNothingStored();
 
@@ -85,20 +85,20 @@ public class EntriesControllerTests
         var statusCodeResult = result.Result.Should().BeOfType<OkObjectResult>().Subject;
         statusCodeResult.StatusCode.Should().Be(200);
 
-        // Verify ProcessDocuments was called with validEntries (which have IDs set)
+        // Verify ProcessTimestamp was called with validEntries (which have IDs set)
         processedInput.Should().NotBeNull();
         processedInput.Should().HaveCount(1);
 
-        // The entry passed to ProcessDocuments should have:
+        // The entry passed to ProcessTimestamp should have:
         // - A generated ID (not null/empty)
         // - Type defaulted to "sgv"
         var entryPassedToProcess = processedInput![0];
         entryPassedToProcess.Id.Should().NotBeNullOrEmpty();
         entryPassedToProcess.Type.Should().Be("sgv");
 
-        // Verify ProcessDocuments was called exactly once
+        // Verify each valid entry had its timestamp processed
         _mockDocumentProcessingService.Verify(
-            x => x.ProcessDocuments(It.IsAny<IEnumerable<Entry>>()),
+            x => x.ProcessTimestamp(It.IsAny<IProcessableDocument>()),
             Times.Once
         );
     }
@@ -114,12 +114,11 @@ public class EntriesControllerTests
             new Entry { Sgv = 150, Mills = 1234567890000 }, // Has mills, should get ID and dateString
         };
 
-        // Track what gets passed to ProcessDocuments
+        // Track what gets passed to ProcessTimestamp
         List<Entry>? processedInput = null;
         _mockDocumentProcessingService
-            .Setup(x => x.ProcessDocuments(It.IsAny<IEnumerable<Entry>>()))
-            .Callback<IEnumerable<Entry>>(entries => processedInput = entries.ToList())
-            .Returns<IEnumerable<Entry>>(entries => entries);
+            .Setup(x => x.ProcessTimestamp(It.IsAny<IProcessableDocument>()))
+            .Callback<IProcessableDocument>(document => (processedInput ??= []).Add((Entry)document));
 
         StubNothingStored();
 
@@ -129,11 +128,11 @@ public class EntriesControllerTests
         // Assert
         result.Should().NotBeNull();
 
-        // Verify ProcessDocuments was called with only valid entries (2 out of 3)
+        // Verify ProcessTimestamp was called with only valid entries (2 out of 3)
         processedInput.Should().NotBeNull();
         processedInput.Should().HaveCount(2); // Invalid entry should be filtered out
 
-        // All entries passed to ProcessDocuments should have IDs and proper defaults
+        // All entries passed to ProcessTimestamp should have IDs and proper defaults
         processedInput!.All(e => !string.IsNullOrEmpty(e.Id)).Should().BeTrue();
         processedInput.All(e => e.Type == "sgv").Should().BeTrue();
 
@@ -141,10 +140,10 @@ public class EntriesControllerTests
         var entryWithMills = processedInput.First(e => e.Mills == 1234567890000);
         entryWithMills.DateString.Should().NotBeNullOrEmpty();
 
-        // Verify ProcessDocuments was called exactly once
+        // Verify each valid entry had its timestamp processed
         _mockDocumentProcessingService.Verify(
-            x => x.ProcessDocuments(It.IsAny<IEnumerable<Entry>>()),
-            Times.Once
+            x => x.ProcessTimestamp(It.IsAny<IProcessableDocument>()),
+            Times.Exactly(2)
         );
     }
 
@@ -159,12 +158,11 @@ public class EntriesControllerTests
             new Entry(), // Invalid - sgv type with no value and no timestamp
         };
 
-        // Track what gets passed to ProcessDocuments
+        // Track what gets passed to ProcessTimestamp
         List<Entry>? processedInput = null;
         _mockDocumentProcessingService
-            .Setup(x => x.ProcessDocuments(It.IsAny<IEnumerable<Entry>>()))
-            .Callback<IEnumerable<Entry>>(entries => processedInput = entries.ToList())
-            .Returns<IEnumerable<Entry>>(entries => entries);
+            .Setup(x => x.ProcessTimestamp(It.IsAny<IProcessableDocument>()))
+            .Callback<IProcessableDocument>(document => (processedInput ??= []).Add((Entry)document));
 
         StubNothingStored();
 
@@ -174,19 +172,19 @@ public class EntriesControllerTests
         // Assert
         result.Should().NotBeNull();
 
-        // Verify ProcessDocuments was called with validated entries (2 valid entries)
+        // Verify ProcessTimestamp was called with validated entries (2 valid entries)
         processedInput.Should().NotBeNull();
         processedInput.Should().HaveCount(2);
 
-        // All entries passed to ProcessDocuments should have IDs and proper types
+        // All entries passed to ProcessTimestamp should have IDs and proper types
         processedInput!.All(e => !string.IsNullOrEmpty(e.Id)).Should().BeTrue();
         processedInput.First(e => e.Sgv == 120).Type.Should().Be("sgv"); // Default type
         processedInput.First(e => e.Type == "cal").Type.Should().Be("cal"); // Preserved type
 
-        // Verify ProcessDocuments was called exactly once
+        // Verify each valid entry had its timestamp processed
         _mockDocumentProcessingService.Verify(
-            x => x.ProcessDocuments(It.IsAny<IEnumerable<Entry>>()),
-            Times.Once
+            x => x.ProcessTimestamp(It.IsAny<IProcessableDocument>()),
+            Times.Exactly(2)
         );
     }
 
@@ -198,9 +196,8 @@ public class EntriesControllerTests
 
         List<Entry>? processedInput = null;
         _mockDocumentProcessingService
-            .Setup(x => x.ProcessDocuments(It.IsAny<IEnumerable<Entry>>()))
-            .Callback<IEnumerable<Entry>>(entries => processedInput = entries.ToList())
-            .Returns<IEnumerable<Entry>>(entries => entries);
+            .Setup(x => x.ProcessTimestamp(It.IsAny<IProcessableDocument>()))
+            .Callback<IProcessableDocument>(document => (processedInput ??= []).Add((Entry)document));
 
         StubNothingStored();
 
@@ -211,7 +208,7 @@ public class EntriesControllerTests
         processedInput.Should().NotBeNull();
         processedInput.Should().HaveCount(1);
 
-        // The entry passed to ProcessDocuments should have an ID
+        // The entry passed to ProcessTimestamp should have an ID
         var entry = processedInput![0];
         entry.Id.Should().NotBeNullOrEmpty();
 
@@ -231,9 +228,8 @@ public class EntriesControllerTests
 
         List<Entry>? processedInput = null;
         _mockDocumentProcessingService
-            .Setup(x => x.ProcessDocuments(It.IsAny<IEnumerable<Entry>>()))
-            .Callback<IEnumerable<Entry>>(entries => processedInput = entries.ToList())
-            .Returns<IEnumerable<Entry>>(entries => entries);
+            .Setup(x => x.ProcessTimestamp(It.IsAny<IProcessableDocument>()))
+            .Callback<IProcessableDocument>(document => (processedInput ??= []).Add((Entry)document));
 
         StubNothingStored();
 
@@ -268,9 +264,6 @@ public class EntriesControllerTests
         var stored1 = new Entry { Id = "stored-1", Sgv = 164, Mills = 1000, Device = "Dexcom G7", Type = "sgv" };
         var stored2 = new Entry { Id = "stored-2", Sgv = 158, Mills = 2000, Device = "Dexcom G7", Type = "sgv" };
 
-        _mockDocumentProcessingService
-            .Setup(x => x.ProcessDocuments(It.IsAny<IEnumerable<Entry>>()))
-            .Returns<IEnumerable<Entry>>(entries => entries);
 
         StubStoredAt((1000L, stored1), (2000L, stored2));
 
@@ -294,9 +287,6 @@ public class EntriesControllerTests
     [Fact]
     public async Task CreateEntries_NamesTheUploaderToTheUpload()
     {
-        _mockDocumentProcessingService
-            .Setup(x => x.ProcessDocuments(It.IsAny<IEnumerable<Entry>>()))
-            .Returns<IEnumerable<Entry>>(entries => entries);
         _controller.ControllerContext.HttpContext.Request.Headers.UserAgent = "Loop/57 CFNetwork Darwin";
 
         await _controller.CreateEntries(new[] { new Entry { Sgv = 120, Mills = 1000 } });
@@ -336,16 +326,16 @@ public class EntriesControllerTests
         );
     }
 
-    [Fact]
-    public async Task DeleteEntry_AcceptsA32HexUuid()
+    [Theory]
+    [InlineData("0199a1b2c3d47e5f8a1b2c3d4e5f6071")]
+    [InlineData("66F0A1B2C3D4E5F6A7B8C9D0")]
+    public async Task DeleteEntry_AcceptsA32HexUuid_AndAnIdInUpperCase(string id)
     {
-        var generatedId = Guid.CreateVersion7().ToString("N");
-
         _mockEntryService
-            .Setup(x => x.DeleteEntryAsync(generatedId, It.IsAny<CancellationToken>()))
+            .Setup(x => x.DeleteEntryAsync(id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
 
-        var result = await _controller.DeleteEntry(generatedId);
+        var result = await _controller.DeleteEntry(id);
 
         AssertDeleteStatus(result, 1);
     }
@@ -513,9 +503,6 @@ public class EntriesControllerTests
         };
         var storedDuplicate = new Entry { Id = "stored-dup", Sgv = 130, Mills = 2000, Device = "Dexcom G7", Type = "sgv" };
 
-        _mockDocumentProcessingService
-            .Setup(x => x.ProcessDocuments(It.IsAny<IEnumerable<Entry>>()))
-            .Returns<IEnumerable<Entry>>(entries => entries);
 
         StubStoredAt((2000L, storedDuplicate));
 
@@ -558,9 +545,6 @@ public class EntriesControllerTests
             new Entry { Sgv = 140, Mills = 3000, Device = "Dexcom G7" },
         };
 
-        _mockDocumentProcessingService
-            .Setup(x => x.ProcessDocuments(It.IsAny<IEnumerable<Entry>>()))
-            .Returns<IEnumerable<Entry>>(entries => entries);
 
         StubNothingStored();
 
@@ -604,9 +588,6 @@ public class EntriesControllerTests
         };
         var storedDuplicate = new Entry { Id = "stored-dup", Sgv = 130, Mills = 2000, Device = "Dexcom G7", Type = "sgv" };
 
-        _mockDocumentProcessingService
-            .Setup(x => x.ProcessDocuments(It.IsAny<IEnumerable<Entry>>()))
-            .Returns<IEnumerable<Entry>>(entries => entries);
 
         StubStoredAt((2000L, storedDuplicate));
 
@@ -643,14 +624,93 @@ public class EntriesControllerTests
         );
     }
 
+    [Theory]
+    [InlineData("1970-01-01T00:00:00Z")]
+    [InlineData("1970-01-01T00:00:00.000Z")]
+    [InlineData("1969-12-31T23:59:59Z")]
+    [InlineData("not a date")]
+    [InlineData("Mon Jun 32 2023 10:30:00 GMT+1000")]
+    public async Task CreateEntries_WithOnlyADateStringWithNoUsableTime_IsRefused(string dateString)
+    {
+        var result = await _controller.CreateEntries(new[] { new Entry { DateString = dateString } });
+
+        AssertNothingStored(result);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1000)]
+    public async Task CreateEntries_WithOnlyADateAtOrBeforeTheEpoch_IsRefused(long date)
+    {
+        var result = await _controller.CreateEntries(new[] { new Entry { DateMills = date } });
+
+        AssertNothingStored(result);
+    }
+
+    [Fact]
+    public async Task CreateEntries_WithOnlyADateStringAfterTheEpoch_IsStored()
+    {
+        StubNothingStored();
+
+        await _controller.CreateEntries(new[] { new Entry { DateString = "2023-06-12T10:30:00.000Z" } });
+
+        _uploaded.Should().ContainSingle().Which.Mills.Should().Be(1686565800000);
+    }
+
+    [Fact]
+    public async Task CreateEntries_WithOnlyAJavaScriptDateStringAfterTheEpoch_IsStoredAtItsInstant()
+    {
+        StubNothingStored();
+
+        await _controller.CreateEntries(new[] { new Entry { DateString = "Mon Jun 12 2023 10:30:00 GMT+1000" } });
+
+        _uploaded.Should().ContainSingle().Which.Mills.Should().Be(1686529800000);
+    }
+
+    [Theory]
+    [InlineData("2026-05-28T22:26:40.000+02:00", 120)]
+    [InlineData("2026-05-29T01:56:40.000+05:30", 330)]
+    [InlineData("2026-05-28T17:56:40.000-02:30", -150)]
+    public async Task CreateEntries_WithADateStringNamingAnOffset_TakesThatOffsetOverTheClients(string dateString, int offset)
+    {
+        StubNothingStored();
+
+        await _controller.CreateEntries(new[]
+        {
+            new Entry { DateMills = 1780000000000, UtcOffset = -300, DateString = dateString },
+        });
+
+        _uploaded.Should().ContainSingle().Which.UtcOffset.Should().Be(offset);
+    }
+
+    [Fact]
+    public async Task CreateEntries_WithAClientOffsetAndADateStringNamingNoOffset_KeepsTheClientOffset()
+    {
+        StubNothingStored();
+
+        await _controller.CreateEntries(new[]
+        {
+            new Entry { DateMills = 1780000000000, UtcOffset = -300, DateString = "2026-05-28T20:26:40.000Z" },
+        });
+
+        _uploaded.Should().ContainSingle().Which.UtcOffset.Should().Be(-300);
+    }
+
+    private void AssertNothingStored(ActionResult<Entry[]> result)
+    {
+        var ok = result.Result.Should().BeOfType<OkObjectResult>().Subject;
+        ok.Value.Should().BeAssignableTo<IEnumerable<object>>().Which.Should().HaveCount(1);
+        _mockEntryService.Verify(
+            x => x.UpsertUploadAsync(It.IsAny<IReadOnlyList<Entry>>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()),
+            Times.Never
+        );
+    }
+
     [Fact]
     public async Task CreateEntries_RefusedEntry_ReportsTheRefusalAndTheClient()
     {
         // A refusal is invisible in the response by design, so the log line is the only way to
         // find a client sending readings that will never be stored.
-        _mockDocumentProcessingService
-            .Setup(x => x.ProcessDocuments(It.IsAny<IEnumerable<Entry>>()))
-            .Returns<IEnumerable<Entry>>(entries => entries);
         StubNothingStored();
         _controller.ControllerContext.HttpContext.Request.Headers.UserAgent = "Loop/57 CFNetwork Darwin";
 
@@ -663,9 +723,6 @@ public class EntriesControllerTests
     [Fact]
     public async Task CreateEntries_NoEntryRefused_DoesNotReportARefusal()
     {
-        _mockDocumentProcessingService
-            .Setup(x => x.ProcessDocuments(It.IsAny<IEnumerable<Entry>>()))
-            .Returns<IEnumerable<Entry>>(entries => entries);
         StubNothingStored();
 
         await _controller.CreateEntries(new[] { new Entry { Sgv = 120, Mills = 1000 } });
@@ -673,13 +730,16 @@ public class EntriesControllerTests
         VerifyInformationLogged("Refused", Times.Never());
     }
 
-    [Fact]
-    public async Task CreateEntries_EmptyTypeWithNoData_IsStillRefused()
+    [Theory]
+    [InlineData("")]
+    [InlineData("sgv")]
+    [InlineData("SGV")]
+    public async Task CreateEntries_EmptyTypeWithNoData_IsStillRefused(string type)
     {
         // Derived fields are now filled in before the refusal check, and NormalizeEntry defaults an
         // empty type to "sgv". That must not rescue an entry: HasMeaningfulData accepts a type only
         // when it is neither empty nor "sgv", so both forms have to land the same way.
-        await _controller.CreateEntries(new[] { new Entry { Type = "" } });
+        await _controller.CreateEntries(new[] { new Entry { Type = type } });
 
         _mockEntryService.Verify(
             x => x.UpsertUploadAsync(It.IsAny<IReadOnlyList<Entry>>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()),
@@ -710,9 +770,6 @@ public class EntriesControllerTests
             ]
             """).RootElement;
 
-        _mockDocumentProcessingService
-            .Setup(x => x.ProcessDocuments(It.IsAny<IEnumerable<Entry>>()))
-            .Returns<IEnumerable<Entry>>(entries => entries);
         StubNothingStored();
         await _controller.CreateEntries(body);
 
@@ -724,7 +781,7 @@ public class EntriesControllerTests
             l => l.Log(
                 LogLevel.Information,
                 It.IsAny<EventId>(),
-                It.Is<It.IsAnyType>((v, _) => v!.ToString()!.Contains(fragment)),
+                It.Is<It.IsAnyType>((v, _) => LoggedState.Text(v).Contains(fragment)),
                 It.IsAny<Exception?>(),
                 It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
             times);
@@ -736,9 +793,8 @@ public class EntriesControllerTests
     {
         List<Entry>? processedInput = null;
         _mockDocumentProcessingService
-            .Setup(x => x.ProcessDocuments(It.IsAny<IEnumerable<Entry>>()))
-            .Callback<IEnumerable<Entry>>(entries => processedInput = entries.ToList())
-            .Returns<IEnumerable<Entry>>(entries => entries);
+            .Setup(x => x.ProcessTimestamp(It.IsAny<IProcessableDocument>()))
+            .Callback<IProcessableDocument>(document => (processedInput ??= []).Add((Entry)document));
         StubNothingStored();
 
         await _controller.CreateEntries(JsonDocument.Parse(body).RootElement.Clone());

@@ -1,6 +1,6 @@
 <script lang="ts">
   import * as Sidebar from "#lib/components/ui/sidebar/index.js";
-  import { createRealtimeStore } from "#lib/stores/realtime-store.svelte.js";
+  import { createTestRealtimeStore } from "#lib/test-stubs/test-realtime-store.js";
   import AppSidebar from "./AppSidebar.svelte";
   import MobileHeader from "./MobileHeader.svelte";
   import type { AuthUser } from "#lib/stores/auth-store.svelte.js";
@@ -24,16 +24,14 @@
     tenantTargets?: TenantSwitcherTarget[];
   } = $props();
 
-  // The glucose widget reads the store from context. Never initialized, so no socket opens.
-  const store = createRealtimeStore({
-    url: "",
-    reconnectAttempts: 0,
-    reconnectDelay: 0,
-    maxReconnectDelay: 0,
-    pingTimeout: 0,
-    pingInterval: 0,
-  });
-  store.chartThresholds = { glucoseYMax: 400 };
+  // The glucose widget reads the store from context.
+  const store = createTestRealtimeStore();
+  store.entries = [30, 20, 10].map((minutesAgo, i) => ({
+    _id: `reading-${i}`,
+    type: "sgv",
+    mills: Date.now() - minutesAgo * 60_000,
+    sgv: 110 + i * 10,
+  }));
 </script>
 
 <Sidebar.Provider>

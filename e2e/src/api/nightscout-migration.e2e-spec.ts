@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { eventually } from "../helpers/http.ts";
-import { seedTenant, type Tenant } from "../helpers/tenant.ts";
+import { okAsPlatformAdmin, seedTenant, type Tenant } from "../helpers/tenant.ts";
 import {
   MIGRATION_DEVICE_STATUSES,
   MIGRATION_ENTRY_COUNT,
@@ -32,13 +32,13 @@ interface MigrationJobInfo {
 interface CollectionProgress {
   documentsMigrated: number;
   documentsFailed: number;
-  failureReason: string | null;
+  failureCause: string | null;
   isComplete: boolean;
 }
 
 interface MigrationJobStatus {
   state: number;
-  errorMessage: string | null;
+  hasUnimportedCollections: boolean;
   collectionProgress: Record<string, CollectionProgress>;
 }
 
@@ -70,7 +70,7 @@ interface V1Profile {
 }
 
 async function migrate(tenant: Tenant, nightscoutUrl = SOURCE_URL, collections = COLLECTIONS): Promise<MigrationJobStatus> {
-  const job = await tenant.api.ok<MigrationJobInfo>("POST", "/api/v4/migration/start", {
+  const job = await okAsPlatformAdmin<MigrationJobInfo>(tenant, "POST", "/api/v4/migration/start", {
     mode: 0,
     nightscoutUrl,
     nightscoutApiSecret: SOURCE_SECRET,
@@ -92,8 +92,11 @@ async function countOf(tenant: Tenant, path: string): Promise<number> {
   return rows[0]!.count;
 }
 
+/** Naming date lifts the v1 four-day window. */
+const EVERY_ENTRY = "/api/v1/count/entries/where?find[date][$gte]=1";
+
 async function entryCount(tenant: Tenant): Promise<number> {
-  return countOf(tenant, "/api/v1/count/entries/where");
+  return countOf(tenant, EVERY_ENTRY);
 }
 
 async function treatments(tenant: Tenant): Promise<V1Treatment[]> {
@@ -126,9 +129,9 @@ describe("Nightscout migration", { timeout: 420_000 }, () => {
 
   it("completes every requested collection without failures", () => {
     expect(first.state).toBe(COMPLETED);
-    expect(first.errorMessage).toBeNull();
+    expect(first.hasUnimportedCollections).toBe(false);
     for (const name of COLLECTIONS) {
-      expect(first.collectionProgress[name], name).toMatchObject({ isComplete: true, documentsFailed: 0, failureReason: null });
+      expect(first.collectionProgress[name], name).toMatchObject({ isComplete: true, documentsFailed: 0, failureCause: null });
     }
     expect(first.collectionProgress.entries!.documentsMigrated).toBe(MIGRATION_ENTRY_COUNT);
     expect(first.collectionProgress.treatments!.documentsMigrated).toBe(MIGRATION_ALL_TREATMENTS.length);
@@ -195,7 +198,7 @@ describe("Nightscout migration", { timeout: 420_000 }, () => {
   it("adds nothing when the same source is migrated again", async () => {
     const second = await migrate(tenant);
     expect(second.state).toBe(COMPLETED);
-    expect(second.errorMessage).toBeNull();
+    expect(second.hasUnimportedCollections).toBe(false);
 
     expect(await entryCount(tenant)).toBe(MIGRATION_ENTRY_COUNT);
     expect(await bgCheckCount(tenant)).toBe(MIGRATION_BG_CHECKS.length);
@@ -208,10 +211,15 @@ describe("Nightscout migration", { timeout: 420_000 }, () => {
   });
 
   it("counts in the legacy [{_id, count}] shape, and [] when nothing matches", async () => {
-    const counted = await tenant.api.ok<unknown>("GET", "/api/v1/count/entries/where");
-    expect(counted).toEqual([{ _id: null, count: MIGRATION_ENTRY_COUNT }]);
-    expect(await tenant.api.ok<unknown>("GET", "/api/v1/count/entries/where?find[type]=sgv")).toEqual([{ _id: null, count: MIGRATION_ENTRY_COUNT }]);
-    expect(await tenant.api.ok<unknown>("GET", "/api/v1/count/entries/where?find[type]=mbg")).toEqual([]);
+    const all = [{ _id: null, count: MIGRATION_ENTRY_COUNT }];
+    expect(await tenant.api.ok<unknown>("GET", EVERY_ENTRY)).toEqual(all);
+    expect(await tenant.api.ok<unknown>("GET", `${EVERY_ENTRY}&find[type]=sgv`)).toEqual(all);
+    expect(await tenant.api.ok<unknown>("GET", `${EVERY_ENTRY}&find[sgv][$gte]=1`)).toEqual(all);
+    expect(await tenant.api.ok<unknown>("GET", `${EVERY_ENTRY}&find[type]=mbg`)).toEqual([]);
+  });
+
+  it("counts the last four days when the find names no date", async () => {
+    expect(await tenant.api.ok<unknown>("GET", "/api/v1/count/entries/where")).toEqual([]);
 
     const empty = await seedTenant();
     expect(await empty.api.ok<unknown>("GET", "/api/v1/count/entries/where")).toEqual([]);
@@ -222,7 +230,7 @@ describe("Nightscout migration from a sub-path", { timeout: 240_000 }, () => {
   it("reads under the path when the Nightscout URL ends in a slash", async () => {
     const tenant = await seedTenant();
     const status = await migrate(tenant, `${SOURCE_URL}/`, ["profile"]);
-    expect(status.errorMessage).toBeNull();
+    expect(status.hasUnimportedCollections).toBe(false);
     expect(status.state).toBe(COMPLETED);
     expect(await migratedProfiles(tenant)).toHaveLength(1);
   });

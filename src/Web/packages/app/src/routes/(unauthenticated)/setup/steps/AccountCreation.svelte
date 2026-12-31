@@ -7,10 +7,7 @@
     startRegistration,
     type PublicKeyCredentialCreationOptionsJSON,
   } from "@simplewebauthn/browser";
-  import {
-    getAuthState,
-    getOidcProviders,
-  } from "#routes/(unauthenticated)/auth/auth.remote.js";
+  import { getAuthState, getOidcProviders } from "#routes/(unauthenticated)/auth/auth.remote.js";
   import { settleSignIn } from "#lib/components/auth/sign-in-result.js";
   import {
     setupOwnerOptions,
@@ -19,6 +16,7 @@
     validateSetupUsername,
   } from "../setup.remote";
   import { getAuthStatus } from "#lib/api/generated/passkeys.generated.remote.js";
+  import { hardNavigate } from "#lib/navigation/hard-navigate.js";
   import { signInAddress } from "#lib/navigation/sign-in-address.js";
   import {
     describeSubmitError,
@@ -33,24 +31,29 @@
   } from "#lib/components/auth/passkey-errors.js";
   import RecoveryCodes from "#lib/components/auth/RecoveryCodes.svelte";
   import OidcProviderButtons from "#lib/components/auth/OidcProviderButtons.svelte";
+  import { choiceKey } from "#lib/components/auth/provider-choice.js";
+  import type { OidcProviderInfo } from "@nocturne/api-client";
   import { Button } from "#lib/components/ui/button/index.js";
   import { Input } from "#lib/components/ui/input/index.js";
 
   let {
     onComplete,
+    onAttempt,
   }: {
     onComplete: () => void;
+    /** A new attempt to create the account started, so an earlier one's refusal is out of date. */
+    onAttempt?: () => void;
   } = $props();
 
   // ── Remote data ───────────────────────────────────────────────────
   const authStateQuery = getAuthState();
   const oidcQuery = getOidcProviders();
 
-  const isAuthenticated = $derived(
-    authStateQuery.current?.isAuthenticated ?? false,
-  );
+  const isAuthenticated = $derived(authStateQuery.current?.isAuthenticated ?? false);
   const oidc = $derived(oidcQuery.current);
-  const hasOidc = $derived(oidc?.enabled && (oidc?.providers?.length ?? 0) > 0);
+  // Nocturne Relay cannot make a site's owner: an owner signs in with a passkey first.
+  const ownerProviders = $derived((oidc?.providers ?? []).filter((p) => !p.isNocturneRelay));
+  const hasOidc = $derived(oidc?.enabled && ownerProviders.length > 0);
 
   // ── Auto-advance if already authenticated ─────────────────────────
   $effect(() => {
@@ -69,23 +72,23 @@
   const availability = useAvailability(
     () => normalizedUsername,
     (value) => validateSetupUsername({ username: value }),
-    { label: "Username" },
+    { label: "Username" }
   );
 
-  const canSubmit = $derived(
-    displayName.trim().length > 0 && availability.submittable,
-  );
+  const canSubmit = $derived(displayName.trim().length > 0 && availability.submittable);
 
   // ── OIDC login ───────────────────────────────────────────────────
   let isRedirecting = $state(false);
   let selectedProvider = $state<string | null>(null);
   let oidcError = $state<string | null>(null);
 
-  async function loginWithProvider(providerId: string) {
-    if (!canSubmit) return;
+  async function loginWithProvider(provider: OidcProviderInfo) {
+    const providerId = provider.id;
+    if (!canSubmit || !providerId) return;
     isRedirecting = true;
-    selectedProvider = providerId;
+    selectedProvider = choiceKey(provider);
     oidcError = null;
+    onAttempt?.();
 
     try {
       const result = await setupOwnerOidc({
@@ -98,7 +101,7 @@
       console.error("Starting the external sign-in failed:", err);
       oidcError = describeSubmitError(
         err,
-        "We could not start sign-in with that provider. Try again.",
+        "We could not start sign-in with that provider. Try again."
       );
       isRedirecting = false;
       selectedProvider = null;
@@ -109,6 +112,7 @@
   let isRegistering = $state(false);
   let registrationComplete = $state(false);
   let recoveryCodes = $state<string[]>([]);
+  let hasSession = $state(true);
   let passkeyError = $state<string | null>(null);
   let ownerSignInNeeded = $state(false);
   const loginUrl = signInAddress("/setup");
@@ -130,15 +134,16 @@
   }
 
   /**
-   * Creates the owner account. The WebAuthn ceremony runs in the browser, so
-   * this step needs JavaScript; the form gives it Enter-to-submit, the
-   * browser's required-field checks and autofill.
+   * Creates the owner account. The WebAuthn ceremony runs in the browser, so this step needs
+   * JavaScript; the form gives it Enter-to-submit, the browser's required-field checks and
+   * autofill.
    */
   async function handlePasskeyRegister(event: SubmitEvent) {
     event.preventDefault();
     if (!canSubmit || isRedirecting || isRegistering) return;
     isRegistering = true;
     passkeyError = null;
+    onAttempt?.();
 
     try {
       const response = await setupOwnerOptions({
@@ -164,6 +169,7 @@
       }
 
       registrationComplete = true;
+      hasSession = outcome.hasSession;
       recoveryCodes = outcome.recoveryCodes;
     } catch (err) {
       console.error("Owner passkey registration failed:", err);
@@ -194,8 +200,7 @@
       Create your <em class="not-italic font-light text-primary">account</em>.
     </h1>
     <p class="max-w-140 text-base leading-relaxed text-muted-foreground">
-      Set up the owner account for your Nocturne instance. You will be the
-      administrator.
+      Set up the owner account for your Nocturne instance. You will be the administrator.
     </p>
   </div>
 
@@ -210,15 +215,13 @@
             <UserPlus class="h-6 w-6" />
           </div>
           <h2 class="text-lg font-semibold text-foreground">Account Created</h2>
-          <p class="text-sm text-muted-foreground">
-            Save your recovery codes before continuing.
-          </p>
+          <p class="text-sm text-muted-foreground">Save your recovery codes before continuing.</p>
         </div>
 
         <RecoveryCodes
           codes={recoveryCodes}
-          onContinue={onComplete}
-          continueLabel="Continue Setup"
+          onContinue={hasSession ? onComplete : () => hardNavigate(loginUrl)}
+          continueLabel={hasSession ? "Continue Setup" : "Sign in to continue setup"}
         />
       </div>
     {:else if ownerSignInNeeded}
@@ -300,7 +303,7 @@
         <!-- Auth method buttons -->
         {#if hasOidc && oidc}
           <OidcProviderButtons
-            providers={oidc.providers}
+            providers={ownerProviders}
             disabled={!canSubmit || isRedirecting || isRegistering}
             onLogin={loginWithProvider}
             {isRedirecting}

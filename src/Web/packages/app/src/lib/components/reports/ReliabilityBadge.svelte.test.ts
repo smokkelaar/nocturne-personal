@@ -9,7 +9,7 @@ const reliability = { meetsReliabilityCriteria: false, daysOfData: 3, recommende
 
 describe("ReliabilityBadge", () => {
   it("says the days are UTC days when the tenant has no time zone", async () => {
-    render(ReliabilityBadge, {
+    await render(ReliabilityBadge, {
       props: { reliability, timeZoneUnavailableReason: TimeZoneUnavailableReason.Unrecognised },
     });
 
@@ -19,14 +19,14 @@ describe("ReliabilityBadge", () => {
   });
 
   it("says nothing about time zones when a zone applied", async () => {
-    render(ReliabilityBadge, { props: { reliability } });
+    await render(ReliabilityBadge, { props: { reliability } });
 
     await expect.element(page.getByText(/Based on 3 days of data/)).toBeVisible();
     await expect.element(page.getByText(/UTC days/)).not.toBeInTheDocument();
   });
 
   it("compact mode shows one short line and keeps the cause and remedy in a tooltip", async () => {
-    render(WithTooltipProvider, {
+    await render(WithTooltipProvider, {
       props: {
         component: ReliabilityBadge,
         componentProps: {
@@ -38,17 +38,25 @@ describe("ReliabilityBadge", () => {
     });
 
     await expect.element(page.getByText(/Based on 3 days of data/)).toBeVisible();
-    await expect.element(page.getByText("Days of data are counted on UTC days.")).not.toBeInTheDocument();
+    await expect
+      .element(page.getByText("Days of data are counted on UTC days."))
+      .not.toBeInTheDocument();
     await expect.element(page.getByText(/do not have a time zone/)).not.toBeInTheDocument();
 
     await page.getByText("Counted on UTC days").hover();
 
-    await expect.element(page.getByText(/profile settings do not have a time zone/).first()).toBeVisible();
-    await expect.element(page.getByText(/can set a time zone in the profile settings/).first()).toBeVisible();
+    await expect
+      .element(page.getByText(/profile settings do not have a time zone/).first())
+      .toBeVisible();
+    await expect
+      .element(page.getByText(/can set a time zone in the profile settings/).first())
+      .toBeVisible();
   });
 
   it("compact mode says nothing about time zones when a zone applied", async () => {
-    render(WithTooltipProvider, { props: { component: ReliabilityBadge, componentProps: { reliability, compact: true } } });
+    await render(WithTooltipProvider, {
+      props: { component: ReliabilityBadge, componentProps: { reliability, compact: true } },
+    });
 
     await expect.element(page.getByText(/Based on 3 days of data/)).toBeVisible();
     await expect.element(page.getByText(/UTC days/)).not.toBeInTheDocument();

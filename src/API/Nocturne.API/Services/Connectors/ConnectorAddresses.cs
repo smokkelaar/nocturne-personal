@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Nocturne.Connectors.Core.Services;
-using Nocturne.Connectors.Nightscout.Services;
+using Nocturne.Connectors.Core.Utilities;
 
 namespace Nocturne.API.Services.Connectors;
 
@@ -9,8 +9,8 @@ namespace Nocturne.API.Services.Connectors;
 /// The free-text addresses of a connector's configuration: the properties
 /// <see cref="DelegatedConfigurationGuard.ChoosesDestination"/> picks, which its schema marks
 /// <see cref="SchemaMarker"/>. The path or query of an address can be the credential
-/// (<see cref="NightscoutAddress"/>), so a client is given only its
-/// <see cref="NightscoutAddress.Shown"/> form and has no stored value to send back. A save keeps
+/// (<see cref="ConnectorAddress"/>), so a client is given only its
+/// <see cref="ConnectorAddress.Shown"/> form and has no stored value to send back. A save keeps
 /// the stored address unless it names a new one: an address it leaves out, or a required one it
 /// sends blank, is the stored one. A blank optional address clears it. The sent value is never
 /// compared with the shown form, as every path on one host shows the same.
@@ -76,14 +76,22 @@ public sealed class ConnectorAddresses
     }
 
     /// <summary>
-    /// <paramref name="address"/> in its <see cref="NightscoutAddress.Shown"/> form, or as it is when
+    /// <paramref name="address"/> in its <see cref="ConnectorAddress.Shown"/> form, or as it is when
     /// it is blank, which holds nothing to hide.
     /// </summary>
     public static string? ShownForm(string? address) =>
-        string.IsNullOrWhiteSpace(address) ? address : NightscoutAddress.Shown(address);
+        string.IsNullOrWhiteSpace(address) ? address : ConnectorAddress.Shown(address);
 
     /// <summary><paramref name="configuration"/> with each address it holds in its shown form.</summary>
-    public JsonDocument Shown(JsonDocument configuration)
+    public JsonDocument Shown(JsonDocument configuration) => WithEachAddress(configuration, ShownForm);
+
+    /// <summary>
+    /// <paramref name="configuration"/> with each address it names in its
+    /// <see cref="ConnectorAddress.StoredForm"/>.
+    /// </summary>
+    public JsonDocument Stored(JsonDocument configuration) => WithEachAddress(configuration, ConnectorAddress.StoredForm);
+
+    private JsonDocument WithEachAddress(JsonDocument configuration, Func<string?, string?> form)
     {
         if (_addresses.Count == 0 || JsonNode.Parse(configuration.RootElement.GetRawText()) is not JsonObject document)
             return configuration;
@@ -91,7 +99,7 @@ public sealed class ConnectorAddresses
         foreach (var (key, _) in _addresses)
         {
             if (document[key] is JsonValue value && value.TryGetValue<string>(out var address))
-                document[key] = ShownForm(address);
+                document[key] = form(address);
         }
 
         return JsonDocument.Parse(document.ToJsonString());
@@ -135,6 +143,12 @@ public sealed class ConnectorAddresses
             .Select(address => address.Key)
             .ToList();
     }
+
+    /// <summary>Whether <paramref name="key"/> is an address.</summary>
+    public bool Contains(string key) => _addresses.Any(address => address.Key == key);
+
+    /// <summary>Whether <paramref name="key"/> is an address the schema lists as required.</summary>
+    public bool IsRequired(string key) => _addresses.Any(address => address.Key == key && address.Required);
 
     private static bool Keeps(JsonObject proposed, string key, bool required) =>
         !proposed.TryGetPropertyValue(key, out var sent) || (required && IsBlank(sent));

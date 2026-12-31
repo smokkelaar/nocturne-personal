@@ -1,4 +1,5 @@
 using FluentValidation;
+using Nocturne.Core.Models;
 using Nocturne.API.Models.Requests.V4;
 using Nocturne.Core.Constants;
 
@@ -28,6 +29,7 @@ public class CreateMealRequestValidator : AbstractValidator<CreateMealRequest>
     public CreateMealRequestValidator()
     {
         RuleFor(x => x.Timestamp).TimestampRequired();
+        RuleFor(x => x.UtcOffset).WithinLimit(ValueLimits.UtcOffsetMinutes);
         RuleFor(x => x.Device).WithinProvenance();
         RuleFor(x => x.App).WithinProvenance();
         RuleFor(x => x.DataSource).WithinProvenance();
@@ -35,6 +37,10 @@ public class CreateMealRequestValidator : AbstractValidator<CreateMealRequest>
         RuleFor(x => x.Carbs).GreaterThanOrEqualTo(0).WithMessage("Carbs must be >= 0");
         RuleFor(x => x.Duration).GreaterThanOrEqualTo(0).When(x => x.Duration is not null)
             .WithMessage("Duration must be >= 0");
+        RuleFor(x => x.ImmediateInsulin).GreaterThanOrEqualTo(0).When(x => x.ImmediateInsulin is not null)
+            .WithMessage("ImmediateInsulin must be >= 0");
+        RuleFor(x => x.ImmediateInsulin).LessThanOrEqualTo(x => x.Insulin).When(x => x.ImmediateInsulin is not null)
+            .WithMessage("ImmediateInsulin must not be more than Insulin");
         RuleFor(x => x.AbsorptionTime).GreaterThanOrEqualTo(0).When(x => x.AbsorptionTime is not null)
             .WithMessage("AbsorptionTime must be >= 0");
         RuleFor(x => x.SyncIdentifier).WithinSyncIdentifier();
@@ -44,5 +50,11 @@ public class CreateMealRequestValidator : AbstractValidator<CreateMealRequest>
             .Must(id => id != Guid.Empty)
             .When(x => x.CorrelationId.HasValue)
             .WithMessage("CorrelationId must be a non-empty GUID when supplied.");
+        RuleFor(x => x.Insulin).WithinLimit(ValueLimits.InsulinUnits);
+        RuleFor(x => x.ImmediateInsulin).WithinLimit(ValueLimits.InsulinUnits);
+        RuleFor(x => x.Carbs).WithinLimit(ValueLimits.Grams);
+        RuleFor(x => x.Duration).WithinLimit(ValueLimits.Minutes);
+        RuleFor(x => x.CarbTime).WithinLimit(ValueLimits.Minutes);
+        RuleFor(x => x.AbsorptionTime).WithinLimit(ValueLimits.AbsorptionMinutes);
     }
 }

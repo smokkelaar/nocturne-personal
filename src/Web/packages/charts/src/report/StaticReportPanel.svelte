@@ -3,6 +3,7 @@
   kinds draw (`staticPanel`); the host refuses the others before it renders.
 -->
 <script lang="ts">
+  import { LineColorMode } from "../enums.js";
   import type { ChartFormat } from "../format.js";
   import type { ChartLabels } from "../labels.js";
   import type { StaticRender } from "../theme/static-theme.js";
@@ -31,11 +32,18 @@
     hour12: report.hour12 ?? format.hour12,
     timeZone: report.timeZone ?? "UTC",
   });
-  const colorMode = $derived(report.glucoseColorMode ?? "continuous");
+  const colorMode = $derived(report.glucoseColorMode ?? LineColorMode.Continuous);
 </script>
 
 {#if panel.kind === "chart"}
-  <StaticLayeredChart {still} {panel} format={zoned} lineColorMode={colorMode} {labels} title={panel.title ?? ""} />
+  <StaticLayeredChart
+    {still}
+    {panel}
+    format={zoned}
+    lineColorMode={colorMode}
+    {labels}
+    title={panel.title ?? ""}
+  />
 {:else if panel.kind === "comparison"}
   <ComparisonChart {panel} format={zoned} emptyText={noData} static={still} {moreRows} />
 {/if}

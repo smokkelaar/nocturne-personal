@@ -1,8 +1,10 @@
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Nocturne.API.Reports;
+using Nocturne.API.Reports.Datasets;
 using Nocturne.API.Services.Analytics;
 using Nocturne.API.Tests.TestDoubles;
 using Nocturne.Core.Contracts.Multitenancy;
@@ -30,11 +32,61 @@ namespace Nocturne.API.Tests.Reports;
 public class ReportSignalAvailabilityPostgresTests(ReportSignalAvailabilityPostgresTests.Database database)
     : IClassFixture<ReportSignalAvailabilityPostgresTests.Database>
 {
-    private static readonly string[] Everything =
-    [
-        Scope.GlucoseRead, Scope.TreatmentsRead, Scope.DevicesRead, Scope.TherapyRead, Scope.HeartRateRead, Scope.StepCountRead,
-        Scope.SleepRead, Scope.AlertsRead,
-    ];
+    [Theory]
+    [InlineData("UTC", 0)]
+    [InlineData("UTC", 1)]
+    [InlineData("Europe/Amsterdam", 0)]
+    [InlineData("Europe/Amsterdam", 1)]
+    [InlineData("America/New_York", 0)]
+    [InlineData("America/New_York", 1)]
+    public async Task Estimate_availability_and_dataset_agree_at_a_local_midnight(string zoneId, int minutesAfterMidnight)
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(zoneId);
+        var localEnd = new DateTime(2026, 1, 1, 0, minutesAfterMidnight, 0, DateTimeKind.Unspecified);
+        var end = new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(localEnd, zone));
+        await using var context = new NocturneDbContext(database.Options) { TenantId = database.Other };
+        var factory = context.AsFactory();
+        var overview = new Mock<Nocturne.Core.Contracts.Analytics.IDataOverviewService>();
+        overview.Setup(o => o.GetEHbA1cTimelineAsync(It.IsAny<int>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((int year, string? _, CancellationToken _) => new Nocturne.Core.Models.Services.EHbA1cTimelineResponse
+            {
+                Points = year == 2026 ? [new Nocturne.Core.Models.Services.EHbA1cPoint { Date = "2026-01-01", EstimatedA1cPercent = 7 }] : [],
+            });
+        var granted = new HashSet<string> { Scope.GlucoseRead };
+        var availability = new ReportSignalAvailability(ReportSpecValidatorTests.Registry, factory, Repositories(factory),
+            new RecordDatasetTests.FixedTime(end), Clock(zone), overview.Object);
+        var presence = await availability.ForRangeAsync(24, granted, false, CancellationToken.None);
+        using var provider = new ServiceCollection().AddSingleton(overview.Object).BuildServiceProvider();
+        var request = new ReportDatasetRequest(new EHbA1cParameters(), ReportPanelKind.Chart, end.AddHours(-24), end,
+            false, granted, provider, new ReportReadLog(), Zone: zone);
+        var dataset = await new EHbA1cDataset().RunAsync(request, CancellationToken.None);
+
+        presence.Signals.Single(s => s.Signal == "eHbA1c").State.Should().Be(
+            minutesAfterMidnight == 0 ? ReportSignalAvailability.None : ReportSignalAvailability.Data);
+        dataset.Rows.Should().HaveCount(minutesAfterMidnight == 0 ? 0 : 1);
+    }
+
+    [Fact]
+    public async Task A_lookback_estimate_is_available_without_recent_source_rows_but_not_with_clamped_history()
+    {
+        await using var context = new NocturneDbContext(database.Options) { TenantId = database.Tenant };
+        var factory = context.AsFactory();
+        var overview = new Mock<Nocturne.Core.Contracts.Analytics.IDataOverviewService>();
+        overview.Setup(o => o.GetEHbA1cTimelineAsync(It.IsAny<int>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Nocturne.Core.Models.Services.EHbA1cTimelineResponse
+            {
+                Points = [new Nocturne.Core.Models.Services.EHbA1cPoint { Date = DateTime.UtcNow.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), EstimatedA1cPercent = 7 }],
+            });
+        var availability = new ReportSignalAvailability(ReportSpecValidatorTests.Registry, factory, Repositories(factory), TimeProvider.System, Clock(TimeZoneInfo.Utc), overview.Object);
+        var granted = new HashSet<string> { Scope.GlucoseRead };
+        var open = await availability.ForRangeAsync(24, granted, false, CancellationToken.None);
+        open.Signals.Single(s => s.Signal == "eHbA1c").State.Should().Be(ReportSignalAvailability.Data);
+        var reads = overview.Invocations.Count;
+        var clamped = await availability.ForRangeAsync(24, granted, true, CancellationToken.None);
+        clamped.Signals.Single(s => s.Signal == "eHbA1c").State.Should().Be(ReportSignalAvailability.None);
+        overview.Invocations.Count.Should().Be(reads);
+    }
+    private static readonly string[] Everything = ReportCatalogueTests.AllScopes;
 
     public sealed class Database() : MigratedDatabase("report_availability")
     {
@@ -43,6 +95,18 @@ public class ReportSignalAvailabilityPostgresTests(ReportSignalAvailabilityPostg
 
         /// <summary>No rows.</summary>
         public Guid Other { get; private set; }
+
+        /// <summary>One reading at <see cref="At"/> with a trend rate and noise.</summary>
+        public Guid Edges { get; private set; }
+
+        /// <summary>One reading at <see cref="At"/> with neither a trend rate nor noise.</summary>
+        public Guid Bare { get; private set; }
+
+        /// <summary>One reading at <see cref="At"/>, under a data exclusion span.</summary>
+        public Guid Excluded { get; private set; }
+
+        /// <summary>The time of the edge readings, two hours ago at a whole second.</summary>
+        public DateTime At { get; } = DateTime.UnixEpoch.AddSeconds(DateTimeOffset.UtcNow.AddHours(-2).ToUnixTimeSeconds());
 
         /// <summary>
         /// A heart rate, a step count, a body weight with no body fat, a sleep session with a stage and a sample, and a
@@ -56,6 +120,24 @@ public class ReportSignalAvailabilityPostgresTests(ReportSignalAvailabilityPostg
             Tenant = await TenantAsync();
             Other = await TenantAsync();
             Modules = await TenantAsync();
+            Edges = await TenantAsync();
+            Bare = await TenantAsync();
+            Excluded = await TenantAsync();
+            await ReadingAtAsync(Edges, trendRate: 1.5, noise: 1);
+            await ReadingAtAsync(Bare, trendRate: null, noise: null);
+            await ReadingAtAsync(Excluded, trendRate: 1.5, noise: 1);
+            await using (var spans = new NocturneDbContext(Options) { TenantId = Excluded })
+            {
+                spans.StateSpans.Add(new StateSpanEntity
+                {
+                    Id = Guid.CreateVersion7(),
+                    Category = nameof(StateSpanCategory.DataExclusion),
+                    State = nameof(DataExclusionState.SensorError),
+                    StartTimestamp = At.AddMinutes(-1),
+                    EndTimestamp = At.AddMinutes(1),
+                });
+                await spans.SaveChangesAsync();
+            }
 
             var now = DateTime.UtcNow;
             await using (var modules = new NocturneDbContext(Options) { TenantId = Modules })
@@ -100,6 +182,13 @@ public class ReportSignalAvailabilityPostgresTests(ReportSignalAvailabilityPostg
         public DbContextOptions<NocturneDbContext> Options =>
             TestContexts.Options(AppConnectionString);
 
+        private async Task ReadingAtAsync(Guid tenant, double? trendRate, int? noise)
+        {
+            await using var db = new NocturneDbContext(Options) { TenantId = tenant };
+            db.SensorGlucose.Add(new SensorGlucoseEntity { Id = Guid.CreateVersion7(), Timestamp = At, Mgdl = 120, TrendRate = trendRate, Noise = noise });
+            await db.SaveChangesAsync();
+        }
+
         private async Task<Guid> TenantAsync()
         {
             var tenant = Guid.NewGuid();
@@ -131,18 +220,20 @@ public class ReportSignalAvailabilityPostgresTests(ReportSignalAvailabilityPostg
     {
         var factory = context.AsFactory();
         var availability = new ReportSignalAvailability(
-            ReportSpecValidatorTests.Registry, factory, Repositories(factory), TimeProvider.System, Clock(TimeZoneInfo.Utc));
+            ReportSpecValidatorTests.Registry, factory, Repositories(factory), TimeProvider.System, Clock(TimeZoneInfo.Utc), Mock.Of<Nocturne.Core.Contracts.Analytics.IDataOverviewService>());
         return availability.ForRangeAsync(168, new HashSet<string>(scopes), historyClamped, CancellationToken.None);
     }
 
     /// <summary>The source repositories over <paramref name="factory"/>, as the API registers them.</summary>
     internal static ReportSourceRepositories Repositories(INocturneDbContextFactory factory) => new(
+        new NoHiddenSources(),
         new HeartRateRepository(factory, TimeProvider.System),
         new StepCountRepository(factory, TimeProvider.System),
+        new FluidIntakeRepository(factory, TimeProvider.System),
         new BodyWeightRepository(factory, TimeProvider.System),
-        new SleepSessionRepository(factory),
-        new DndWindowRepository(factory),
-        new TrackerRepository(factory));
+        new SleepSessionRepository(factory, time: TimeProvider.System),
+        new DndWindowRepository(factory, time: TimeProvider.System),
+        new TrackerRepository(factory, timeProvider: TimeProvider.System));
 
     private static CategoryReadContext Clamped()
     {
@@ -224,5 +315,51 @@ public class ReportSignalAvailabilityPostgresTests(ReportSignalAvailabilityPostg
         states["glucose"].Should().Be(ReportSignalAvailability.None);
         states["iob"].Should().Be(ReportSignalAvailability.None);
         states["basalScheduled"].Should().Be(ReportSignalAvailability.None);
+    }
+
+    public static TheoryData<string> SensorSources => ["sensorGlucose", "sensorTrendRates", "sensorNoise"];
+
+    /// <summary>A sensor source has a reading in [from, to): one at the start counts, one at the end does not.</summary>
+    [Theory]
+    [MemberData(nameof(SensorSources))]
+    public async Task A_sensor_source_counts_a_reading_at_the_start_of_the_range_and_not_at_its_end(string source)
+    {
+        var at = database.At;
+
+        (await AnyInAsync(database.Edges, source, at, at.AddHours(1))).Should().BeTrue();
+        (await AnyInAsync(database.Edges, source, at.AddHours(-1), at)).Should().BeFalse();
+        (await AnyInAsync(database.Edges, source, at.AddHours(1), at.AddHours(2))).Should().BeFalse();
+        (await AnyInAsync(database.Edges, source, at.AddHours(-2), at.AddHours(-1))).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task The_trend_and_noise_sources_need_a_reading_that_holds_them()
+    {
+        var at = database.At;
+
+        (await AnyInAsync(database.Bare, "sensorGlucose", at, at.AddHours(1))).Should().BeTrue();
+        (await AnyInAsync(database.Bare, "sensorTrendRates", at, at.AddHours(1))).Should().BeFalse();
+        (await AnyInAsync(database.Bare, "sensorNoise", at, at.AddHours(1))).Should().BeFalse();
+    }
+
+    [Theory]
+    [MemberData(nameof(SensorSources))]
+    public async Task A_sensor_source_counts_a_reading_under_a_data_exclusion(string source)
+    {
+        var at = database.At;
+
+        (await AnyInAsync(database.Excluded, source, at.AddHours(-1), at.AddHours(1))).Should().BeTrue();
+    }
+
+    private async Task<bool> AnyInAsync(Guid tenant, string source, DateTime from, DateTime to)
+    {
+        await using var context = new NocturneDbContext(database.Options) { TenantId = tenant }.ReadingFrom(reader: null);
+        var read = source switch
+        {
+            "sensorGlucose" => ReportDataSources.SensorGlucose,
+            "sensorTrendRates" => ReportDataSources.SensorTrendRates,
+            _ => ReportDataSources.SensorNoise,
+        };
+        return await read.AnyInAsync(context, Repositories(context.AsFactory()), from, to, TimeZoneInfo.Utc, CancellationToken.None);
     }
 }

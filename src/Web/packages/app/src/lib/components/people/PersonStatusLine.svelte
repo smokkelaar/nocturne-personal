@@ -1,10 +1,6 @@
 <script lang="ts">
   import type { TenantOverviewItem } from "@nocturne/api-client";
-  import {
-    formatInsulinDisplay,
-    relativeAge,
-    toDate,
-  } from "#lib/utils/formatting.js";
+  import { formatInsulinDisplay, relativeAge, toDate } from "#lib/utils/formatting.js";
   import { readingIsNotCurrent } from "./person.js";
 
   interface Props {
@@ -28,9 +24,7 @@
     <span class="text-sm font-medium tabular-nums">
       {value}
       {#if age}
-        <span class="text-xs font-normal text-muted-foreground">
-          · {age}
-        </span>
+        <span class="text-xs font-normal text-muted-foreground">· {age}</span>
       {/if}
     </span>
   </div>

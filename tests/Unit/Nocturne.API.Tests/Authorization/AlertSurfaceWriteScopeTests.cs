@@ -36,12 +36,12 @@ public class AlertSurfaceWriteScopeTests
 
     /// <summary>
     /// The scopes the desktop Companion's OAuth grant holds (<c>DEFAULT_SCOPES</c> in
-    /// <c>src/Web/packages/desktop/src-tauri/src/auth.rs</c>). No alert scope: the companion is a
-    /// read-scoped poller that additionally registers as an actuation target.
+    /// <c>src/Web/packages/desktop/src-tauri/src/auth.rs</c>). Its one alert scope only reads: the
+    /// companion is a read-scoped poller that additionally registers as an actuation target.
     /// </summary>
     private static readonly string[] CompanionGrantScopes =
     [
-        Scope.GlucoseRead, Scope.TherapyRead, Scope.DevicesRead,
+        Scope.GlucoseRead, Scope.TherapyRead, Scope.DevicesRead, Scope.AlertsRead,
         Scope.DeviceNotify, Scope.DeviceActuate,
     ];
 
@@ -72,6 +72,11 @@ public class AlertSurfaceWriteScopeTests
             ["NotificationsController.MarkAllAsRead"] = "read state on the caller's own rows",
             ["NotificationsController.DismissNotification"] = "archive flag on the caller's own row",
 
+            // Which types the caller's own bell shows. Every alert-rule notice (alert.*, alerts.*) always
+            // shows, so no alert or excursion leaves anyone's bell. A tracker reminder, which can be turned
+            // off, is not alert-rule or excursion state, and delivery by any channel is unchanged.
+            ["NotificationsController.SetBellSetting"] = "the caller's own bell; alert-rule notices always show",
+
             // Gated on alerts.read rather than alerts.readwrite, so a share or guest link holding
             // alerts.read can say it saw a firing alarm. AlertReceiptService appends one receipt per
             // viewer and touches no excursion, instance, mute or delivery, so escalation is unchanged
@@ -91,10 +96,11 @@ public class AlertSurfaceWriteScopeTests
     /// Acknowledge button. <c>NotificationsController.ExecuteAction</c> is a generic dispatcher:
     /// <c>InAppNotificationService.ExecuteActionAsync</c> hands the action to whichever
     /// <c>INotificationActionHandler</c> is registered for the notification's type, of which
-    /// <c>AlertActionHandler</c> — the one that acknowledges the excursion — is only one. The
-    /// action confines the <c>device.notify</c> arm to <c>InAppNotificationType.AlertFiring</c> before
-    /// dispatching, so a caller admitted only by that scope reaches no other handler; that check is
-    /// pinned by <c>NotificationsControllerExecuteActionScopeTests</c>. Membership here is asserted
+    /// <c>AlertActionHandler</c> — the one that acknowledges the excursion — is only one.
+    /// <c>NotificationActionAccess.Admit</c> confines the <c>device.notify</c> arm to
+    /// <c>InAppNotificationType.AlertFiring</c> before dispatching, so a caller admitted only by that
+    /// scope reaches no other handler; that check is pinned by <c>NotificationActionAccessTests</c>
+    /// and <c>NotificationsControllerExecuteActionScopeTests</c>. Membership here is asserted
     /// exhaustively by <see cref="OnlyTheExcursionAckPaths_AcceptADeviceCapabilityScope"/> so the
     /// exception cannot spread to a third action unnoticed.
     /// </summary>
@@ -312,7 +318,7 @@ public class AlertSurfaceWriteScopeTests
     {
         // Even a tenant OWNER's companion token resolves without alerts.readwrite: an OAuth access
         // token is a scoped credential, so membership is intersected with the grant rather than
-        // replacing it, and the grant never asked for an alert scope.
+        // replacing it, and the grant never asked for a write scope.
         var companionScopes = MemberScopeResolver.Resolve(
             new HashSet<string>(RoleSeeds.Permissions[RoleSeeds.Owner]),
             AuthType.OAuthAccessToken,
@@ -353,7 +359,7 @@ public class AlertSurfaceWriteScopeTests
             "device.notify / device.actuate are held by every member with any permission, so "
             + "accepting one widens the gate to a read-only member — only the two excursion "
             + "acknowledgement paths may do so, and ExecuteAction narrows its arm to an "
-            + "alert.firing notification in the action body");
+            + "alert.firing notification through NotificationActionAccess.Admit");
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────────────────────

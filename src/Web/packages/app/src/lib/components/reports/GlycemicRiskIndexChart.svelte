@@ -1,14 +1,13 @@
 <script lang="ts">
+  import { estimated } from "#lib/utils/shown-glucose.svelte.js";
+  import SensorRangeNote from "#lib/components/reports/SensorRangeNote.svelte";
   import { Chart, Svg, Axis, Circle, Line, Polygon, Points, Tooltip } from "layerchart";
   import { scaleLinear } from "d3-scale";
-  import {
-    GRIZone,
-    type GlycemicRiskIndex,
-    type GriTimelinePeriod,
-  } from "@nocturne/api-client";
-  import { formatGlucoseValue, formatMonthYear, getUnitLabel } from "#lib/utils/formatting.js";
+  import { GRIZone, type GlycemicRiskIndex, type GriTimelinePeriod } from "@nocturne/api-client";
+  import { formatMonthYear, getUnitLabel, bgText } from "#lib/utils/formatting.js";
   import { glucoseUnits } from "#lib/stores/appearance-store.svelte.js";
   import { patternClass, type TextureKey } from "@nocturne/charts/core";
+  import BasalScheduleNote from "#lib/components/reports/BasalScheduleNote.svelte";
   import ChartKey from "#lib/components/charts/print/ChartKey.svelte";
 
   interface Props {
@@ -38,9 +37,7 @@
   }
 
   // Determine if we're in time-series mode (more than 1 data point)
-  const isTimeSeries = $derived(
-    timeSeriesData != null && timeSeriesData.length > 1
-  );
+  const isTimeSeries = $derived(timeSeriesData != null && timeSeriesData.length > 1);
 
   // Derive sorted time-series points with computed grayscale fills
   const timeSeriesPoints = $derived.by(() => {
@@ -62,7 +59,10 @@
 
       return {
         ...period,
-        ...clampToPlot(period.gri?.hypoglycemiaComponent ?? 0, period.gri?.hyperglycemiaComponent ?? 0),
+        ...clampToPlot(
+          period.gri?.hypoglycemiaComponent ?? 0,
+          period.gri?.hyperglycemiaComponent ?? 0
+        ),
         index: i + 1,
         fill,
         stroke,
@@ -118,10 +118,7 @@
     },
   ];
 
-  function buildZonePolygon(
-    lower: number,
-    upper: number
-  ): { x: number; y: number }[] {
+  function buildZonePolygon(lower: number, upper: number): { x: number; y: number }[] {
     const corners = [
       { x: 0, y: 0 },
       { x: HYPO_MAX, y: 0 },
@@ -159,9 +156,7 @@
     // Sort by angle from centroid to form a convex polygon
     const cx = allPoints.reduce((s, p) => s + p.x, 0) / allPoints.length;
     const cy = allPoints.reduce((s, p) => s + p.y, 0) / allPoints.length;
-    allPoints.sort(
-      (a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx)
-    );
+    allPoints.sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
 
     return allPoints;
   }
@@ -269,7 +264,9 @@
                     stroke={point.stroke}
                     strokeWidth={2}
                     role="img"
-                    aria-label="{formatPeriodLabel(point.periodStart)}: GRI {Math.round(point.gri?.score ?? 0)}"
+                    aria-label="{formatPeriodLabel(point.periodStart)}: GRI {Math.round(
+                      point.gri?.score ?? 0
+                    )}"
                     onpointermove={(e) => context.tooltip?.show(e, point)}
                     onpointerleave={() => context.tooltip?.hide()}
                   />
@@ -335,9 +332,14 @@
                       <div class="flex justify-between gap-4">
                         <span class="text-muted-foreground">Avg glucose</span>
                         <span class="font-medium tabular-nums">
-                          {formatGlucoseValue(d.averageGlucoseMgdl, glucoseUnits.current)} {getUnitLabel(glucoseUnits.current)}
+                          {estimated(
+                            bgText(d.averageGlucoseMgdl, glucoseUnits.current),
+                            !!d.outsideSensorRange
+                          )}
+                          {getUnitLabel(glucoseUnits.current)}
                         </span>
                       </div>
+                      <SensorRangeNote share={d.outsideSensorRange} class="max-w-56" />
                     {/if}
 
                     {#if d.totalDailyDose != null}
@@ -347,6 +349,7 @@
                           {d.totalDailyDose.toFixed(1)} U
                         </span>
                       </div>
+                      <BasalScheduleNote hours={d.basalScheduleMissingHours} />
                     {/if}
 
                     {#if d.averageDailyCarbs != null}
@@ -380,8 +383,7 @@
           </dd>
         </dl>
         <p class="mt-1 max-w-40 text-2xs leading-tight text-muted-foreground">
-          Risk is indicated in percentiles: 0 is lowest risk and 100 is
-          highest risk
+          Risk is indicated in percentiles: 0 is lowest risk and 100 is highest risk
         </p>
       </div>
       <ChartKey items={zoneKey} class="flex-col items-start gap-y-1.5 text-2xs" />
@@ -390,7 +392,8 @@
           {#each timeSeriesPoints as point (point.index)}
             <li class="tabular-nums">
               <span class="font-semibold text-foreground">{point.index}</span>
-              {formatPeriodLabel(point.periodStart)} &middot; GRI {Math.round(point.gri?.score ?? 0)}
+              {formatPeriodLabel(point.periodStart)} &middot; GRI
+              {Math.round(point.gri?.score ?? 0)}
             </li>
           {/each}
         </ol>

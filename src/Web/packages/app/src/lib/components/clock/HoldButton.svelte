@@ -75,7 +75,10 @@
     if (timer === null || !(event.currentTarget instanceof Element)) return;
     const box = event.currentTarget.getBoundingClientRect();
     const inside =
-      event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+      event.clientX >= box.left &&
+      event.clientX <= box.right &&
+      event.clientY >= box.top &&
+      event.clientY <= box.bottom;
     if (!inside) stop();
   }
 
@@ -89,7 +92,6 @@
 <Button
   type="button"
   variant="overlay"
-  size="touch"
   class="relative overflow-hidden select-none touch-manipulation"
   {disabled}
   data-holding={progress > 0 ? "" : undefined}

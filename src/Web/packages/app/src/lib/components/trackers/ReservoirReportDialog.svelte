@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import { randomUUID } from "#lib/utils/index.js";
+  import { utcOffsetAt } from "#lib/utils/timezone.js";
   import * as Dialog from "#lib/components/ui/dialog/index.js";
   import { Button } from "#lib/components/ui/button/index.js";
   import { Label } from "#lib/components/ui/label/index.js";
@@ -29,6 +31,9 @@
   let kind = $state<ReservoirReportKind>(ReservoirReportKind.Reading);
   let units = $state<number | undefined>(undefined);
   let observedAt = $state("");
+  /** The id of the report, kept so that a second try after a lost answer stores no second one. */
+  let recordId = randomUUID();
+  let attempted = false;
   const submission = useToastSubmission("Failed to record reservoir value");
 
   const kindLabels: Record<ReservoirReportKind, string> = {
@@ -47,6 +52,8 @@
     if (open) {
       kind = defaultKind;
       units = undefined;
+      recordId = randomUUID();
+      attempted = false;
       observedAt = formatDateTimeLocal(new Date());
     }
   });
@@ -54,15 +61,21 @@
   async function handleSubmit() {
     if (!units || units <= 0) return;
     await submission.run(async () => {
+      const isRepeat = attempted;
+      attempted = true;
       await createReservoirReport({
+        recordId,
+        isRepeat,
         units,
         kind,
         timestamp: observedAt ? new Date(observedAt).toISOString() : undefined,
-        utcOffset: -new Date().getTimezoneOffset(),
+        utcOffset: utcOffsetAt(observedAt ? new Date(observedAt).getTime() : Date.now()),
         app: "Nocturne",
       });
       toast.success(
-        kind === ReservoirReportKind.Fill ? `Fill of ${units}U recorded` : `Reservoir level of ${units}U recorded`
+        kind === ReservoirReportKind.Fill
+          ? `Fill of ${units}U recorded`
+          : `Reservoir level of ${units}U recorded`
       );
       open = false;
       await tick();
@@ -81,8 +94,8 @@
     <Dialog.Header>
       <Dialog.Title>Record reservoir value</Dialog.Title>
       <Dialog.Description>
-        Enter the units shown on your pump, or the amount you just filled into a
-        fresh reservoir or pod. A fill also resets the reservoir age.
+        Enter the units shown on your pump, or the amount you just filled into a fresh reservoir or
+        pod. A fill also resets the reservoir age.
       </Dialog.Description>
     </Dialog.Header>
     <div class="space-y-4 py-4">
@@ -107,7 +120,7 @@
           min="0.5"
           max="1000"
           step="0.5"
-          placeholder={kind === ReservoirReportKind.Fill ? "e.g. 85" : "e.g. 62"}
+          placeholder={kind === ReservoirReportKind.Fill ? "For example, 85" : "For example, 62"}
           bind:value={units}
         />
       </div>
@@ -117,9 +130,7 @@
       </div>
     </div>
     <Dialog.Footer>
-      <Button variant="outline" onclick={handleClose} disabled={submission.busy}>
-        Cancel
-      </Button>
+      <Button variant="outline" onclick={handleClose} disabled={submission.busy}>Cancel</Button>
       <Button onclick={handleSubmit} disabled={submission.busy || !units || units <= 0}>
         <Droplet class="h-4 w-4 mr-2" />
         Record

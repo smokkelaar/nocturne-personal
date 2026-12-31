@@ -1,14 +1,12 @@
 using FluentAssertions;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using Moq;
 using Nocturne.API.Controllers.V4.Platform;
-using Nocturne.API.Multitenancy;
 using Nocturne.API.Services.Connectors;
 using Nocturne.Connectors.Core.Models;
 using Nocturne.Core.Contracts.Connectors;
-using Nocturne.Tests.Shared.Infrastructure;
 using Xunit;
 
 namespace Nocturne.API.Tests.Controllers.V4.Platform;
@@ -27,9 +25,10 @@ public class ServicesControllerSyncWindowTests
             Mock.Of<IConnectionService>(),
             Mock.Of<IConnectorHealthService>(),
             _syncService.Object,
-            Mock.Of<ILogger<ServicesController>>(),
-            new SettableTenantAccessor(),
-            Options.Create(new BaseDomainOptions()));
+            Mock.Of<ILogger<ServicesController>>())
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() },
+        };
 
     private static void ShouldBeBadRequestNamingFrom(ActionResult<SyncResult> result)
     {

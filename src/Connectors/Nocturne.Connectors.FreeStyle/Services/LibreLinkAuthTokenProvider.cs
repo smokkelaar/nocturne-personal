@@ -5,6 +5,7 @@ using Nocturne.Connectors.Core.Interfaces;
 using Nocturne.Connectors.Core.Services;
 using Nocturne.Connectors.FreeStyle.Configurations;
 using Nocturne.Core.Contracts.Multitenancy;
+using Nocturne.Core.Models.Connectors;
 
 namespace Nocturne.Connectors.FreeStyle.Services;
 
@@ -19,7 +20,7 @@ public class LibreLinkAuthTokenProvider(
     ITenantAccessor tenantAccessor,
     ILogger<LibreLinkAuthTokenProvider> logger,
     IRetryDelayStrategy retryDelayStrategy,
-    TimeProvider? timeProvider = null
+    TimeProvider timeProvider
 ) : AuthTokenProviderBase<LibreLinkUpConnectorConfiguration>(
     httpClient, tokenCache, serverResolver, tenantAccessor, logger, retryDelayStrategy)
 {
@@ -28,7 +29,7 @@ public class LibreLinkAuthTokenProvider(
         PropertyNameCaseInsensitive = true
     };
 
-    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly TimeProvider _timeProvider = timeProvider;
 
     /// <summary>
     ///     LibreLinkUp tokens typically last 24 hours.
@@ -74,11 +75,9 @@ public class LibreLinkAuthTokenProvider(
 
                 if (IsLockedOutResponse(responseContent))
                 {
-                    _logger.LogWarning(
-                        "LibreLinkUp locked (429), backing off for 5 minutes"
-                    );
-                    await Task.Delay(TimeSpan.FromMinutes(5), cancellationToken);
-                    return (null, true);
+                    _logger.LogError("LibreLinkUp locked the account after repeated refused sign-ins");
+                    RecordLoginAnswer(ConnectorSyncReason.SignInAccountLocked);
+                    return (null, false);
                 }
 
                 var loginResponse = JsonSerializer.Deserialize<LibreLoginResponse>(
@@ -97,9 +96,19 @@ public class LibreLinkAuthTokenProvider(
 
                 if (loginResponse?.Status == LibreLinkUpConstants.AccountActionRequiredStatus)
                 {
-                    RecordLoginAnswer(credentialsRefused: true);
+                    RecordLoginAnswer(ConnectorSyncReason.SignInAccountActionRequired);
                     _logger.LogError(
                         "LibreLinkUp authentication failed: the account must accept updated terms in the LibreLinkUp app");
+                    return (null, false);
+                }
+
+                if (loginResponse?.Data?.Redirect == true)
+                {
+                    RecordLoginAnswer(ConnectorSyncReason.SignInWrongServer);
+                    _logger.LogError(
+                        "LibreLinkUp authentication failed: the account is not in region {Region}, LibreLinkUp names {AccountRegion}",
+                        config.Region,
+                        loginResponse.Data.Region);
                     return (null, false);
                 }
 
@@ -161,6 +170,15 @@ public class LibreLinkAuthTokenProvider(
     private class LibreLoginData
     {
         public LibreAuthTicket? AuthTicket { get; set; }
+
+        /// <summary>
+        ///     Set, with no ticket and as HTTP 200, when the account lives on the server of another region
+        ///     (<c>{"status":0,"data":{"redirect":true,"region":"us"}}</c>).
+        /// </summary>
+        public bool? Redirect { get; set; }
+
+        /// <summary>The region <see cref="Redirect"/> names.</summary>
+        public string? Region { get; set; }
     }
 
     private class LibreAuthTicket

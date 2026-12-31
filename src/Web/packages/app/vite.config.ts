@@ -3,12 +3,15 @@ import { sveltekit } from "@sveltejs/kit/vite";
 import adapter from "@sveltejs/adapter-node";
 import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import commonjs from "vite-plugin-commonjs";
-import lingo from 'vite-plugin-lingo';
+import lingo from "vite-plugin-lingo";
 import tailwindcss from "@tailwindcss/vite";
 import { setupBridge } from "@nocturne/bridge";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
-import { KIT_CSP } from "./src/lib/server/content-security-policy";
+import { fileURLToPath } from "node:url";
+import { KIT_CSP } from "./src/lib/server/content-security-policy.ts";
+import { CLIENT_CODE_SPLITTING, compileHints } from "./client-chunks.ts";
+import { localeCatalogs } from "./locale-catalogs.ts";
 import manifest from "./package.json" with { type: "json" };
 
 // @resend/chat-sdk-adapter (via @nocturne/bot) renders email cards with React
@@ -26,9 +29,7 @@ import manifest from "./package.json" with { type: "json" };
 //
 // Resolve from @nocturne/bot, which declares react/react-dom: pnpm's global
 // virtual store does not hoist them to where the app can see them.
-const require = createRequire(
-  createRequire(import.meta.url).resolve("@nocturne/bot/package.json"),
-);
+const require = createRequire(createRequire(import.meta.url).resolve("@nocturne/bot/package.json"));
 const workspaceDependencies = Object.entries(manifest.dependencies)
   .filter(([, version]) => version.startsWith("workspace:"))
   .map(([name]) => name);
@@ -37,8 +38,8 @@ const reactAliases = {
   react: dirname(require.resolve("react/package.json")),
   "react-dom": dirname(require.resolve("react-dom/package.json")),
 };
-import { wuchale } from 'wuchale/vite'
-import { privateDevCatalogue, WUCHALE_CONFIG_PATH } from './wuchale.dev.js'
+import { wuchale } from "wuchale/vite";
+import { privateDevCatalogue, WUCHALE_CONFIG_PATH } from "./wuchale.dev.js";
 
 export default defineConfig(({ mode }) => {
   // Load env file based on `mode` in the current working directory.
@@ -47,7 +48,13 @@ export default defineConfig(({ mode }) => {
   return {
     assetsInclude: ["**/*.jpg", "**/*.png", "**/*.gif"],
     resolve: {
-      alias: reactAliases,
+      alias: {
+        ...reactAliases,
+        // Every signed-in page names chat platforms, and the dev server does not build the bot.
+        "@nocturne/bot/platform-names": fileURLToPath(
+          new URL("../bot/src/platforms/display-names.ts", import.meta.url)
+        ),
+      },
       // Force a single copy of @internationalized/date and bits-ui into the
       // bundle. The app and @nocturne/ui resolve bits-ui 2.18.1 against
       // different peers (vite, typescript), so pnpm installs it twice. A date
@@ -57,7 +64,13 @@ export default defineConfig(({ mode }) => {
       // is listed so a workspace pin drifting again still bundles one copy.
       // layerchart keys its chart context per copy, so a track from @nocturne/charts inside the
       // app's <Chart> (or the reverse) would read a fallback context from a second copy.
-      dedupe: ["@internationalized/date", "bits-ui", "tailwind-merge", "tailwind-variants", "layerchart"],
+      dedupe: [
+        "@internationalized/date",
+        "bits-ui",
+        "tailwind-merge",
+        "tailwind-variants",
+        "layerchart",
+      ],
     },
     ssr: {
       // Bundle the Resend adapter (and its React deps) into the SSR output so
@@ -69,7 +82,12 @@ export default defineConfig(({ mode }) => {
       // adapter-node marks every production dependency external unless it is named here, and the
       // runtime image installs none of the workspace packages, so those stay bundled as Vite
       // bundled linked packages before.
-      noExternal: [...workspaceDependencies, "@resend/chat-sdk-adapter", "layerchart", /^@layerstack\//],
+      noExternal: [
+        ...workspaceDependencies,
+        "@resend/chat-sdk-adapter",
+        "layerchart",
+        /^@layerstack\//,
+      ],
     },
     optimizeDeps: {
       // sveltekit-search-params is only imported by the dashboard's
@@ -87,6 +105,15 @@ export default defineConfig(({ mode }) => {
       // reload. Served unbundled, each is one small module.
       exclude: ["@lucide/svelte"],
     },
+    environments: {
+      client: {
+        build: {
+          rolldownOptions: {
+            output: { codeSplitting: CLIENT_CODE_SPLITTING },
+          },
+        },
+      },
+    },
     plugins: [
       tailwindcss(),
       sveltekit({
@@ -97,16 +124,20 @@ export default defineConfig(({ mode }) => {
         csrf: { trustedOrigins: ["*"] },
         // The dev server's HMR client needs inline scripts, eval and its own socket.
         ...(mode === "development" ? {} : { csp: KIT_CSP }),
+        // Inlines the components' own small stylesheets, each otherwise a request that blocks painting.
+        inlineStyleThreshold: 5120,
         experimental: { remoteFunctions: true },
         tracing: { server: true },
       }),
       commonjs(),
-    lingo({
-      route: '/_translations',  // Route where editor UI is served
-      localesDir: '../../locales',  // Path to .po files
-    }),
-      privateDevCatalogue('app'),
+      lingo({
+        route: "/_translations", // Route where editor UI is served
+        localesDir: "../../locales", // Path to .po files
+      }),
+      privateDevCatalogue("app"),
       wuchale({ configPath: WUCHALE_CONFIG_PATH }),
+      localeCatalogs(),
+      compileHints(),
       // Custom plugin to integrate WebSocket bridge into Vite dev server
       {
         name: "websocket-bridge",
@@ -119,9 +150,7 @@ export default defineConfig(({ mode }) => {
 
           // Ensure the HTTP server is available before initializing the bridge
           if (!server.httpServer) {
-            console.error(
-              "HTTP server not available, skipping WebSocket bridge initialization"
-            );
+            console.error("HTTP server not available, skipping WebSocket bridge initialization");
             return;
           }
 
@@ -149,9 +178,7 @@ export default defineConfig(({ mode }) => {
             })
             .catch((error) => {
               console.error("✗ Failed to initialize WebSocket bridge:", error);
-              console.error(
-                "  Continuing without bridge - real-time features may not work"
-              );
+              console.error("  Continuing without bridge - real-time features may not work");
             });
         },
       },

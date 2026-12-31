@@ -7,9 +7,14 @@
   import { untrack } from "svelte";
   import { page } from "$app/state";
   import { goto } from "$app/navigation";
-  import { getLocalTimeZone, parseDate, today } from "@internationalized/date";
+  import { getLocalTimeZone, parseDate } from "@internationalized/date";
   import type { DateRange } from "bits-ui";
-  import { requireDateParamsContext, withRange, type RangeWrite } from "#lib/hooks/date-params.svelte.js";
+  import {
+    requireDateParamsContext,
+    withRange,
+    type RangeWrite,
+  } from "#lib/hooks/date-params.svelte.js";
+  import { reportToday } from "#lib/reports/report-day.js";
   import { getReportSlots } from "#lib/hooks/report-slots.svelte.js";
   import { RangeCalendar } from "#lib/components/ui/range-calendar/index.js";
   import { dayCount, exceedsDaySpan, outsideDaySpan } from "#lib/utils/date-range.js";
@@ -80,8 +85,7 @@
     const end = draftCalendarValue?.end;
     if (!start || !end) return undefined;
 
-    const tz = getLocalTimeZone();
-    if (end.compare(today(tz)) !== 0) return undefined;
+    if (end.toString() !== reportToday()) return undefined;
 
     const days = dayCount(start.toString(), end.toString());
     return dayPresets.some((p) => p.days === days) ? days : undefined;
@@ -94,11 +98,15 @@
   const draftTooLong = $derived(
     !!draftCalendarValue?.start &&
       !!draftCalendarValue.end &&
-      exceedsDaySpan(draftCalendarValue.start.toString(), draftCalendarValue.end.toString(), maxDays)
+      exceedsDaySpan(
+        draftCalendarValue.start.toString(),
+        draftCalendarValue.end.toString(),
+        maxDays
+      )
   );
 
   function selectPreset(daysCount: number) {
-    const endDate = today(getLocalTimeZone());
+    const endDate = parseDate(reportToday());
     draftCalendarValue = {
       start: endDate.subtract({ days: daysCount - 1 }),
       end: endDate,
@@ -112,15 +120,18 @@
   }
 
   /** Writes the range and the report's filters in one navigation, so one history entry. */
-  async function write(range: RangeWrite | null, report: (search: ReadonlyURLSearchParams) => URLSearchParams) {
+  async function write(
+    range: RangeWrite | null,
+    report: (search: ReadonlyURLSearchParams) => URLSearchParams
+  ) {
     const search = report(range ? withRange(page.url.searchParams, range) : page.url.searchParams);
     // eslint-disable-next-line svelte/no-navigation-without-resolve -- a query on the page on screen
     await goto(`?${search.toString()}`, { reset: false });
   }
 
   /**
-   * Returns to the on-screen report's own default window and hands the range back
-   * to default mode, so navigating to another report can adjust it again.
+   * Returns to the on-screen report's own default window and hands the range back to default mode,
+   * so navigating to another report can adjust it again.
    */
   async function resetFilters() {
     open = false;
@@ -159,7 +170,7 @@
     if (draftCalendarValue?.start && draftCalendarValue?.end) {
       return formatMediumDateRange(
         draftCalendarValue.start.toDate(getLocalTimeZone()),
-        draftCalendarValue.end.toDate(getLocalTimeZone()),
+        draftCalendarValue.end.toDate(getLocalTimeZone())
       );
     }
     return "Select dates";
@@ -218,6 +229,7 @@
               bind:value={draftCalendarValue}
               captionLayout="dropdown"
               locale={formatLocale()}
+              today={parseDate(reportToday())}
               onValueChange={handleCalendarChange}
               {isDateDisabled}
               {maxDays}
@@ -237,9 +249,7 @@
       </div>
     </ScrollArea>
 
-    <div
-      class="absolute bottom-0 left-0 right-0 p-4 border-t border-border bg-background"
-    >
+    <div class="absolute bottom-0 left-0 right-0 p-4 border-t border-border bg-background">
       <div class="flex gap-2">
         <Button variant="outline" class="flex-1" onclick={resetFilters}>
           <RotateCcw class="h-4 w-4 mr-2" />

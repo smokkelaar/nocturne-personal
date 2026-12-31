@@ -3,10 +3,17 @@ using Nocturne.Infrastructure.Data.Extensions;
 using Microsoft.Extensions.DependencyInjection;
 using Nocturne.API.Multitenancy;
 using Nocturne.Infrastructure.Data.Repositories.Health;
+using Nocturne.API.Services.Audit;
 using Nocturne.API.Services.Connectors;
 using Nocturne.Connectors.Core.Interfaces;
+using Nocturne.Core.Models.V4;
 using Nocturne.Core.Constants;
+using Nocturne.Core.Contracts.Audit;
 using Nocturne.Core.Contracts.Connectors;
+using Nocturne.Core.Contracts.Identity;
+using Nocturne.Core.Contracts.Repositories;
+using Nocturne.Core.Contracts.Treatments;
+using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Health;
@@ -82,7 +89,7 @@ public sealed class GoogleHealthReconciliationTests(GoogleHealthPostgresFixture 
         await db.SaveChangesAsync();
         await UseTenantAsync(db, tenantId);
         var service = new HeartRateService(new HeartRateRepository(db.AsFactory(), TimeProvider.System), Mock.Of<IDocumentProcessingService>(),
-            Mock.Of<ISignalRBroadcastService>());
+            Mock.Of<ISignalRBroadcastService>(), new NoHiddenSources());
 
         var averages = (await service.GetHeartRateMinuteAveragesByDateRangeAsync(start, end)).ToArray();
 
@@ -113,7 +120,7 @@ public sealed class GoogleHealthReconciliationTests(GoogleHealthPostgresFixture 
             });
         await db.SaveChangesAsync();
         var service = new HeartRateService(new HeartRateRepository(db.AsFactory(), TimeProvider.System), Mock.Of<IDocumentProcessingService>(),
-            Mock.Of<ISignalRBroadcastService>());
+            Mock.Of<ISignalRBroadcastService>(), new NoHiddenSources());
 
         var averages = (await service.GetHeartRateMinuteAveragesByDateRangeAsync(
             new DateTime(2025, 11, 2, 5, 0, 0, DateTimeKind.Utc),
@@ -379,7 +386,7 @@ public sealed class GoogleHealthReconciliationTests(GoogleHealthPostgresFixture 
             using var scope = provider.CreateScope();
             await using var db = await scope.ServiceProvider.GetRequiredService<INocturneDbContextFactory>()
                 .CreateForTenantAsync(tenantId);
-            var state = new ConnectorStateStore(new ConnectorConfigurationRepository(db.AsFactory()), NullLogger<ConnectorStateStore>.Instance);
+            var state = new ConnectorStateStore(new ConnectorConfigurationRepository(db.AsFactory(), time: TimeProvider.System), NullLogger<ConnectorStateStore>.Instance);
             await state.SetResumeAsync(DataSources.GoogleHealthConnector,
                 new Dictionary<string, DateTime?> { [GoogleHealthState.BackfillCursor] = DateTime.UtcNow.Date });
             await state.ClearAsync(DataSources.GoogleHealthConnector, ConnectorStateSlots.Resume | ConnectorStateSlots.Vendor);
@@ -594,8 +601,13 @@ public sealed class GoogleHealthReconciliationTests(GoogleHealthPostgresFixture 
         tenant.SetupGet(a => a.TenantId).Returns(() => db.TenantId);
         return new(
             Mock.Of<IHeartRateService>(), Mock.Of<IStepCountService>(), Mock.Of<IBodyWeightService>(),
-            Mock.Of<ISleepService>(), Transactions(db),
-            new SleepSessionRepository(db.AsFactory()), tenant.Object, TimeProvider.System,
+            Mock.Of<ISleepService>(), Mock.Of<IFluidIntakeService>(),
+            new GoogleHealthNutritionWriter(
+                Mock.Of<IConnectorFoodEntryRepository>(), Mock.Of<IConnectorFoodEntryService>(), Mock.Of<IMealMatchingService>(),
+                Mock.Of<ICarbIntakeRepository>(r => r.GetWrittenByAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<CancellationToken>()) == Task.FromResult<IReadOnlyList<CarbIntake>>(Array.Empty<CarbIntake>())), Mock.Of<ITreatmentFoodRepository>(), Mock.Of<ITenantOwnerResolver>(),
+                tenant.Object, new AuditContext(), TimeProvider.System, NullLogger<GoogleHealthNutritionWriter>.Instance),
+            Transactions(db),
+            new SleepSessionRepository(db.AsFactory(), time: TimeProvider.System), tenant.Object, TimeProvider.System,
             NullLogger<GoogleHealthReadingWriter>.Instance);
     }
 

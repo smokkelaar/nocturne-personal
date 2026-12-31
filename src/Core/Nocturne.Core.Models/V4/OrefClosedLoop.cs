@@ -12,13 +12,16 @@ namespace Nocturne.Core.Models.V4;
 /// a mode that is not listed is unknown, never closed. Taken from the <c>strings.xml</c> of AAPS's
 /// <c>core/ui</c> and <c>core/interfaces</c> modules at commit 9c8787bc00cd6c82cdd8bce87135f9073fd05c6f.
 /// Low glucose suspend is closed, as AAPS's own <c>RM.Mode.isClosedLoopOrLgs</c> counts it: the loop runs and
-/// doses within a lower limit. Super bolus pauses the loop, so it is not.
+/// doses within a lower limit. Super bolus pauses the loop, so it is not. Trio's <c>lowGlucoseSuspend</c> is
+/// closed for the same reason: the loop may lower or stop basal as its forecast calls for. Its
+/// <c>basalTesting</c> only suspends for a low, so it is open.
 /// </remarks>
 public static class OrefClosedLoop
 {
     public static IReadOnlyDictionary<string, bool> TrioDosingModes { get; } = new Dictionary<string, bool>(StringComparer.Ordinal)
     {
         ["closed"] = true,
+        ["lowGlucoseSuspend"] = true,
         ["open"] = false,
         ["basalTesting"] = false,
     };
@@ -320,17 +323,44 @@ public static class OrefClosedLoop
         "슈퍼 볼러스",
     ];
 
-    public static IReadOnlyDictionary<string, bool> AapsPumpStatuses { get; } = new[]
+    /// <summary>The mode each string of <see cref="AapsPumpStatuses"/> names.</summary>
+    public static IReadOnlyDictionary<string, AapsRunningMode> AapsRunningModes { get; } = new[]
     {
-        (Strings: ClosedLoop, Closed: true),
-        (Strings: LowGlucoseSuspend, Closed: true),
-        (Strings: OpenLoop, Closed: false),
-        (Strings: DisabledLoop, Closed: false),
-        (Strings: LoopSuspended, Closed: false),
-        (Strings: LoopSuspendedByDst, Closed: false),
-        (Strings: PumpSuspended, Closed: false),
-        (Strings: PumpDisconnected, Closed: false),
-        (Strings: SuperBolus, Closed: false),
-    }.SelectMany(mode => mode.Strings.Select(text => (text, mode.Closed)))
-        .ToDictionary(entry => entry.text, entry => entry.Closed, StringComparer.Ordinal);
+        (Strings: ClosedLoop, Mode: AapsRunningMode.ClosedLoop),
+        (Strings: LowGlucoseSuspend, Mode: AapsRunningMode.LowGlucoseSuspend),
+        (Strings: OpenLoop, Mode: AapsRunningMode.OpenLoop),
+        (Strings: DisabledLoop, Mode: AapsRunningMode.LoopStopped),
+        (Strings: LoopSuspended, Mode: AapsRunningMode.LoopStopped),
+        (Strings: LoopSuspendedByDst, Mode: AapsRunningMode.LoopStopped),
+        (Strings: PumpSuspended, Mode: AapsRunningMode.PumpSuspended),
+        (Strings: PumpDisconnected, Mode: AapsRunningMode.PumpDisconnected),
+        (Strings: SuperBolus, Mode: AapsRunningMode.LoopStopped),
+    }.SelectMany(mode => mode.Strings.Select(text => (text, mode.Mode)))
+        .ToDictionary(entry => entry.text, entry => entry.Mode, StringComparer.Ordinal);
+
+    public static IReadOnlyDictionary<string, bool> AapsPumpStatuses { get; } = AapsRunningModes.ToDictionary(
+        entry => entry.Key,
+        entry => entry.Value is AapsRunningMode.ClosedLoop or AapsRunningMode.LowGlucoseSuspend,
+        StringComparer.Ordinal);
+
+    /// <summary>The mode an AAPS <c>pump.status.status</c> names; null when it is not listed.</summary>
+    public static AapsRunningMode? AapsModeOf(string? status) =>
+        status is not null && AapsRunningModes.TryGetValue(status, out var mode) ? mode : null;
+}
+
+/// <summary>What an AAPS running mode says the loop and the pump do.</summary>
+public enum AapsRunningMode
+{
+    ClosedLoop,
+
+    LowGlucoseSuspend,
+
+    OpenLoop,
+
+    /// <summary>The loop is disabled, suspended or paused by a super bolus, while the pump delivers.</summary>
+    LoopStopped,
+
+    PumpSuspended,
+
+    PumpDisconnected,
 }

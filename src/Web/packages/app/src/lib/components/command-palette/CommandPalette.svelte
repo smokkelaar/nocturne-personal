@@ -1,11 +1,13 @@
 <script lang="ts">
   import * as Command from "#lib/components/ui/command/index.js";
   import { getRealtimeStore } from "#lib/stores/realtime-store.svelte.js";
+  import { statusPills } from "#lib/stores/status-pills.svelte.js";
   import { computeCommandScore } from "bits-ui";
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
   import { demoSubjectAccess } from "#lib/authorization/demo-subject.js";
+  import { navViewer, readOnlyMenu } from "#lib/navigation/app-navigation.svelte.js";
   import { satisfiesScope } from "#lib/authorization/scopes.js";
   import {
     glucoseChartLookback,
@@ -19,9 +21,11 @@
     paletteKeywordWords,
     paletteStatValues,
     groupMeta,
+    offeredReadOnly,
     type CommandPaletteItem,
     type CommandPaletteGroup,
   } from "./command-palette-items.svelte.js";
+  import { reportViewer } from "#lib/navigation/report-navigation.svelte.js";
   import {
     pinnedItemIds,
     recentItemIds,
@@ -35,10 +39,7 @@
 
   interface Props {
     open: boolean;
-    /**
-     * Whether the host resolves no tenant (the apex, or a reserved dashboard
-     * slug).
-     */
+    /** Whether the host resolves no tenant (the apex, or a reserved dashboard slug). */
     tenantless?: boolean;
   }
 
@@ -57,8 +58,7 @@
     const keptItem = visibleItems.find((item) => item.id === restoreHighlightTo);
     const kept =
       keptItem &&
-      (!searchValue ||
-        computeCommandScore(keptItem.label, searchValue, keptItem.keywords) > 0)
+      (!searchValue || computeCommandScore(keptItem.label, searchValue, keptItem.keywords) > 0)
         ? keptItem.label
         : undefined;
     if (!kept) restoreHighlightTo = null;
@@ -70,21 +70,31 @@
 
   const realtimeStore = getRealtimeStore();
 
+  const inReadOnlyMenu = $derived(
+    readOnlyMenu(
+      navViewer(
+        {
+          user: page.data.user ?? null,
+          isGuestSession: !!page.data.isGuestSession,
+          isPlatformAdmin: !!page.data.isPlatformAdmin,
+        },
+        page.data
+      )
+    )
+  );
+
   const visibleItems = $derived(
     paletteItemsFor(
       tenantless,
-      {
-        grantedScopes: page.data.effectivePermissions ?? [],
-        anonymous: !page.data.user,
-      },
+      reportViewer(page.data),
       paletteKeywordWords(),
-      paletteStatValues(realtimeStore)
+      paletteStatValues(realtimeStore, statusPills(realtimeStore, realtimeStore.nowMinute))
     ).filter(
       (item) =>
-        (!item.scope ||
-          satisfiesScope(page.data.effectivePermissions ?? [], item.scope)) &&
+        (!item.scope || satisfiesScope(page.data.effectivePermissions ?? [], item.scope)) &&
         (!item.platformAdmin || page.data.isPlatformAdmin) &&
-        !(item.needsTeamReads && !demoSubjectAccess(page.data).canReadTeams)
+        !(item.needsTeamReads && !demoSubjectAccess(page.data).canReadTeams) &&
+        (!inReadOnlyMenu || offeredReadOnly(item, inReadOnlyMenu))
     )
   );
 
@@ -106,10 +116,7 @@
   // Filter out pinned and recent items from main groups when they're shown separately
   const mainGroupItems = $derived.by(() => {
     if (!showPinnedRecent) return visibleItems;
-    const excludeIds = new Set([
-      ...pinnedItemIds.current,
-      ...recentItemIds.current,
-    ]);
+    const excludeIds = new Set([...pinnedItemIds.current, ...recentItemIds.current]);
     return visibleItems.filter((item) => !excludeIds.has(item.id));
   });
 
@@ -165,15 +172,15 @@
       }
       case "action-add-treatment":
         open = false;
-        goto(resolve('reports/treatments'));
+        goto(resolve("reports/treatments"));
         break;
       case "action-add-food":
         open = false;
-        goto(resolve('food'));
+        goto(resolve("food"));
         break;
       case "action-manual-sync":
         open = false;
-        goto(resolve('settings/connectors'));
+        goto(resolve("settings/connectors"));
         break;
     }
   }
@@ -241,11 +248,7 @@
       aria-label={pinned ? `Unpin ${item.label}` : `Pin ${item.label}`}
       onclick={() => togglePin(item.id)}
     >
-      <Star
-        class="size-3.5 {pinned
-          ? 'fill-current text-favorite'
-          : 'text-muted-foreground'}"
-      />
+      <Star class="size-3.5 {pinned ? 'fill-current text-favorite' : 'text-muted-foreground'}" />
     </Button>
   </div>
 {/snippet}

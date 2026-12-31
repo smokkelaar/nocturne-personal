@@ -2,6 +2,7 @@ import { isInternalOnlyApiPath } from "#lib/server/internal-only-api-paths.js";
 import { isCrossSiteFormRequest, isProxiedApiPath, isWebAppApiPath } from "#lib/server/csrf.js";
 import { randomUUID } from "#lib/utils/index.js";
 import { isRecord, nonEmptyString } from "#lib/utils/type-guards.js";
+import { fillHeadScripts } from "#lib/server/head-scripts.js";
 import { applySecurityHeaders, parseFrameAncestors } from "#lib/server/security-headers.js";
 import { MARKETING_URL, ALLOWED_FRAME_ANCESTORS } from "$app/env/private";
 import { PUBLIC_DEFAULT_LANGUAGE } from "$app/env/public";
@@ -9,28 +10,42 @@ import { building, dev } from "$app/env";
 import {
   getApiBaseUrl,
   createServerApiClient,
+  type ServerHttpClientOptions,
 } from "#lib/server/api-client-factory.js";
 import { signInAddressForRequest } from "#lib/server/request-sign-in.js";
-import { isApiOutage } from "#lib/server/api-outage.js";
+import { unexpectedError } from "#lib/api/remote-messages.svelte.js";
+import { answerUnauthorizedCommand, answerUnauthorizedQuery } from "#lib/server/unauthorized.js";
+import { isApiOutage } from "#lib/api/api-outage.js";
 import { forgetSession, getCachedSession, sessionCacheKey } from "#lib/server/session-cache.js";
+import { applyGrant } from "#lib/server/resolve-permissions.js";
 import { authenticateGuestSession } from "#lib/server/guest-session-auth.js";
 import { mintDemoSession } from "#lib/server/demo-session.js";
-import { sequence, type Handle, type HandleServerError, type ServerInit } from "@sveltejs/kit/hooks";
+import {
+  sequence,
+  type Handle,
+  type HandleFetch,
+  type HandleServerError,
+  type ServerInit,
+} from "@sveltejs/kit/hooks";
+import type { SessionInfo } from "@nocturne/api-client";
 import type { AuthUser } from "./app.d";
-import { AUTH_COOKIE_NAMES } from "#lib/config/auth-cookies.js";
+import { AUTH_COOKIE_NAMES, readPendingIdentityLink } from "#lib/config/auth-cookies.js";
 import { buildProxyHeaders, buildProxyResponseHeaders } from "#lib/server/api-proxy-headers.js";
-import { clientAddressHeaders } from "#lib/server/client-address.js";
+import { CLIENT_IP_HEADER, clientAddressHeaders } from "#lib/server/client-address.js";
+import { INSTANCE_KEY_HEADER } from "#lib/server/instance-key.js";
 
 import {
   getOriginalProto,
   getEffectiveHost,
   getOriginalHost,
-  isShareHost
+  isShareHost,
+  setupSlugToPrepend,
+  withSetupSlug,
 } from "#lib/server/request-host.js";
 import { isWrappedHost } from "#lib/wrapped-host.js";
 import { WRAPPED_HOST_ATTRIBUTE } from "#lib/wrapped-host-document.js";
 import { wrappedHostAllows } from "#lib/server/wrapped-host-gate.js";
-import { redactCapabilityUrl } from "#lib/server/telemetry-redaction.js";
+import { redactCapabilityText, redactCapabilityUrl } from "#lib/server/telemetry-redaction.js";
 
 import {
   STATIC_ASSET_PREFIXES,
@@ -38,17 +53,16 @@ import {
   statusProbeRedirect,
 } from "#lib/server/public-routes.js";
 import { SHARE_UNAVAILABLE_PATH } from "#lib/share-host.js";
-import {
-  installRequestScopedBitsIdCounter,
-  withFreshBitsIdCounter,
-} from "#lib/server/bits-id.js";
-import { runWithLocale, loadLocales } from 'wuchale/load-utils/server';
-import * as main from '../../../locales/main.loader.server.svelte.js'
-import * as js from '../../../locales/js.loader.server.js'
-import { locales } from '../../../locales/data.js'
-import supportedLocales from '../../../supportedLocales.json';
+import { installRequestScopedBitsIdCounter, withFreshBitsIdCounter } from "#lib/server/bits-id.js";
+import { runWithLocale, loadLocales } from "wuchale/load-utils/server";
+import * as main from "@nocturne/translations/main.loader.server.svelte.js";
+import * as js from "@nocturne/translations/js.loader.server.js";
+import { locales } from "@nocturne/translations/data.js";
+import supportedLocales from "@nocturne/locales";
 import { renderRootClasses } from "#lib/server/root-class-html.js";
-import { dropModulepreloads } from "#lib/server/link-header.js";
+import { earlyHintsLink } from "#lib/server/link-header.js";
+import { catalogPreload } from "#lib/server/locale-catalog.js";
+import { preloadsAfterContent } from "#lib/server/preload-order.js";
 import { LANGUAGE_COOKIE_NAME, resolveLanguage } from "#lib/stores/appearance-store.svelte.js";
 
 // Await so no request can render before catalogs are registered: a lookup
@@ -62,9 +76,53 @@ if (dev) {
   process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
 }
 
+/** Shown for an error thrown before the request has a language. */
+// @wc-ignore
+const UNEXPECTED_ERROR = "Nocturne could not do this. Try again.";
+
 /**
- * Auth handler - extracts session from cookies and validates with API
+ * How long the access token must still live once a page's session check is done. A page can send
+ * reads after its response is made, when a rotation's cookies no longer reach the browser and the
+ * token family would go on without it. The API judges the token as a read starts, so this has to
+ * cover the time to the last start, not to the last answer. A browser that never gets the renewed
+ * cookies presents the old refresh token once its access token ends, and the API redeems it again.
  */
+const PAGE_TOKEN_LIFE_MS = 20_000;
+
+/** Whether the request's reads may still run after its response is made: only a document streams. */
+function mayOutliveResponse(event: Parameters<Handle>[0]["event"]): boolean {
+  return (
+    event.request.method === "GET" &&
+    !event.isRemoteRequest &&
+    !event.isDataRequest &&
+    !isProxiedApiPath(event.url.pathname) &&
+    !event.locals.mintedSession
+  );
+}
+
+function endsDuringPage(session: SessionInfo): boolean {
+  if (!session.isAuthenticated || session.isPlatformAccessGrant || !session.expiresAt) return false;
+  return new Date(session.expiresAt).getTime() - Date.now() < PAGE_TOKEN_LIFE_MS;
+}
+
+/**
+ * Has the API rotate the session now, by presenting the refresh token alone. Null when it does not:
+ * the access token the page came with is still good.
+ */
+async function renewSession(
+  apiBaseUrl: string,
+  options: ServerHttpClientOptions
+): Promise<SessionInfo | null> {
+  try {
+    const renewed = await createServerApiClient(apiBaseUrl, fetch, options).oidc.getSession();
+    return renewed.isAuthenticated ? renewed : null;
+  } catch (error) {
+    console.error("Failed to renew the session ahead of a page:", error);
+    return null;
+  }
+}
+
+/** Auth handler - extracts session from cookies and validates with API */
 const authHandle: Handle = async ({ event, resolve }) => {
   // Initialize auth state as unauthenticated
   event.locals.user = null;
@@ -115,11 +173,26 @@ const authHandle: Handle = async ({ event, resolve }) => {
     // performed by the API (via SessionCookieHandler auto-refresh) back to
     // the browser, so rotated refresh tokens don't silently disappear.
     const platformAccessToken = event.cookies.get(AUTH_COOKIE_NAMES.platformAccess);
-    const forwardedHost = getEffectiveHost(event.request, event.cookies);
-    const authExtraHeaders: Record<string, string> = { "X-Forwarded-Proto": getOriginalProto(event.request) };
+    const forwardedHost = getEffectiveHost(event.locals);
+    const authExtraHeaders: Record<string, string> = {
+      "X-Forwarded-Proto": getOriginalProto(event.request),
+    };
     if (forwardedHost) authExtraHeaders["X-Forwarded-Host"] = forwardedHost;
-    sessionKey = sessionCacheKey([accessToken, refreshToken, platformAccessToken, forwardedHost, authExtraHeaders["X-Forwarded-Proto"]]);
-    const session = await getCachedSession(
+    sessionKey = sessionCacheKey([
+      accessToken,
+      refreshToken,
+      platformAccessToken,
+      forwardedHost,
+      authExtraHeaders["X-Forwarded-Proto"],
+    ]);
+    const sessionClient: ServerHttpClientOptions = {
+      refreshToken,
+      platformAccessToken,
+      extraHeaders: authExtraHeaders,
+      responseCookies: event.cookies,
+      rawSetCookies: event.locals.rawSetCookies,
+    };
+    let session = await getCachedSession(
       sessionKey,
       async () => {
         let cacheable = true;
@@ -130,16 +203,15 @@ const authHandle: Handle = async ({ event, resolve }) => {
         };
         const apiClient = createServerApiClient(apiBaseUrl, observingFetch, {
           accessToken,
-          refreshToken,
-          platformAccessToken,
-          extraHeaders: authExtraHeaders,
-          responseCookies: event.cookies,
-          rawSetCookies: event.locals.rawSetCookies,
+          ...sessionClient,
         });
         return { session: await apiClient.oidc.getSession(), cacheable };
       },
       { fresh: mayWrite }
     );
+    if (refreshToken && mayOutliveResponse(event) && endsDuringPage(session)) {
+      session = (await renewSession(apiBaseUrl, sessionClient)) ?? session;
+    }
 
     if (session?.isAuthenticated && session.subjectId) {
       const user: AuthUser = {
@@ -160,17 +232,14 @@ const authHandle: Handle = async ({ event, resolve }) => {
       event.locals.isPlatformAdmin = session.isPlatformAdmin ?? false;
       event.locals.isPlatformAccessGrant = session.isPlatformAccessGrant ?? false;
       event.locals.isHandedOffSession = session.isHandedOff ?? false;
+      // A person with a session of their own goes to sign in once it ends, not to the guest link.
+      if (event.cookies.get(AUTH_COOKIE_NAMES.guestLinkMarker) !== undefined) {
+        event.cookies.delete(AUTH_COOKIE_NAMES.guestLinkMarker, { path: "/" });
+      }
 
       // Effective permissions (granted scopes and history window) for the current tenant. Absent
       // where the permissions endpoint would refuse the caller, which leaves them defaulting empty.
-      const grant = session.grant;
-      if (grant) {
-        event.locals.effectivePermissions = grant.scopes ?? [];
-        event.locals.limitTo24Hours = grant.limitTo24Hours ?? false;
-        event.locals.refusedAsDemoSubject = grant.refusedAsDemoSubject ?? false;
-        event.locals.refusedStaffWritesAsDemoSubject = grant.refusedStaffWritesAsDemoSubject ?? false;
-        event.locals.demoPersona = grant.demoPersona ?? null;
-      }
+      applyGrant(event.locals, session.grant);
     }
   } catch (error) {
     // Log but don't fail the request - user will be treated as unauthenticated
@@ -190,8 +259,9 @@ const authHandle: Handle = async ({ event, resolve }) => {
  * Status bodies of the hosts whose probe last answered ready (`READY_STATUS`), with when each
  * answer expires. Only a ready body is remembered: a host entering setup or recovery is redirected
  * at most READY_TTL_MS late, while the API keeps refusing its data calls meanwhile; a host that is
- * not ready, including one answering "setup_required" or "error", is probed every request. The body depends only on the host (the API resolves the tenant from it and caches
- * the document per tenant), so a hit also answers getRequestStatus for any caller.
+ * not ready, including one answering "setup_required" or "error", is probed every request. The body
+ * depends only on the host (the API resolves the tenant from it and caches the document per
+ * tenant), so a hit also answers getRequestStatus for any caller.
  */
 const readyStatus = new Map<string, { body: App.TenantStatus; until: number }>();
 const READY_TTL_MS = 10_000;
@@ -216,11 +286,45 @@ function cacheReadyStatus(host: string | null, body: App.TenantStatus): void {
 /**
  * Static assets, the pages that ARE the setup/recovery/auth/share-unavailable/tenant-inactive
  * destinations (probing those would cause infinite redirect loops), and external webhook/bot
- * endpoints that must respond regardless of setup state — third-party services like Discord
- * cannot follow HTML redirects and will treat any non-2xx as a hard failure.
+ * endpoints that must respond regardless of setup state — third-party services like Discord cannot
+ * follow HTML redirects and will treat any non-2xx as a hard failure.
  */
 function skipsStatusProbe(pathname: string): boolean {
-  return STATIC_ASSET_PREFIXES.some((p) => pathname.startsWith(p)) || pathname.startsWith(SHARE_UNAVAILABLE_PATH) || pathname.startsWith(TENANT_INACTIVE_PATH) || pathname.startsWith("/setup") || pathname.startsWith("/auth") || isWebAppApiPath(pathname);
+  return (
+    STATIC_ASSET_PREFIXES.some((p) => pathname.startsWith(p)) ||
+    pathname.startsWith(SHARE_UNAVAILABLE_PATH) ||
+    pathname.startsWith(TENANT_INACTIVE_PATH) ||
+    pathname.startsWith("/setup") ||
+    pathname.startsWith("/auth") ||
+    isWebAppApiPath(pathname)
+  );
+}
+
+/**
+ * Asks the API for `host`'s status and remembers a ready answer (cacheReadyStatus).
+ *
+ * Deliberately NO instance key here: a valid instance-key request bypasses the API's setup/recovery
+ * gate (TenantSetupMiddleware), so a privileged probe always sees 200 and can never detect
+ * setup_required/recovery_mode, leaving the authenticated page load to run and 503 instead of
+ * redirecting to /setup. Asking as an unprivileged visitor makes this gate observe the same 503 a
+ * real user gets. No session either: the body does not vary by caller, and a credentialed call
+ * could rotate the refresh token alongside authHandle's.
+ */
+async function fetchStatus(
+  apiBaseUrl: string,
+  host: string | null,
+  proto: string
+): Promise<App.StatusProbe> {
+  try {
+    const headers: Record<string, string> = { "X-Forwarded-Proto": proto };
+    if (host) headers["X-Forwarded-Host"] = host;
+    const apiClient = createServerApiClient(apiBaseUrl, fetch, { extraHeaders: headers });
+    const body = await apiClient.status.getStatus();
+    if (body.status === READY_STATUS) cacheReadyStatus(host, body);
+    return { ok: true, body };
+  } catch (error) {
+    return { ok: false, error };
+  }
 }
 
 /**
@@ -236,37 +340,43 @@ const statusProbeHandle: Handle = async ({ event, resolve }) => {
     return resolve(event);
   }
 
-  const probeHost = getEffectiveHost(event.request, event.cookies);
+  const probeHost = getEffectiveHost(event.locals);
   const cached = cachedReadyStatus(probeHost);
   if (cached) {
     event.locals.statusPromise = Promise.resolve(cached);
     return resolve(event);
   }
 
-  const probe = (async (): Promise<App.StatusProbe> => {
-    try {
-      const probeHeaders: Record<string, string> = { "X-Forwarded-Proto": getOriginalProto(event.request) };
-      if (probeHost) probeHeaders["X-Forwarded-Host"] = probeHost;
-      // Deliberately NO instance key here: a valid instance-key request bypasses the
-      // API's setup/recovery gate (TenantSetupMiddleware), so a privileged probe always
-      // sees 200 and can never detect setup_required/recovery_mode — leaving the
-      // authenticated page load to run and 503 instead of redirecting to /setup. Probing
-      // as an unprivileged visitor makes this gate observe the same 503 a real user gets.
-      // No session either: the body does not vary by caller, and a credentialed call could
-      // rotate the refresh token alongside authHandle's.
-      const apiClient = createServerApiClient(apiBaseUrl, fetch, {
-        extraHeaders: probeHeaders,
-      });
-      const body = await apiClient.status.getStatus();
-      if (body.status === READY_STATUS) cacheReadyStatus(probeHost, body);
-      return { ok: true, body };
-    } catch (error) {
-      return { ok: false, error };
-    }
-  })();
-
+  const probe = fetchStatus(apiBaseUrl, probeHost, getOriginalProto(event.request));
   event.locals.statusProbe = probe;
-  event.locals.statusPromise = probe.then((result) => result.ok ? result.body : null);
+  event.locals.statusPromise = probe.then((result) => (result.ok ? result.body : null));
+  return resolve(event);
+};
+
+/**
+ * The tenant the API resolves on `host` itself (its status's `tenantSlug`): null or undefined when
+ * it resolves none, or when its status cannot be read.
+ */
+async function hostTenantSlug(host: string, request: Request): Promise<string | null | undefined> {
+  const cached = cachedReadyStatus(host);
+  if (cached) return cached.tenantSlug;
+  const apiBaseUrl = getApiBaseUrl();
+  // Stryker disable next-line ConditionalExpression: its false variant is equivalent (without a base URL the status call fails into the same null); the true variant fails the single-site test, but Stryker cannot waive one variant alone
+  if (!apiBaseUrl) return null;
+  const answer = await fetchStatus(apiBaseUrl, host, getOriginalProto(request));
+  return answer.ok ? answer.body.tenantSlug : null;
+}
+
+/**
+ * Resolves the host every API call of this request names (locals.effectiveHost). Only a request
+ * carrying the setup cookie asks the API anything here: its own host's status, to see whether that
+ * host already resolves the setup tenant (withSetupSlug).
+ */
+const setupHostHandle: Handle = async ({ event, resolve }) => {
+  const host = getOriginalHost(event.request);
+  const slug = setupSlugToPrepend(host, event.cookies);
+  event.locals.effectiveHost =
+    host && slug ? withSetupSlug(host, slug, await hostTenantSlug(host, event.request)) : host;
   return resolve(event);
 };
 
@@ -322,8 +432,9 @@ const readinessHandle: Handle = async ({ event, resolve }) => {
   return resolve(event);
 };
 
-// This proxy is the only route from the edge to the API (the gateway sends /api/{**catch-all}
-// here), so refusing a path here makes it internal-network-only. See internal-only-api-paths.
+// This proxy is the only route from the edge to /api/v4 (the gateway sends /api/{**catch-all} here, less
+// /api/v1 to /api/v3 without a cookie, which go to the API directly), so refusing a path of it here makes
+// it internal-network-only. See internal-only-api-paths.
 
 // Proxy handler for /api requests
 const proxyHandle: Handle = async ({ event, resolve }) => {
@@ -344,7 +455,7 @@ const proxyHandle: Handle = async ({ event, resolve }) => {
 
     const headers = buildProxyHeaders({
       requestHeaders: event.request.headers,
-      effectiveHost: getEffectiveHost(event.request, event.cookies),
+      effectiveHost: getEffectiveHost(event.locals),
       proto: getOriginalProto(event.request),
       isShareHost: event.locals.isShareHost,
       isWrappedHost: event.locals.isWrappedHost,
@@ -354,9 +465,10 @@ const proxyHandle: Handle = async ({ event, resolve }) => {
     const proxyResponse = await fetch(targetUrl.toString(), {
       method: event.request.method,
       headers,
-      body: event.request.method !== "GET" && event.request.method !== "HEAD"
-        ? await event.request.arrayBuffer()
-        : undefined,
+      body:
+        event.request.method !== "GET" && event.request.method !== "HEAD"
+          ? await event.request.arrayBuffer()
+          : undefined,
       redirect: "manual",
     });
 
@@ -390,10 +502,21 @@ const apiClientHandle: Handle = async ({ event, resolve }) => {
   const refreshToken = onShareHost
     ? undefined
     : (minted?.refreshToken ?? event.cookies.get(AUTH_COOKIE_NAMES.refreshToken));
-  const guestSessionToken = onShareHost ? undefined : event.cookies.get(AUTH_COOKIE_NAMES.guestSession);
-  const platformAccessToken = onShareHost ? undefined : event.cookies.get(AUTH_COOKIE_NAMES.platformAccess);
-  const recoverySessionToken = onShareHost ? undefined : event.cookies.get(AUTH_COOKIE_NAMES.recoverySession);
-  const trustedDeviceToken = onShareHost ? undefined : event.cookies.get(AUTH_COOKIE_NAMES.trustedDevice);
+  const guestSessionToken = onShareHost
+    ? undefined
+    : event.cookies.get(AUTH_COOKIE_NAMES.guestSession);
+  const platformAccessToken = onShareHost
+    ? undefined
+    : event.cookies.get(AUTH_COOKIE_NAMES.platformAccess);
+  const recoverySessionToken = onShareHost
+    ? undefined
+    : event.cookies.get(AUTH_COOKIE_NAMES.recoverySession);
+  const trustedDeviceToken = onShareHost
+    ? undefined
+    : event.cookies.get(AUTH_COOKIE_NAMES.trustedDevice);
+  const pendingIdentityLink = onShareHost
+    ? undefined
+    : readPendingIdentityLink(event.cookies, getOriginalProto(event.request));
 
   const extraHeaders: Record<string, string> = {
     "X-Forwarded-Proto": getOriginalProto(event.request),
@@ -401,10 +524,15 @@ const apiClientHandle: Handle = async ({ event, resolve }) => {
   };
 
   // Forward the original Host for tenant resolution behind reverse proxies.
-  const effectiveHost = getEffectiveHost(event.request, event.cookies);
+  const effectiveHost = getEffectiveHost(event.locals);
   if (effectiveHost) {
     extraHeaders["X-Forwarded-Host"] = effectiveHost;
   }
+
+  // SvelteKit's fetch names `event.url.origin` when no origin is given, which behind the Vite dev
+  // server is an internal address. The API compares the origin with the forwarded host and scheme.
+  const browserOrigin = event.request.headers.get("origin");
+  if (browserOrigin) extraHeaders["Origin"] = browserOrigin;
 
   // Create API client with SvelteKit's fetch, auth headers, and both tokens.
   // `responseCookies` lets any token rotation performed by the backend's
@@ -423,6 +551,7 @@ const apiClientHandle: Handle = async ({ event, resolve }) => {
     platformAccessToken,
     recoverySessionToken,
     trustedDeviceToken,
+    pendingIdentityLink,
     extraHeaders,
     responseCookies: event.cookies,
     rawSetCookies: event.locals.rawSetCookies,
@@ -430,6 +559,26 @@ const apiClientHandle: Handle = async ({ event, resolve }) => {
   });
 
   return resolve(event);
+};
+
+/**
+ * Names the browser on every API request made with the event's fetch, so one that does not go
+ * through `locals.apiClient` counts for the person who asked. A call with the instance key is the
+ * web app's own.
+ */
+export const handleFetch: HandleFetch = ({ event, request, fetch }) => {
+  const apiBaseUrl = getApiBaseUrl();
+  if (
+    apiBaseUrl &&
+    new URL(request.url).origin === new URL(apiBaseUrl).origin &&
+    !request.headers.has(CLIENT_IP_HEADER) &&
+    !request.headers.has(INSTANCE_KEY_HEADER)
+  ) {
+    for (const [name, value] of Object.entries(clientAddressHeaders(event))) {
+      request.headers.set(name, value);
+    }
+  }
+  return fetch(request);
 };
 
 /** Runs once at server start, before the first request. Nothing here may delay that request. */
@@ -440,7 +589,9 @@ export const init: ServerInit = () => {
     .catch((err: unknown) => console.warn("[bot] could not load the bot to start it:", err));
   import("#lib/server/bot/state-upkeep.js")
     .then((upkeep) => upkeep.startBotStateUpkeep())
-    .catch((err: unknown) => console.warn("[bot] could not load the bot to keep its state tidy:", err));
+    .catch((err: unknown) =>
+      console.warn("[bot] could not load the bot to keep its state tidy:", err)
+    );
 };
 
 export const handleError: HandleServerError = async ({ kind, error, event }) => {
@@ -449,16 +600,17 @@ export const handleError: HandleServerError = async ({ kind, error, event }) => 
   if (kind === "app" || kind === "validation") return;
 
   const errorId = randomUUID();
-  console.error(`Error ID: ${errorId}`, error);
-  console.log(
-    `Error occurred during request: ${event.request.method} ${event.request.url}`
-  );
+  // SvelteKit's own message names the path.
+  const logged = kind === "framework" ? redactCapabilityText(error.message) : error;
+  console.error(`Error ID: ${errorId}`, logged);
+  const { method, url } = event.request;
+  console.log(`Error occurred during request: ${method} ${redactCapabilityUrl(url) ?? url}`);
 
   // SvelteKit's own errors (a 404, a 405) carry a message meant for the page.
   if (kind === "framework") return { message: error.message, errorId };
 
   // Extract meaningful error message
-  let message = "An unexpected error occurred";
+  let message: string | undefined;
   let details: string | undefined;
 
   if (error instanceof Error) {
@@ -480,16 +632,15 @@ export const handleError: HandleServerError = async ({ kind, error, event }) => 
     message = error;
   }
 
+  // Outside the `locale` handle there is no catalogue, and every text is then empty.
   return {
-    message,
+    message: message ?? (unexpectedError() || UNEXPECTED_ERROR),
     details,
     errorId,
   };
 };
 
-/**
- * Parse Accept-Language header and find the best matching supported locale
- */
+/** Parse Accept-Language header and find the best matching supported locale */
 function parseAcceptLanguage(header: string | null, supported: Set<string>): string | null {
   if (!header) return null;
 
@@ -517,6 +668,7 @@ function parseAcceptLanguage(header: string | null, supported: Set<string>): str
 
 /**
  * Resolve locale using priority cascade:
+ *
  * 1. Query param override (?locale=fr)
  * 2. Cookie (nocturne-language) - synced from client localStorage
  * 3. User's backend preference (if authenticated)
@@ -568,26 +720,24 @@ function resolveLocale(event: Parameters<Handle>[0]["event"]): string {
 export const locale: Handle = async ({ event, resolve }) => {
   const locale = resolveLocale(event);
   return await runWithLocale(locale, () => resolve(event));
-}
+};
 
 installRequestScopedBitsIdCounter();
 
 // Each SSR request counts bits-ui element IDs from 0, as the client does, without
 // its reset disturbing a render already in flight on another request.
-const resetBitsId: Handle = ({ event, resolve }) =>
-  withFreshBitsIdCounter(() => resolve(event));
+const resetBitsId: Handle = ({ event, resolve }) => withFreshBitsIdCounter(() => resolve(event));
 
 /**
  * Per-request facts every later handler shares, established before any of them run.
  *
  * The share-host classification is one of them: the auth handler, the /api proxy, and the API
- * client each have to stay credential-free there (see authHandle), and three separate readings
- * of the same host are three chances to drift.
+ * client each have to stay credential-free there (see authHandle), and three separate readings of
+ * the same host are three chances to drift.
  *
- * It also drains the raw Set-Cookie sink on the way out; see
- * propagateAuthCookies. The wrapped host sets no cookie at all, so there every
- * cookie is dropped instead. And it takes the credential of a capability link
- * out of SvelteKit's root trace span (see telemetry-redaction).
+ * It also drains the raw Set-Cookie sink on the way out; see propagateAuthCookies. The wrapped host
+ * sets no cookie at all, so there every cookie is dropped instead. And it takes the credential of a
+ * capability link out of SvelteKit's root trace span (see telemetry-redaction).
  */
 const requestContextHandle: Handle = async ({ event, resolve }) => {
   const host = getOriginalHost(event.request);
@@ -596,6 +746,8 @@ const requestContextHandle: Handle = async ({ event, resolve }) => {
   event.locals.isAnonymousHost = event.locals.isShareHost || event.locals.isWrappedHost;
   event.locals.rawSetCookies = [];
   event.locals.signInAddress = () => signInAddressForRequest(event);
+  event.locals.answerUnauthorizedQuery = () => answerUnauthorizedQuery(event.locals);
+  event.locals.answerUnauthorizedCommand = () => answerUnauthorizedCommand(event.locals);
   const tracedUrl = redactCapabilityUrl(event.url.href);
   if (tracedUrl !== undefined) event.tracing?.root?.setAttribute("http.url", tracedUrl);
 
@@ -626,37 +778,52 @@ const securityHeadersHandle: Handle = async ({ event, resolve }) => {
 
 const NO_COOKIES = { get: () => undefined };
 
-/** Marks the document as the wrapped host's for code that runs before any layout data (isWrappedHostDocument). */
+/**
+ * Marks the document as the wrapped host's for code that runs before any layout data
+ * (isWrappedHostDocument).
+ */
 function markWrappedHostDocument(html: string): string {
   return html.replace("<html ", `<html ${WRAPPED_HOST_ATTRIBUTE} `);
 }
 
-// The head keeps its modulepreload tags; only the header is trimmed, so Early Hints carry CSS and fonts.
 const rootClassHandle: Handle = async ({ event, resolve }) => {
   // The wrapped host renders the default look for every viewer; see resolveLocale.
   const cookies = event.locals.isWrappedHost ? NO_COOKIES : event.cookies;
   let marked = !event.locals.isWrappedHost;
+  let link = "";
+  // The language the root layout's load picks in the browser, which has no Accept-Language and does
+  // not read PUBLIC_DEFAULT_LANGUAGE, so it can differ from the one the page is rendered in.
+  const catalog = () =>
+    catalogPreload(
+      resolveLanguage(
+        event.url.searchParams.get("locale"),
+        event.locals.user?.preferredLanguage,
+        cookies.get(LANGUAGE_COOKIE_NAME)
+      )
+    );
   const response = await resolve(event, {
+    // Every page's text is in this font, and the browser asks for a font only after the CSS.
+    preload: ({ type, path }) => type === "js" || (type === "font" && path.includes("cabin-latin")),
     transformPageChunk: ({ html }) => {
-      const rendered = renderRootClasses(html, cookies, event.locals);
+      link ||= earlyHintsLink(html, event.url);
+      const rendered = renderRootClasses(
+        preloadsAfterContent(fillHeadScripts(html, event.locals), catalog()),
+        cookies,
+        event.locals
+      );
       if (marked || !rendered.includes("<html ")) return rendered;
       marked = true;
       return markWrappedHostDocument(rendered);
     },
   });
-  const link = response.headers.get("link");
-  if (link === null) return response;
-  const trimmed = dropModulepreloads(link);
-  if (trimmed === "") response.headers.delete("link");
-  else response.headers.set("link", trimmed);
+  if (link !== "") response.headers.set("link", link);
   return response;
 };
 
 /**
- * Liveness probe for the Aspire health check. Answers before any auth or
- * session work: probes carry no cookies and no forwarded tenant host, so
- * letting them fall through to the app would auto-login (dev) and render the
- * full dashboard SSR on every probe.
+ * Liveness probe for the Aspire health check. Answers before any auth or session work: probes carry
+ * no cookies and no forwarded tenant host, so letting them fall through to the app would auto-login
+ * (dev) and render the full dashboard SSR on every probe.
  */
 const healthHandle: Handle = async ({ event, resolve }) => {
   if (event.url.pathname === "/health") {
@@ -691,8 +858,25 @@ const csrfHandle: Handle = async ({ event, resolve }) => {
 // requestContextHandle comes first of the request-serving handlers: everything after it reads
 // the facts it establishes.
 //
+// setupHostHandle runs ahead of every handler that calls the API, since each names its host.
+//
 // proxyHandle runs ahead of the status probe, authHandle and readinessHandle. A proxied call reads
 // none of the locals they set and the API authenticates it and answers its setup/recovery state
 // itself, so running them first cost every browser /api call three serial API round-trips, and let
 // a session refresh in authHandle rotate the refresh token the proxy then forwarded stale.
-export const handle: Handle = sequence(healthHandle, requestContextHandle, securityHeadersHandle, wrappedHostHandle, csrfHandle, proxyHandle, resetBitsId, rootClassHandle, statusProbeHandle, authHandle, readinessHandle, apiClientHandle, locale);
+export const handle: Handle = sequence(
+  healthHandle,
+  requestContextHandle,
+  securityHeadersHandle,
+  wrappedHostHandle,
+  csrfHandle,
+  setupHostHandle,
+  proxyHandle,
+  resetBitsId,
+  rootClassHandle,
+  statusProbeHandle,
+  authHandle,
+  readinessHandle,
+  apiClientHandle,
+  locale
+);

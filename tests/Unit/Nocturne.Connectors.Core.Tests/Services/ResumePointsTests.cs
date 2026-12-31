@@ -28,8 +28,8 @@ public class ResumePointsTests
             new ConnectorServerResolver<TestConfig>(null, null, null),
             NullLogger<ProbeConnector>.Instance,
             new RecordingRetryDelayStrategy(),
-            publisher,
-            new FakeTimeProvider(Now))
+            new FakeTimeProvider(Now),
+            publisher)
     {
         public Dictionary<ResumeFamily, DateTime?> Starts { get; } = [];
         public Dictionary<ResumeFamily, DateTime?> Points { get; } = [];
@@ -117,6 +117,62 @@ public class ResumePointsTests
         probe.Starts[ResumeFamily.Glucose].Should().Be(glucose.AddMinutes(-5));
         probe.Starts[ResumeFamily.Treatments].Should().Be(treatments.AddMinutes(-5),
             "a family resumes from its own records, not from where glucose resumes");
+    }
+
+    [Fact]
+    public async Task ScheduledRun_WithEveryTreatmentMovedByAPerson_StartsAtTheEstimateAndNotAtTheInitialFloor()
+    {
+        var moved = Now.UtcDateTime.AddDays(-2);
+        var publisher = Publisher();
+        publisher.Setup(p => p.Treatments.GetMovedTreatmentPointAsync(null, "probe-connector", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(moved);
+        var probe = new ProbeConnector(publisher.Object) { Families = [ResumeFamily.Treatments] };
+
+        await probe.SyncDataAsync(new TestConfig(), CancellationToken.None);
+
+        probe.Starts[ResumeFamily.Treatments].Should().Be(moved.AddMinutes(-5));
+    }
+
+    /// <summary>
+    ///     How far the crawls reached beats an estimate, so the run has to know that a point is one, also
+    ///     when the store takes a moment to answer.
+    /// </summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task ScheduledRun_KnowsWhetherATreatmentPointIsAnEstimate(bool someNotMoved, bool estimate)
+    {
+        var publisher = Publisher(treatments: someNotMoved ? Now.UtcDateTime.AddDays(-3) : null);
+        publisher.Setup(p => p.Treatments.GetMovedTreatmentPointAsync(null, "probe-connector", It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                await Task.Delay(50);
+                return Now.UtcDateTime.AddDays(-2);
+            });
+        bool? isEstimate = null;
+        var probe = new ProbeConnector(publisher.Object)
+        {
+            Families = [ResumeFamily.Treatments],
+            Body = request => isEstimate = request.Resume.IsEstimate(ResumeFamily.Treatments),
+        };
+
+        await probe.SyncDataAsync(new TestConfig(), CancellationToken.None);
+
+        isEstimate.Should().Be(estimate);
+    }
+
+    [Fact]
+    public async Task ScheduledRun_WithATreatmentNobodyMoved_StartsAtItWhateverTheEstimate()
+    {
+        var stored = Now.UtcDateTime.AddDays(-3);
+        var publisher = Publisher(treatments: stored);
+        publisher.Setup(p => p.Treatments.GetMovedTreatmentPointAsync(null, "probe-connector", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Now.UtcDateTime.AddDays(-2));
+        var probe = new ProbeConnector(publisher.Object) { Families = [ResumeFamily.Treatments] };
+
+        await probe.SyncDataAsync(new TestConfig(), CancellationToken.None);
+
+        probe.Starts[ResumeFamily.Treatments].Should().Be(stored.AddMinutes(-5));
     }
 
     /// <summary>

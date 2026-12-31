@@ -23,8 +23,13 @@ namespace Nocturne.Infrastructure.Data.Tests.Migrations;
 /// rule; building the index with <see cref="ConcurrentIndexBuilder.BuildUnique"/> and attaching it
 /// with <c>ADD CONSTRAINT … USING INDEX</c> passes.
 /// </para>
+/// <para>
+/// It does not see an unnamed <c>CREATE INDEX ON …</c>, SQL that <c>Up</c> takes from outside its own
+/// body, or the constraints <see cref="MigrationSourceFiles.KeyConstraintsIn"/> misses.
+/// </para>
 /// </summary>
 [Trait("Category", "Unit")]
+[Trait("Category", "Guard")]
 public class ConcurrentIndexBuildGuardTests
 {
     [Fact]

@@ -4,7 +4,8 @@
   import OperatorToggle from "./OperatorToggle.svelte";
   import RuleBuilderRow from "./RuleBuilderRow.svelte";
   import RuleBuilderAddPicker from "./RuleBuilderAddPicker.svelte";
-  import { addGroup, addLeaf } from "./ruleTree";
+  import { addGroup, addLeaf, suggestAlertStates } from "./ruleTree";
+  import ForecastOffWarning from "./ForecastOffWarning.svelte";
   import type { LeafKind } from "./factCatalog";
   import { drag } from "./dragState.svelte";
   import { sendRow, receiveRow } from "./transitions";
@@ -17,14 +18,24 @@
   }
 
   interface Props {
-    /** Composite-rooted condition tree. The root MUST be a composite — call
-     *  `ensureCompositeRoot` from types.ts before mounting if unsure. */
+    /**
+     * Composite-rooted condition tree. The root MUST be a composite — call `ensureCompositeRoot`
+     * from types.ts before mounting if unsure.
+     */
     node: ConditionNode;
     availableRules?: AvailableRule[];
-    /** When true, suppress the lead-in (used by recursive nested groups so
-     *  only the outermost shows it). */
+    /**
+     * When true, suppress the lead-in (used by recursive nested groups so only the outermost shows
+     * it).
+     */
     nested?: boolean;
     purpose?: RulePurpose;
+    /** This group is inside "for at least", which refuses a clear margin. */
+    underSustained?: boolean;
+    /** This group is under an odd number of NOTs. */
+    negated?: boolean;
+    /** Do Not Disturb does not silence the rule. */
+    alertsThroughDnd?: boolean;
   }
 
   let {
@@ -32,6 +43,9 @@
     availableRules = [],
     nested = false,
     purpose = "notify",
+    underSustained = false,
+    negated = false,
+    alertsThroughDnd = false,
   }: Props = $props();
 
   // The rule builder always edits at the group level; if a caller hands us a
@@ -43,6 +57,12 @@
 
   function setOperator(next: "and" | "or"): void {
     if (node.composite) node.composite.operator = next;
+  }
+
+  function add(kind: LeafKind): void {
+    addLeaf(node, kind);
+    const added = node.composite?.conditions.at(-1);
+    if (added && purpose === "notify") suggestAlertStates(added, negated);
   }
 
   // Shift-hover affordance: when the user holds Shift while hovering a row,
@@ -62,6 +82,9 @@
 />
 
 <div class="space-y-2">
+  {#if !nested}
+    <ForecastOffWarning {node} {purpose} />
+  {/if}
   {#if !nested && node.composite}
     <div class="flex items-center gap-2 text-sm text-muted-foreground">
       <span>
@@ -73,21 +96,14 @@
           Notify when
         {/if}
       </span>
-      <OperatorToggle
-        value={node.composite.operator}
-        onChange={setOperator}
-      />
+      <OperatorToggle value={node.composite.operator} onChange={setOperator} />
       <span>these are true:</span>
     </div>
   {:else if nested && node.composite}
     <div class="flex items-center gap-2 text-xs text-muted-foreground">
       <Brackets class="h-3.5 w-3.5" />
       <span>Group: match</span>
-      <OperatorToggle
-        value={node.composite.operator}
-        size="compact"
-        onChange={setOperator}
-      />
+      <OperatorToggle value={node.composite.operator} size="compact" onChange={setOperator} />
     </div>
   {/if}
 
@@ -99,7 +115,16 @@
           out:sendRow={{ key: child._uid }}
           animate:flip={{ duration: 220 }}
         >
-          <RuleBuilderRow parent={node} index={i} {availableRules} {shiftHeld} {purpose} />
+          <RuleBuilderRow
+            parent={node}
+            index={i}
+            {availableRules}
+            {shiftHeld}
+            {purpose}
+            {underSustained}
+            {negated}
+            {alertsThroughDnd}
+          />
         </div>
       {/each}
     {/if}
@@ -126,9 +151,6 @@
       ></div>
     {/if}
 
-    <RuleBuilderAddPicker
-      onAddLeaf={(kind: LeafKind) => addLeaf(node, kind)}
-      onAddGroup={(op) => addGroup(node, op)}
-    />
+    <RuleBuilderAddPicker onAddLeaf={add} onAddGroup={(op) => addGroup(node, op)} />
   </div>
 </div>

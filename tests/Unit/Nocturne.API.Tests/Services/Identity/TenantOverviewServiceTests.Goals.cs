@@ -2,6 +2,7 @@ using FluentAssertions;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
+using Nocturne.API.Reports.Goals;
 using Nocturne.API.Services.Caching;
 using Nocturne.Core.Contracts.Profiles.Resolvers;
 using Nocturne.Tests.Shared.Infrastructure;
@@ -74,7 +75,7 @@ public partial class TenantOverviewServiceTests
 
         var response = await NewService(options, fakes: QuietFakes(alice, bob), flagRules: rules, goalsOf: stores.Of)
             .GetOverviewAsync(
-                subjectId, FullTokenScopes, AuthType.SessionCookie, OverviewRuleSet.Fixed, PeopleQuery.Empty, goals: true);
+                subjectId, OverviewRuleSet.Fixed, PeopleQuery.Empty, goals: true);
 
         rules.GoalsBegunFor.Should().Equal(true);
         rules.GoalsJudged[alice].Should().BeSameAs(stores.Goals[alice], "each person is judged on the goals of their own site");
@@ -113,7 +114,7 @@ public partial class TenantOverviewServiceTests
         for (var poll = 0; poll < polls; poll++)
         {
             await service.GetOverviewAsync(
-                subjectId, FullTokenScopes, AuthType.SessionCookie, OverviewRuleSet.Fixed, PeopleQuery.Empty, goals: true);
+                subjectId, OverviewRuleSet.Fixed, PeopleQuery.Empty, goals: true);
         }
 
         stores.Read.Should().HaveCount(people, "the goals are kept between polls");
@@ -135,7 +136,7 @@ public partial class TenantOverviewServiceTests
         var services = new ServiceCollection();
         var service = NewService(options, fakes: QuietFakes(person), flagRules: rules, goalsOf: stores.Of, registered: services);
         Task ReadAsync() => service.GetOverviewAsync(
-            subjectId, FullTokenScopes, AuthType.SessionCookie, OverviewRuleSet.Fixed, PeopleQuery.Empty, goals: true);
+            subjectId, OverviewRuleSet.Fixed, PeopleQuery.Empty, goals: true);
         await ReadAsync();
         await ReadAsync();
         var kept = stores.Read.Count;
@@ -166,9 +167,9 @@ public partial class TenantOverviewServiceTests
         var rules = new ScriptedRules { Goals = { [person] = Stated() } };
 
         var fixedOnly = await NewService(options, fakes: QuietFakes(person), flagRules: rules, goalsOf: stores.Of)
-            .GetOverviewAsync(subjectId, FullTokenScopes, AuthType.SessionCookie, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+            .GetOverviewAsync(subjectId, OverviewRuleSet.Fixed, PeopleQuery.Empty);
         var ruled = await NewService(options, fakes: QuietFakes(person), flagRules: rules, goalsOf: stores.Of)
-            .GetOverviewAsync(subjectId, FullTokenScopes, AuthType.SessionCookie, OverviewRuleSet.All, PeopleQuery.Empty);
+            .GetOverviewAsync(subjectId, OverviewRuleSet.All, PeopleQuery.Empty);
 
         rules.GoalsBegunFor.Should().Equal(false);
         stores.Read.Should().BeEmpty();
@@ -187,7 +188,7 @@ public partial class TenantOverviewServiceTests
 
         var response = await NewService(options, fakes: QuietFakes(glucoseOnly), flagRules: rules, goalsOf: stores.Of)
             .GetOverviewAsync(
-                subjectId, FullTokenScopes, AuthType.SessionCookie, OverviewRuleSet.Fixed, PeopleQuery.Empty, goals: true);
+                subjectId, OverviewRuleSet.Fixed, PeopleQuery.Empty, goals: true);
 
         stores.Read.Should().BeEmpty();
         rules.GoalsJudged[glucoseOnly].Should().BeNull();
@@ -205,7 +206,7 @@ public partial class TenantOverviewServiceTests
 
         var response = await NewService(options, fakes: QuietFakes(limited), flagRules: rules, goalsOf: stores.Of)
             .GetOverviewAsync(
-                subjectId, FullTokenScopes, AuthType.SessionCookie, OverviewRuleSet.Fixed, PeopleQuery.Empty, goals: true);
+                subjectId, OverviewRuleSet.Fixed, PeopleQuery.Empty, goals: true);
 
         rules.Judged.Single().Person.MembershipLimitTo24Hours.Should().BeTrue();
         rules.GoalsJudged[limited].Should().BeSameAs(stores.Goals[limited]);
@@ -224,12 +225,124 @@ public partial class TenantOverviewServiceTests
 
         var response = await NewService(options, failingTenantId: broken, flagRules: new ScriptedRules(), goalsOf: stores.Of)
             .GetOverviewAsync(
-                subjectId, FullTokenScopes, AuthType.SessionCookie, OverviewRuleSet.Fixed, PeopleQuery.Empty, goals: goals);
+                subjectId, OverviewRuleSet.Fixed, PeopleQuery.Empty, goals: goals);
 
         var stated = response.Tenants.Single().Goals;
         if (goals)
             stated.Should().BeEquivalentTo(new TenantOverviewGoals(TenantOverviewGoalsState.Failed, [], 0, 0, 0));
         else
             stated.Should().BeNull();
+    }
+
+    private static TenantOverviewGoals Counted(int met, int judged, int notJudged = 0) =>
+        new(TenantOverviewGoalsState.Judged, [], met, judged, notJudged);
+
+    private static readonly TenantOverviewGoals PendingGoals = new(TenantOverviewGoalsState.Pending, [], 0, 0, 1);
+
+    private static readonly TenantOverviewGoals FailedGoals = new(TenantOverviewGoalsState.Failed, [], 0, 0, 0);
+
+    [Fact]
+    public async Task A_goal_not_met_filter_keeps_only_the_people_with_one_and_counts_only_the_people_whose_goals_are_still_being_read()
+    {
+        var subjectId = Guid.NewGuid();
+        var options = NewOptions();
+        Guid Seed(string slug, params string[] scopes) => SeedMembership(options, subjectId, slug, [Scope.GlucoseRead, .. scopes]);
+        var missed = Seed("missed", Scope.ReportsRead);
+        var allMet = Seed("all-met", Scope.ReportsRead);
+        var notJudged = Seed("not-judged", Scope.ReportsRead);
+        var pending = Seed("pending", Scope.ReportsRead);
+        var failed = Seed("failed", Scope.ReportsRead);
+        var unreadable = Seed("unreadable");
+        var stores = new GoalStores();
+        var rules = new ScriptedRules
+        {
+            Pending = 7,
+            Goals =
+            {
+                [missed] = Counted(1, 2), [allMet] = Counted(2, 2), [notJudged] = Counted(0, 0, 3), [pending] = PendingGoals,
+                [failed] = FailedGoals, [unreadable] = Counted(0, 2),
+            },
+        };
+        Guid[] everyone = [missed, allMet, notJudged, pending, failed, unreadable];
+
+        var response = await ReadAsync(
+            NewService(options, fakes: QuietFakes(everyone), flagRules: rules, goalsOf: stores.Of), subjectId,
+            Filtered(Filter(PeopleFilterKind.GoalNotMet)));
+
+        response.Tenants.Select(t => t.Slug).Should().Equal("missed");
+        response.PeopleLeftOutPending.Should().Be(1, "a rule still being checked leaves no one out of a goal filter");
+        response.PeopleWithRulesPending.Should().Be(7);
+        rules.GoalsBegunFor.Should().Equal(new[] { true }, "the query needs the goals, though the read did not ask for them");
+        stores.Read.Should().NotContain(unreadable);
+    }
+
+    [Fact]
+    public async Task Goals_still_being_read_count_no_one_under_a_filter_they_do_not_decide()
+    {
+        var subjectId = Guid.NewGuid();
+        var options = NewOptions();
+        var pending = SeedMembership(options, subjectId, "pending", [Scope.GlucoseRead, Scope.ReportsRead]);
+        var unmatched = SeedMembership(options, subjectId, "unmatched", [Scope.GlucoseRead, Scope.ReportsRead]);
+        var rules = new ScriptedRules
+        {
+            Pending = 1,
+            FailingFilters = { unmatched },
+            Goals = { [pending] = PendingGoals, [unmatched] = PendingGoals },
+        };
+        var service = NewService(options, fakes: QuietFakes(pending, unmatched), flagRules: rules, goalsOf: new GoalStores().Of);
+
+        var none = await ReadAsync(service, subjectId, Filtered(Filter(PeopleFilterKind.NoGoals)));
+        var both = await ReadAsync(service, subjectId, Filtered(FactFilter(), Filter(PeopleFilterKind.GoalNotMet)));
+
+        none.Tenants.Should().BeEmpty("a person whose goals are still being read has goals");
+        none.PeopleLeftOutPending.Should().Be(0);
+        both.PeopleLeftOutPending.Should().Be(2, "one waits on the fact filter, and is not counted again for their goals");
+    }
+
+    [Fact]
+    public async Task A_no_goals_filter_keeps_only_the_people_known_to_have_none()
+    {
+        var subjectId = Guid.NewGuid();
+        var options = NewOptions();
+        Guid Seed(string slug, params string[] scopes) => SeedMembership(options, subjectId, slug, [Scope.GlucoseRead, .. scopes]);
+        var none = Seed("none", Scope.ReportsRead);
+        var some = Seed("some", Scope.ReportsRead);
+        var failed = Seed("failed", Scope.ReportsRead);
+        var unreadable = Seed("unreadable");
+        var limited = GoalOf("timeInRangePercent");
+        var view = GoalViews.Of(
+            limited, new GoalJudging(null, null, null, GoalUncheckableReason.HistoryLimited, null),
+            new Dictionary<Guid, Goal> { [limited.Id] = limited });
+        var rules = new ScriptedRules
+        {
+            Goals =
+            {
+                [none] = Counted(0, 0), [failed] = FailedGoals, [unreadable] = Counted(0, 0),
+                [some] = Counted(0, 0, 1) with { Goals = [view] },
+            },
+        };
+
+        var response = await ReadAsync(
+            NewService(options, fakes: QuietFakes(none, some, failed, unreadable), flagRules: rules, goalsOf: new GoalStores().Of),
+            subjectId, Filtered(Filter(PeopleFilterKind.NoGoals)), OverviewRuleSet.Fixed);
+
+        response.Tenants.Select(t => t.Slug).Should().Equal("none");
+    }
+
+    [Fact]
+    public async Task A_sort_by_goals_judges_them_though_the_read_did_not_ask_for_them()
+    {
+        var subjectId = Guid.NewGuid();
+        var options = NewOptions();
+        var fewer = SeedMembership(options, subjectId, "a-fewer", [Scope.GlucoseRead, Scope.ReportsRead]);
+        var more = SeedMembership(options, subjectId, "b-more", [Scope.GlucoseRead, Scope.ReportsRead]);
+        var rules = new ScriptedRules { Goals = { [fewer] = Counted(2, 3), [more] = Counted(1, 3) } };
+
+        var response = await ReadAsync(
+            NewService(options, fakes: QuietFakes(fewer, more), flagRules: rules, goalsOf: new GoalStores().Of), subjectId,
+            new PeopleQuery(null, null, new PeopleSort(PeopleSortColumn.GoalsNotMet, PeopleSortDirection.Descending)),
+            OverviewRuleSet.Fixed);
+
+        response.Tenants.Select(t => t.Slug).Should().Equal("b-more", "a-fewer");
     }
 }

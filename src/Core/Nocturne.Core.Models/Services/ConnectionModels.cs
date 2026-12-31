@@ -1,4 +1,6 @@
+using System.Runtime.Serialization;
 using System.Text.Json.Serialization;
+using Nocturne.Core.Constants;
 using Nocturne.Core.Models.Authorization;
 using Nocturne.Core.Models.Connectors;
 
@@ -9,13 +11,13 @@ namespace Nocturne.Core.Models.Services;
 public enum ConnectionKind
 {
     /// <summary>An app the member authorized, under one or more grants.</summary>
-    [JsonStringEnumMemberName("app")] App,
+    [EnumMember(Value = "app"), JsonStringEnumMemberName("app")] App,
 
     /// <summary>An API token.</summary>
-    [JsonStringEnumMemberName("token")] Token,
+    [EnumMember(Value = "token"), JsonStringEnumMemberName("token")] Token,
 
     /// <summary>A server connector that pulls from another service.</summary>
-    [JsonStringEnumMemberName("connector")] Connector,
+    [EnumMember(Value = "connector"), JsonStringEnumMemberName("connector")] Connector,
 }
 
 /// <summary>Which way a connection's records travel.</summary>
@@ -23,45 +25,49 @@ public enum ConnectionKind
 public enum ConnectionDirection
 {
     /// <summary>The connection wrote records inside the window.</summary>
-    [JsonStringEnumMemberName("sends")] Sends,
+    [EnumMember(Value = "sends"), JsonStringEnumMemberName("sends")] Sends,
 
     /// <summary>Nocturne pulls the records from the service.</summary>
-    [JsonStringEnumMemberName("fetches")] Fetches,
+    [EnumMember(Value = "fetches"), JsonStringEnumMemberName("fetches")] Fetches,
 
     /// <summary>The records came from a file the member imported.</summary>
-    [JsonStringEnumMemberName("imports")] Imports,
+    [EnumMember(Value = "imports"), JsonStringEnumMemberName("imports")] Imports,
 
     /// <summary>A credential that wrote no record inside the window.</summary>
-    [JsonStringEnumMemberName("noRecords")] NoRecords,
+    [EnumMember(Value = "noRecords"), JsonStringEnumMemberName("noRecords")] NoRecords,
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<ConnectionStatus>))]
 public enum ConnectionStatus
 {
-    [JsonStringEnumMemberName("active")] Active,
+    [EnumMember(Value = "active"), JsonStringEnumMemberName("active")] Active,
 
-    /// <summary>Nothing recent, and nothing wrong.</summary>
-    [JsonStringEnumMemberName("quiet")] Quiet,
+    /// <summary>
+    /// Nothing recent, and nothing wrong. For a connector: turned on, its last sync did not fail, and it
+    /// has no record from the last 24 hours.
+    /// </summary>
+    [EnumMember(Value = "quiet"), JsonStringEnumMemberName("quiet")] Quiet,
 
     /// <summary>
     /// A connection that sent glucose or device status inside the window and has sent no record
-    /// recently: a source of continuous data that went silent.
+    /// recently: a source of continuous data that went silent. For a connector, a CGM whose syncs
+    /// succeed but have stored no reading for too long.
     /// </summary>
-    [JsonStringEnumMemberName("stopped")] Stopped,
+    [EnumMember(Value = "stopped"), JsonStringEnumMemberName("stopped")] Stopped,
 
     /// <summary>A credential that has not been used yet.</summary>
-    [JsonStringEnumMemberName("waiting")] Waiting,
+    [EnumMember(Value = "waiting"), JsonStringEnumMemberName("waiting")] Waiting,
 
-    [JsonStringEnumMemberName("error")] Error,
+    [EnumMember(Value = "error"), JsonStringEnumMemberName("error")] Error,
 
     /// <summary>A connector with no sync, whose records were imported from a file.</summary>
-    [JsonStringEnumMemberName("imported")] Imported,
+    [EnumMember(Value = "imported"), JsonStringEnumMemberName("imported")] Imported,
 
     /// <summary>A connector that is configured and turned off.</summary>
-    [JsonStringEnumMemberName("disabled")] Disabled,
+    [EnumMember(Value = "disabled"), JsonStringEnumMemberName("disabled")] Disabled,
 
     /// <summary>Every credential of the connection is revoked; only its records remain.</summary>
-    [JsonStringEnumMemberName("revoked")] Revoked,
+    [EnumMember(Value = "revoked"), JsonStringEnumMemberName("revoked")] Revoked,
 }
 
 /// <summary>
@@ -84,6 +90,10 @@ public class ConnectionStream
     /// <summary>The product the origin handles name, or the cleaned identifier when none is recognized.</summary>
     [JsonPropertyName("name")]
     public string Name { get; set; } = string.Empty;
+
+    /// <inheritdoc cref="DataSourceInfo.Kind"/>
+    [JsonPropertyName("kind")]
+    public DataSourceKind? Kind { get; set; }
 
     [JsonPropertyName("sourceType")]
     public string SourceType { get; set; } = string.Empty;
@@ -126,8 +136,8 @@ public class ConnectionCredential
     public string? Label { get; set; }
 
     /// <summary>
-    /// The scopes the grant authorizes, as a listing shows them. Another member's grant is listed
-    /// with its label alone: no scopes, no use time and no device count.
+    /// The scopes the grant authorizes, as a listing shows them. A grant without
+    /// <see cref="HasDetails"/> is listed with its label alone: no scopes, no use time and no device count.
     /// </summary>
     [JsonPropertyName("scopes")]
     public List<string> Scopes { get; set; } = [];
@@ -156,9 +166,17 @@ public class ConnectionCredential
     [JsonPropertyName("deviceCount")]
     public int DeviceCount { get; set; }
 
-    /// <summary>Whether the grant belongs to the caller, who alone can revoke it here.</summary>
-    [JsonPropertyName("isOwn")]
-    public bool IsOwn { get; set; }
+    /// <summary>Whether the caller sees the grant in full: it is theirs, or a token of the site they manage.</summary>
+    [JsonPropertyName("hasDetails")]
+    public bool HasDetails { get; set; }
+
+    /// <summary>Whether the grant is a token of the site, which belongs to no person.</summary>
+    [JsonPropertyName("isSiteToken")]
+    public bool IsSiteToken { get; set; }
+
+    /// <summary>Whether the caller can revoke the grant.</summary>
+    [JsonPropertyName("canRevoke")]
+    public bool CanRevoke { get; set; }
 
     /// <summary>
     /// When a device credential a member set up stops authenticating: the end of that member's
@@ -222,9 +240,17 @@ public class Connection
     [JsonPropertyName("connectorId")]
     public string? ConnectorId { get; set; }
 
-    /// <summary>The connector's last error, for a connection whose status is an error.</summary>
-    [JsonPropertyName("errorMessage")]
-    public string? ErrorMessage { get; set; }
+    /// <summary>Why the connector's last sync failed, for a connection whose status is an error.</summary>
+    [JsonPropertyName("errorReason")]
+    public ConnectorSyncReason? ErrorReason { get; set; }
+
+    /// <summary>The read that <see cref="ErrorReason"/> is about, when it is about one.</summary>
+    [JsonPropertyName("errorRead")]
+    public ConnectorFailedRead? ErrorRead { get; set; }
+
+    /// <summary>The shutdown of the source that can be behind the error, if any.</summary>
+    [JsonPropertyName("sourceEnd")]
+    public ConnectorSourceEnd? SourceEnd { get; set; }
 
     [JsonPropertyName("lastRecordAt")]
     public DateTimeOffset? LastRecordAt { get; set; }
@@ -233,9 +259,30 @@ public class Connection
     [JsonPropertyName("timeZone")]
     public ConnectorTimeZone? TimeZone { get; set; }
 
+    /// <summary>
+    /// The person a connector's account lists in place of the one whose data the site holds, while the sync waits
+    /// for an answer (<see cref="FollowedPerson"/>). Null for a caller who cannot give it.
+    /// </summary>
+    [JsonPropertyName("otherPerson")]
+    public ListedPerson? OtherPerson { get; set; }
+
+    /// <summary>
+    /// The data types a connector does not copy because its token has no right to read them, by <c>SyncDataType</c>
+    /// name. Its syncs are good without them.
+    /// </summary>
+    [JsonPropertyName("typesNotPermitted")]
+    public List<string> TypesNotPermitted { get; set; } = [];
+
     /// <summary>When the connector last completed a sync.</summary>
     [JsonPropertyName("lastSyncAt")]
     public DateTimeOffset? LastSyncAt { get; set; }
+
+    /// <summary>
+    /// When the pump last uploaded to the source a connector reads, when the connector records it. A sync
+    /// succeeds without a new upload, so this can be far older than <see cref="LastSyncAt"/>.
+    /// </summary>
+    [JsonPropertyName("lastPumpUploadAt")]
+    public DateTimeOffset? LastPumpUploadAt { get; set; }
 
     /// <summary>When any credential of the connection was last presented.</summary>
     [JsonPropertyName("lastUsedAt")]

@@ -1,10 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import {
-  formatCountdown,
-  formatElapsedDuration,
-  formatElapsedMs,
-  formatMinutesDuration,
-} from "./duration.svelte";
+import { formatCountdown, formatElapsedDuration, formatMinutesDuration } from "./duration.svelte";
 
 describe("formatMinutesDuration", () => {
   it("renders zero and negatives as 0m", () => {
@@ -56,9 +51,7 @@ describe("formatCountdown", () => {
   });
 
   it("reads 1 h 59 m 59 s as 1h 59m", () => {
-    expect(formatCountdown(at(3_600_000 + 59 * 60_000 + 59_000), now)).toBe(
-      "1h 59m"
-    );
+    expect(formatCountdown(at(3_600_000 + 59 * 60_000 + 59_000), now)).toBe("1h 59m");
   });
 
   it("yields null once the instant has passed or is now", () => {
@@ -86,65 +79,33 @@ describe("formatElapsedDuration", () => {
   });
 
   it("renders anything under a minute as '< 1m'", () => {
-    expect(formatElapsedDuration(start, new Date("2025-03-05T14:00:00Z"))).toBe(
-      "< 1m"
-    );
-    expect(
-      formatElapsedDuration(start, new Date("2025-03-05T14:00:59.900Z"))
-    ).toBe("< 1m");
+    expect(formatElapsedDuration(start, new Date("2025-03-05T14:00:00Z"))).toBe("< 1m");
+    expect(formatElapsedDuration(start, new Date("2025-03-05T14:00:59.900Z"))).toBe("< 1m");
   });
 
   it("renders a sub-hour span in minutes", () => {
-    expect(formatElapsedDuration(start, new Date("2025-03-05T14:45:00Z"))).toBe(
-      "45m"
-    );
+    expect(formatElapsedDuration(start, new Date("2025-03-05T14:45:00Z"))).toBe("45m");
   });
 
   it("renders a longer span in hours and minutes", () => {
-    expect(formatElapsedDuration(start, new Date("2025-03-05T15:12:00Z"))).toBe(
-      "1h 12m"
-    );
+    expect(formatElapsedDuration(start, new Date("2025-03-05T15:12:00Z"))).toBe("1h 12m");
   });
 
   it("accepts ISO strings on either side", () => {
-    expect(
-      formatElapsedDuration("2025-03-05T14:00:00Z", "2025-03-05T15:12:00Z")
-    ).toBe("1h 12m");
+    expect(formatElapsedDuration("2025-03-05T14:00:00Z", "2025-03-05T15:12:00Z")).toBe("1h 12m");
   });
 
   it("measures a still-running span to now", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2025-03-05T15:00:00Z"));
     try {
-      expect(
-        formatElapsedDuration(new Date("2025-03-05T14:30:00Z"), undefined)
-      ).toBe("30m");
+      expect(formatElapsedDuration(new Date("2025-03-05T14:30:00Z"), undefined)).toBe("30m");
     } finally {
       vi.useRealTimers();
     }
   });
 
   it("clamps an end before the start", () => {
-    expect(formatElapsedDuration(start, new Date("2025-03-05T13:00:00Z"))).toBe(
-      "< 1m"
-    );
-  });
-});
-
-describe("formatElapsedMs", () => {
-  it("yields the caller's placeholder when there is no measurement", () => {
-    expect(formatElapsedMs(undefined)).toBe("N/A");
-    expect(formatElapsedMs(null, "—")).toBe("—");
-  });
-
-  it("keeps milliseconds below a second", () => {
-    expect(formatElapsedMs(0)).toBe("0ms");
-    expect(formatElapsedMs(820)).toBe("820ms");
-    expect(formatElapsedMs(999)).toBe("999ms");
-  });
-
-  it("switches to seconds at a second", () => {
-    expect(formatElapsedMs(1000)).toBe("1.00s");
-    expect(formatElapsedMs(1204)).toBe("1.20s");
+    expect(formatElapsedDuration(start, new Date("2025-03-05T13:00:00Z"))).toBe("< 1m");
   });
 });

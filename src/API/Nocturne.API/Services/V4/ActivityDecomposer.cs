@@ -1,7 +1,11 @@
+using System.Runtime.CompilerServices;
 using Nocturne.API.Services.Health;
 using Nocturne.Core.Constants;
+using Nocturne.Core.Contracts.Events;
+using Nocturne.Core.Contracts.Legacy;
 using Nocturne.Core.Contracts.Repositories;
 using Nocturne.Core.Contracts.Sleep;
+using Nocturne.Core.Contracts.Treatments;
 using Nocturne.Core.Contracts.V4;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
@@ -17,37 +21,115 @@ namespace Nocturne.API.Services.V4;
 /// create-or-update by the id a record arrives under.
 /// </summary>
 /// <seealso cref="IActivityDecomposer"/>
-public class ActivityDecomposer : IActivityDecomposer
+public class ActivityDecomposer : DecomposerBase, IActivityDecomposer
 {
     private const string XDripHeartRateType = "hr-bpm";
 
     private readonly IActivityRecordRepository _records;
     private readonly IStateSpanRepository _stateSpanRepository;
     private readonly ISleepService _sleepService;
+    private readonly IDecomposedActivityKeys _keys;
+    private readonly IDocumentProcessingService _documents;
     private readonly TimeProvider _time;
-    private readonly ILogger<ActivityDecomposer> _logger;
+    private readonly ConditionalWeakTable<Activity, PlannedIdentity> _upstreamEdits = new();
 
     /// <param name="records">Writes heart rates and step counts and reads the activity tombstones.</param>
     /// <param name="stateSpanRepository">Repository for bulk-creating regular activities as StateSpans.</param>
     /// <param name="sleepService">Upserts each sleep activity as a sleep session.</param>
+    /// <param name="keys">The ids activities are stored under, and what write-back sent of them.</param>
+    /// <param name="documents">Gives the type an activity is stored under.</param>
     /// <param name="timeProvider">Dates an activity that carries no time of its own by its receipt.</param>
     /// <param name="logger">Logger instance for this decomposer.</param>
     public ActivityDecomposer(
         IActivityRecordRepository records,
         IStateSpanRepository stateSpanRepository,
         ISleepService sleepService,
+        IDecomposedActivityKeys keys,
+        IDocumentProcessingService documents,
         TimeProvider timeProvider,
         ILogger<ActivityDecomposer> logger)
+        : base(logger)
     {
         _records = records ?? throw new ArgumentNullException(nameof(records));
         _stateSpanRepository = stateSpanRepository;
         _sleepService = sleepService;
+        _keys = keys;
+        _documents = documents;
         _time = timeProvider;
-        _logger = logger;
+    }
+
+    /// <summary>
+    /// The activity tables as one. Write-back sends an activity under its own id, a span's uuid when its
+    /// uploader gave it none, as its <c>identifier</c>, so no other form of it comes back.
+    /// </summary>
+    private KeyedTable ActivityTable => new(
+        async (ids, ct) => (await _keys.GetHeldLegacyIdsAsync(ids, ct)).Held,
+        [],
+        _keys.FindUnkeyedOwnIdsAsync,
+        async (ids, ct) => (await _keys.AdoptOwnIdsAsync(ids, ct)).Select(id => (id, (Guid?)null)),
+        (_, _) => Task.FromResult(0),
+        _keys.GetLegacyIdsWriteBackMaySendAsync);
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyDictionary<Activity, PulledCopy>> ReadPulledCopiesAsync(
+        IReadOnlyList<Activity> activities, CancellationToken ct = default)
+        => Copies(await PlanAsync(activities, ct));
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyDictionary<Activity, PulledCopy>> PointAtStoredAsync(
+        IReadOnlyList<Activity> activities, CancellationToken ct = default)
+    {
+        var pointed = await ApplyStoredIdentitiesAsync(
+            await PlanAsync(activities, ct), [ActivityTable], changed => PlanAsync(changed, ct), ct);
+        foreach (var (activity, planned) in pointed.Where(p => p.Value.UpstreamEdit))
+        {
+            activity.DataSource = planned.Owner;
+            _upstreamEdits.AddOrUpdate(activity, planned);
+        }
+        return Copies(pointed);
     }
 
     /// <inheritdoc />
+    public Task RecordAppliedAsync(IReadOnlyList<Activity> upstreamEdits, CancellationToken ct = default)
+        => _keys.RecordAppliedAsync(
+            [.. upstreamEdits.SelectMany(a =>
+            {
+                var applied = new WriteBackSentRecord(
+                    a.Id, null, [WriteBackFingerprint.Of(a)],
+                    RecordAccepted: _upstreamEdits.TryGetValue(a, out var planned) && planned.RecordAccepted);
+                return Guid.TryParse(a.Id, out var rowId)
+                    ? new[] { applied, applied with { LegacyId = null, RecordId = rowId } }
+                    : [applied];
+            })], ct);
+
+    private async Task<Dictionary<Activity, PlannedIdentity>> PlanAsync(IReadOnlyList<Activity> activities, CancellationToken ct)
+    {
+        if (!ReadFromNightscout)
+            return new Dictionary<Activity, PlannedIdentity>(ReferenceEqualityComparer.Instance);
+
+        var now = _time.GetUtcNow();
+        return await PlanStoredIdentitiesAsync(
+            activities, [ActivityTable], ct,
+            sentCopy: (activity, stored) =>
+                WriteBackFingerprint.MayBeSent(stored, WriteBackFingerprint.Of(activity), now));
+    }
+
+    private static Dictionary<Activity, PulledCopy> Copies(IReadOnlyDictionary<Activity, PlannedIdentity> plans) =>
+        new(plans.Select(p => KeyValuePair.Create(p.Key, p.Value.Copy)), ReferenceEqualityComparer.Instance);
+
+    /// <inheritdoc />
     public ActivityDestination Classify(Activity activity) => ActivityRouting.Classify(activity);
+
+    /// <summary>
+    /// The <see cref="DecomposerBase.Fingerprint"/> of an upstream activity as the source serves it, its
+    /// extension fields in key order.
+    /// </summary>
+    internal static string UpstreamFingerprint(Activity a) => Fingerprint(
+    [
+        a.Type, a.CreatedAt, a.Timestamp, a.Mills, a.UtcOffset, a.Description, a.Duration, a.Intensity,
+        a.Notes, a.EnteredBy, a.Distance, a.DistanceUnits, a.Energy, a.EnergyUnits, a.Name,
+        a.AdditionalProperties?.Where(p => !XDripStepKeys.IsRepeated(a, p.Key)).OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => new[] { p.Key, p.Value }).ToArray(),
+    ]);
 
     /// <summary>
     /// Precedence is mills, <c>timestamp</c>, <c>timeStamp</c>, <c>created_at</c>, then
@@ -60,10 +142,9 @@ public class ActivityDecomposer : IActivityDecomposer
         if (ApplyClientTimestamp(activity))
             return;
 
-        if (DateTimeOffset.TryParse(activity.CreatedAt, System.Globalization.CultureInfo.InvariantCulture,
-                System.Globalization.DateTimeStyles.AssumeUniversal, out var createdAt))
+        if (ActivityTime.CreatedAt(activity) is { } createdAt)
         {
-            activity.Mills = createdAt.ToUnixTimeMilliseconds();
+            activity.Mills = createdAt;
             return;
         }
 
@@ -81,8 +162,7 @@ public class ActivityDecomposer : IActivityDecomposer
         if (activity.Mills > 0)
             return true;
 
-        var mills = activity.Timestamp is > 0 ? activity.Timestamp.Value
-            : activity.AdditionalProperties is { } props ? GetLongValue(props, "timeStamp") : 0;
+        var mills = ActivityTime.Client(activity);
         if (mills <= 0)
             return false;
 
@@ -92,7 +172,13 @@ public class ActivityDecomposer : IActivityDecomposer
     }
 
     /// <inheritdoc />
-    public string RequiredWriteScope(Activity activity) => Classify(activity) switch
+    public string RequiredWriteScope(Activity activity) => WriteScopeOf(Classify(new Activity
+    {
+        Type = activity.Type is { } type ? _documents.SanitizeHtml(type) : null,
+        AdditionalProperties = activity.AdditionalProperties,
+    }));
+
+    private static string WriteScopeOf(ActivityDestination destination) => destination switch
     {
         ActivityDestination.HeartRate => Scope.HeartRateReadWrite,
         ActivityDestination.StepCount => Scope.StepCountReadWrite,
@@ -102,14 +188,20 @@ public class ActivityDecomposer : IActivityDecomposer
 
     /// <summary>
     /// Returns the OAuth read scope required to see this activity. Derived from
-    /// <see cref="RequiredWriteScope"/> so the read gate and the storage destination cannot drift
+    /// <see cref="WriteScopeOf"/> so the read gate and the storage destination cannot drift
     /// apart. A destination with no read counterpart falls back to <see cref="Scope.FullAccess"/>,
     /// which only an admin grant holds.
     /// </summary>
     /// <param name="activity">The activity to classify.</param>
     public string RequiredReadScope(Activity activity)
     {
-        return Scope.ImpliedReadScope(RequiredWriteScope(activity)) ?? Scope.FullAccess;
+        return ReadScopeOf(activity);
+    }
+
+    /// <inheritdoc cref="RequiredReadScope"/>
+    internal static string ReadScopeOf(Activity activity)
+    {
+        return Scope.ImpliedReadScope(WriteScopeOf(ActivityRouting.Classify(activity))) ?? Scope.FullAccess;
     }
 
     /// <inheritdoc/>
@@ -118,11 +210,8 @@ public class ActivityDecomposer : IActivityDecomposer
     /// classified and mapped, heart rates and step counts are written together
     /// (<see cref="IActivityRecordRepository.WriteHealthSeriesAsync"/>), then the regular activities
     /// are written as state spans. Sleep activities are written one by one, each upserted as a
-    /// sleep session, and are always reported as created.
-    /// <para>
-    /// <paramref name="origin"/> is unused, since none of the writes made here takes one; it stays for
-    /// the shape every decomposer's batch shares.
-    /// </para>
+    /// sleep session, and are always reported as created. Written with no connector publish under way,
+    /// the rows' upstream fingerprints are cleared (<see cref="DecomposerBase.OpenRestatedScope"/>).
     /// </remarks>
     public async Task<ActivityDecomposition> DecomposeBatchAsync(
         IReadOnlyList<Activity> activities, WriteOrigin origin, CancellationToken ct = default)
@@ -143,6 +232,12 @@ public class ActivityDecomposer : IActivityDecomposer
         for (var i = 0; i < activities.Count; i++)
         {
             var activity = activities[i];
+            if (SkipsUndated && ActivityTime.IsUndated(activity))
+            {
+                result.SkippedUndated++;
+                continue;
+            }
+
             NormalizeMills(activity, receivedAt);
             switch (Classify(activity))
             {
@@ -161,6 +256,15 @@ public class ActivityDecomposer : IActivityDecomposer
             }
         }
 
+        var stateSpans = regular.Select(ActivityStateSpanMapper.ToStateSpan).ToList();
+        using var restated = OpenRestatedScope(
+        [
+            .. heartRates.Select(h => h.Model.Id),
+            .. stepCounts.Select(s => s.Model.Id),
+            .. sleep.Select(s => s.Activity.Id),
+            .. stateSpans.Select(s => s.OriginalId),
+        ]);
+
         var written = await _records.WriteHealthSeriesAsync(heartRates, stepCounts, ct);
         foreach (var index in written.HeartRateWrites.DeletedByUser.Concat(written.StepCountWrites.DeletedByUser))
             result.DeletedByUser(index);
@@ -169,14 +273,13 @@ public class ActivityDecomposer : IActivityDecomposer
 
         await WriteSleepAsync(sleep, groups, result, ct);
 
-        if (regular.Count > 0)
+        if (stateSpans.Count > 0)
         {
-            var stateSpans = regular.Select(ActivityStateSpanMapper.ToStateSpan).ToList();
-            var created = await _stateSpanRepository.CreateActivitiesAsStateSpansAsync(stateSpans, ct);
+            var created = await _stateSpanRepository.CreateActivitiesAsStateSpansAsync(stateSpans, origin, ct);
             result.CreatedRecords.AddRange(created.Select(s => ActivityStateSpanMapper.ToActivity(s)!));
         }
 
-        _logger.LogDebug(
+        Logger.LogDebug(
             "Batch-decomposed {Count} activities ({HeartRate} HR, {StepCount} steps, {Sleep} sleep, {Regular} regular)",
             activities.Count, heartRates.Count, stepCounts.Count, sleep.Count, regular.Count);
 
@@ -186,6 +289,8 @@ public class ActivityDecomposer : IActivityDecomposer
     /// <summary>
     /// Upserts each sleep activity as a <see cref="SleepSession"/>. A session the user deleted is
     /// reported through <see cref="ActivityDecomposition.DeletedByUser"/> and does not fail the batch.
+    /// A copy read from Nightscout that names a session by its uuid, as write-back sends one no source record names, is
+    /// written onto that session.
     /// </summary>
     private async Task WriteSleepAsync(
         List<(int Index, Activity Activity)> sleep, IReadOnlyList<Guid> groups, ActivityDecomposition result,
@@ -195,8 +300,11 @@ public class ActivityDecomposer : IActivityDecomposer
         {
             try
             {
-                var session = await _sleepService.UpsertSessionAsync(ActivityStateSpanMapper.ToSleepSession(activity), ct);
-                var created = ActivityStateSpanMapper.SleepSessionToActivity(session);
+                var session = ActivityStateSpanMapper.ToSleepSession(activity);
+                var named = activity.UpstreamIdentifier ?? activity.Id;
+                if (ReadFromNightscout && Guid.TryParse(named, out _))
+                    session.Id = named;
+                var created = ActivityStateSpanMapper.SleepSessionToActivity(await _sleepService.UpsertSessionAsync(session, ct));
                 result.RecordOwners[created] = groups[index];
                 result.CreatedRecords.Add(created);
             }
@@ -230,11 +338,15 @@ public class ActivityDecomposer : IActivityDecomposer
         _records.IsDeletedByUserAsync(id, ct);
 
     /// <inheritdoc/>
+    public Task<bool> IsSleepDeletedByUserAsync(string id, CancellationToken ct = default) =>
+        _records.IsSleepDeletedByUserAsync(id, ct);
+
+    /// <inheritdoc/>
     public async Task<int> DeleteByLegacyIdAsync(string legacyId, WriteOrigin origin, CancellationToken ct = default)
     {
         var deleted = await _records.DeleteByLegacyIdAsync(legacyId, ct);
         if (deleted > 0)
-            _logger.LogDebug(
+            Logger.LogDebug(
                 "Deleted {Count} decomposed records for legacy activity {LegacyId}",
                 deleted,
                 legacyId
@@ -279,7 +391,10 @@ public class ActivityDecomposer : IActivityDecomposer
     /// for backward-compatible GET responses on the v1/v3 activities endpoint.
     /// </summary>
     /// <param name="stepCount">The v4 step-count record to reverse-map.</param>
-    /// <returns>An <see cref="Activity"/> with <c>metric</c> and <c>source</c> in its additional properties.</returns>
+    /// <returns>
+    /// An <see cref="Activity"/> with <c>metric</c> and <c>source</c> in its additional properties, and for an
+    /// xDrip record the <c>steps</c> and <c>timeStamp</c> it was sent with.
+    /// </returns>
     internal static Activity StepCountToActivity(StepCount stepCount)
     {
         var activity = new Activity
@@ -299,6 +414,11 @@ public class ActivityDecomposer : IActivityDecomposer
 
         if (stepCount.Device != null)
             activity.AdditionalProperties["device"] = stepCount.Device;
+        if (stepCount.IsPossibleRunningTotal())
+        {
+            activity.AdditionalProperties[XDripStepKeys.Steps] = stepCount.Metric;
+            activity.AdditionalProperties[XDripStepKeys.Time] = stepCount.Mills;
+        }
 
         return activity;
     }
@@ -331,7 +451,8 @@ public class ActivityDecomposer : IActivityDecomposer
         if (activity.Id is null && activity.Mills > 0
             && string.Equals(activity.Type, XDripHeartRateType, StringComparison.OrdinalIgnoreCase))
         {
-            heartRate.DataSource ??= DataSources.XDrip;
+            if (string.IsNullOrEmpty(heartRate.DataSource))
+                heartRate.DataSource = DataSources.XDrip;
             heartRate.SyncIdentifier = $"{XDripHeartRateType}:{activity.Mills}";
         }
 
@@ -349,7 +470,7 @@ public class ActivityDecomposer : IActivityDecomposer
         var props = activity.AdditionalProperties ?? new Dictionary<string, object>();
         var hasMetric = props.ContainsKey("metric");
         var isXDripSteps = !hasMetric
-            && string.Equals(activity.Type, "steps-total", StringComparison.OrdinalIgnoreCase);
+            && string.Equals(activity.Type, StepCount.XDripStepsTotalType, StringComparison.OrdinalIgnoreCase);
 
         var stepCount = new StepCount
         {
@@ -357,7 +478,7 @@ public class ActivityDecomposer : IActivityDecomposer
             Type = activity.Type,
             Mills = activity.Mills,
             Metric = hasMetric ? GetIntValue(props, "metric") : GetIntValue(props, "steps"),
-            // StepCount.Source is the absolute/delta bitmask, not provenance — that is DataSource.
+            // Source is not provenance: that is DataSource.
             Source = GetIntValue(props, "source") | (isXDripSteps ? StepCount.PossibleRunningTotalFlag : 0),
             Device = GetStringValue(props, "device") ?? activity.EnteredBy,
             EnteredBy = activity.EnteredBy,
@@ -368,34 +489,16 @@ public class ActivityDecomposer : IActivityDecomposer
 
         if (isXDripSteps && activity.Id is null && activity.Mills > 0)
         {
-            stepCount.DataSource ??= DataSources.XDrip;
-            stepCount.SyncIdentifier = $"steps-total:{activity.Mills}";
+            if (string.IsNullOrEmpty(stepCount.DataSource))
+                stepCount.DataSource = DataSources.XDrip;
+            stepCount.SyncIdentifier = $"{StepCount.XDripStepsTotalType}:{activity.Mills}";
         }
 
         return stepCount;
     }
 
     private static int GetIntValue(Dictionary<string, object> props, string key) =>
-        GetLongValue(props, key) is var l and >= int.MinValue and <= int.MaxValue ? (int)l : 0;
-
-    private static long GetLongValue(Dictionary<string, object> props, string key)
-    {
-        if (!props.TryGetValue(key, out var value))
-            return 0;
-
-        return value switch
-        {
-            long l => l,
-            int i => i,
-            double d => (long)d,
-            System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.Number } je
-                => je.TryGetInt64(out var n) ? n : (long)je.GetDouble(),
-            System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.String } je
-                when long.TryParse(je.GetString(), out var parsed) => parsed,
-            string s when long.TryParse(s, out var parsed) => parsed,
-            _ => 0,
-        };
-    }
+        KeptField.LenientLong(props.GetValueOrDefault(key)) is var l and >= int.MinValue and <= int.MaxValue ? (int)l : 0;
 
     private static string? GetStringValue(Dictionary<string, object> props, string key) =>
         props.TryGetValue(key, out var value) ? KeptField.LenientString(value) : null;

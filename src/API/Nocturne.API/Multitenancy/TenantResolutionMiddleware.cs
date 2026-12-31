@@ -88,6 +88,8 @@ public class TenantResolutionMiddleware
         // Answers for the tenant: tenantless only so a fresh apex reports setup_required instead
         // of a 404, and served as the sole tenant so a configured install is not sent to /setup.
         new TenantlessPath("/api/v4/status", SoleTenantAtApex: true),
+        // Names no tenant, so it answers on every host. See StatusProbeCorsPolicy.
+        new TenantlessPath(StatusProbeCorsPolicy.Path, HttpMethods.Get),
         "/api/v4/me/tenants/validate-slug",
         // Cross-tenant caregiver overview: aggregates across the subject's tenants,
         // so it must be reachable from the apex in multi-tenant deployments. The
@@ -150,9 +152,15 @@ public class TenantResolutionMiddleware
         // The web server's bot reports which chat platforms are online from the apex it was
         // configured with. The instance key authenticates it; the channel read stays per tenant.
         new TenantlessPath("/api/v4/system/heartbeat", HttpMethods.Post),
+        // The bot's sends to Discord through Nocturne Relay, from the same apex. The instance key
+        // authenticates them, and the relay registration belongs to the instance, not a tenant.
+        new TenantlessPath("/api/v4/relay/chat/discord", HttpMethods.Get),
+        new TenantlessPath("/api/v4/relay/chat/discord/send", HttpMethods.Post),
         // The page-view beacon. Counts are summed over every tenant and the request's tenant is
         // never read, so the apex's login and dashboard pages are counted like any other.
         new TenantlessPath("/api/v4/telemetry/page-view", HttpMethods.Post),
+        // Whether usage tracking is on, for the privacy page of every host.
+        new TenantlessPath("/api/v4/telemetry/usage-tracking", HttpMethods.Get),
         "/api/v4/chat-identity/directory/resolve",
         "/api/v4/chat-identity/directory/pending-links",
         // OIDC login can be initiated from the apex (no subdomain) — e.g. the
@@ -226,6 +234,13 @@ public class TenantResolutionMiddleware
         // The callback also completes a link under a recovery session, which is a code on the
         // site's tenant, so the apex of a single-tenant install serves it as that tenant.
         new TenantlessPath("/api/auth/oidc/link/callback", HttpMethods.Get, SoleTenantAtApex: true),
+        // Apple's one registered redirect URI, which is the apex. It only reads the state it posts
+        // and answers with a redirect to the flow's GET callback above, which then resolves the
+        // tenant as any callback does.
+        new TenantlessPath("/api/auth/oidc/apple/callback", HttpMethods.Post),
+        // Apple's server-to-server notifications, about an Apple user rather than a tenant. The
+        // identity and sessions they act on are subject-scoped.
+        new TenantlessPath("/api/auth/oidc/apple/notifications", HttpMethods.Post),
         // The server's identity document for other Nocturne servers. It describes the server, not
         // a site, and reads nothing of the request, so another server fetches it from the apex.
         new TenantlessPath(PeerProtocol.IdentityDocumentPath, HttpMethods.Get),
@@ -245,10 +260,12 @@ public class TenantResolutionMiddleware
         new TenantlessPath("/api/v4/admin/peers", Prefix: true),
         new TenantlessPath("/api/v4/admin/platform-policy", Prefix: true),
         new TenantlessPath("/api/v4/admin/platform-settings", Prefix: true),
+        new TenantlessPath("/api/v4/admin/relay", Prefix: true),
         new TenantlessPath("/api/v4/admin/tenant-invites", Prefix: true),
         new TenantlessPath("/api/v4/admin/tenants", Prefix: true),
         new TenantlessPath("/api/v4/admin/telemetry/page-counts", HttpMethods.Get),
         new TenantlessPath("/api/v4/admin/telemetry/page-routes", HttpMethods.Get),
+        new TenantlessPath("/api/v4/admin/telemetry/usage-report", Prefix: true),
         new TenantlessPath("/api/v4/dev-only/", Prefix: true),
         new TenantlessPath("/api/v4/platform/", Prefix: true),
         new TenantlessPath("/api/v4/setup/", Prefix: true),

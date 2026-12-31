@@ -11,7 +11,8 @@ using Nocturne.Infrastructure.Data.Services;
 namespace Nocturne.API.Services.Auth;
 
 /// <summary>
-/// Creates, lists, and revokes direct grant tokens (<c>noc_</c> opaque bearer tokens).
+/// Creates, lists, and revokes direct grant tokens: <c>noc_</c> opaque bearer tokens, and tokens of
+/// Nightscout's form for its subjects API.
 /// Shared by the self-service <see cref="Controllers.Authentication.DirectGrantController"/> and the platform-admin
 /// tenant grant endpoints so token generation and hashing live in one place.
 /// </summary>
@@ -44,9 +45,10 @@ public interface IDirectGrantService
     /// </param>
     /// <param name="ipAddress">The caller's IP address, for the audit trail.</param>
     /// <param name="userAgent">The caller's user agent, for the audit trail.</param>
-    /// <param name="createdBySubjectId">
+    /// <param name="maker">
     /// The member who made the grant for <paramref name="subjectId"/>, a device credential's maker;
-    /// null for a grant the subject makes for itself.
+    /// null for a grant the subject makes for itself. When set, the grant ends no later than the maker's
+    /// membership, re-read under the maker's lock (<see cref="IOAuthGrantRepository.CreateMadeAsync"/>).
     /// </param>
     /// <param name="actor">
     /// Who performed the action when it was not the grant's own subject. Leave null on the
@@ -55,6 +57,7 @@ public interface IDirectGrantService
     /// </param>
     /// <param name="ct">The cancellation token.</param>
     /// <returns>The created grant, or an error message describing the invalid input.</returns>
+    /// <exception cref="MemberAccessChangedException">The maker was removed before the grant was stored.</exception>
     Task<DirectGrantCreationResult> CreateAsync(
         Guid? pinnedTenantId,
         Guid subjectId,
@@ -64,8 +67,38 @@ public interface IDirectGrantService
         bool limitTo24Hours,
         string? ipAddress,
         string? userAgent,
-        Guid? createdBySubjectId,
+        CredentialMaker? maker,
         AuthAuditActor? actor = null,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Creates a direct grant on the request's tenant whose token has the form Nightscout gives a
+    /// subject (<see cref="LegacyNightscoutToken.Of"/>). The full digest is stored, so the token can be
+    /// shown again. The grant has no expiry of its own.
+    /// </summary>
+    /// <param name="subjectId">The subject the grant is issued to.</param>
+    /// <param name="label">The human-readable label, which the token's prefix is taken from.</param>
+    /// <param name="scopes">The requested scopes; normalized before storage.</param>
+    /// <param name="roleNames">The roles the scopes were worked out from, kept to be shown.</param>
+    /// <param name="notes">The subject's notes, kept to be shown.</param>
+    /// <param name="limitTo24Hours">As for <see cref="CreateAsync"/>.</param>
+    /// <param name="hashedSecret">
+    /// The SHA-1 of the API secret the caller signed in with, for <see cref="LegacyNightscoutToken.DigestOf"/>;
+    /// null for a random digest.
+    /// </param>
+    /// <param name="maker">As for <see cref="CreateAsync"/>.</param>
+    /// <param name="ct">The cancellation token.</param>
+    /// <returns>The created grant, or an error message describing the invalid input.</returns>
+    /// <exception cref="MemberAccessChangedException">The maker was removed before the grant was stored.</exception>
+    Task<DirectGrantCreationResult> CreateNightscoutTokenAsync(
+        Guid subjectId,
+        string label,
+        IReadOnlyCollection<string>? scopes,
+        IReadOnlyList<string> roleNames,
+        string? notes,
+        bool limitTo24Hours,
+        string? hashedSecret,
+        CredentialMaker? maker,
         CancellationToken ct = default);
 
     /// <summary>
@@ -106,10 +139,19 @@ public interface IDirectGrantService
     /// <summary>
     /// Removes the expiry of device credential <paramref name="grantId"/> on the request's tenant, so
     /// it does not stop when the member who set it up leaves, as
-    /// <see cref="IOAuthGrantRepository.KeepDeviceCredentialAsync"/> does.
+    /// <see cref="IOAuthGrantRepository.KeepDeviceCredentialAsync"/> does, holding the keeper's lock
+    /// (<see cref="MemberCreations.LockKeeperAsync"/>).
     /// </summary>
+    /// <param name="grantId">The device credential.</param>
+    /// <param name="keeperSubjectId">The caller who keeps it.</param>
+    /// <param name="keeperReadAsMember">Whether the request read the keeper as a member of its tenant.</param>
+    /// <param name="ct">The cancellation token.</param>
     /// <returns>False when it is not an unrevoked device credential.</returns>
-    Task<bool> KeepDeviceCredentialAsync(Guid grantId, CancellationToken ct = default);
+    /// <exception cref="MemberAccessChangedException">
+    /// The keeper's direct reason was removed or given an end before the keep was stored; nothing is changed.
+    /// </exception>
+    Task<bool> KeepDeviceCredentialAsync(
+        Guid grantId, Guid keeperSubjectId, bool keeperReadAsMember, CancellationToken ct = default);
 }
 
 /// <summary>
@@ -154,7 +196,7 @@ public class DirectGrantService : IDirectGrantService
             : DbUnitOfWork.OpenAsync(_contexts, ct);
 
     /// <inheritdoc />
-    public async Task<DirectGrantCreationResult> CreateAsync(
+    public Task<DirectGrantCreationResult> CreateAsync(
         Guid? pinnedTenantId,
         Guid subjectId,
         string label,
@@ -163,9 +205,55 @@ public class DirectGrantService : IDirectGrantService
         bool limitTo24Hours,
         string? ipAddress,
         string? userAgent,
-        Guid? createdBySubjectId,
+        CredentialMaker? maker,
         AuthAuditActor? actor = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        MintAsync(
+            _ => (TokenPrefix + Base64UrlEncode(RandomNumberGenerator.GetBytes(TokenRandomBytes)), null),
+            pinnedTenantId, subjectId, label, scopes, expiresAt, limitTo24Hours, ipAddress, userAgent, maker, actor,
+            roleNames: null, notes: null, ct);
+
+    /// <inheritdoc />
+    public Task<DirectGrantCreationResult> CreateNightscoutTokenAsync(
+        Guid subjectId,
+        string label,
+        IReadOnlyCollection<string>? scopes,
+        IReadOnlyList<string> roleNames,
+        string? notes,
+        bool limitTo24Hours,
+        string? hashedSecret,
+        CredentialMaker? maker,
+        CancellationToken ct = default) =>
+        MintAsync(
+            id =>
+            {
+                var digest = hashedSecret is null
+                    ? LegacyNightscoutToken.RandomDigest()
+                    : LegacyNightscoutToken.DigestOf(hashedSecret, id.ToString());
+                return (LegacyNightscoutToken.Of(label, digest), digest);
+            },
+            pinnedTenantId: null, subjectId, label, scopes, expiresAt: null, limitTo24Hours,
+            ipAddress: null, userAgent: null, maker, actor: null, roleNames, notes, ct);
+
+    /// <remarks>
+    /// <paramref name="mint"/> makes the token for the id the grant gets, and the digest it is a prefix of when
+    /// it has Nightscout's form.
+    /// </remarks>
+    private async Task<DirectGrantCreationResult> MintAsync(
+        Func<Guid, (string Plaintext, string? LegacyDigest)> mint,
+        Guid? pinnedTenantId,
+        Guid subjectId,
+        string label,
+        IReadOnlyCollection<string>? scopes,
+        DateTime? expiresAt,
+        bool limitTo24Hours,
+        string? ipAddress,
+        string? userAgent,
+        CredentialMaker? maker,
+        AuthAuditActor? actor,
+        IReadOnlyList<string>? roleNames,
+        string? notes,
+        CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(label))
         {
@@ -183,28 +271,37 @@ public class DirectGrantService : IDirectGrantService
             return DirectGrantCreationResult.Invalid("No valid scopes provided");
         }
 
-        var randomBytes = RandomNumberGenerator.GetBytes(TokenRandomBytes);
-        var plaintextToken = TokenPrefix + Base64UrlEncode(randomBytes);
+        var newGrantId = Guid.CreateVersion7();
+        var (plaintextToken, legacyDigest) = mint(newGrantId);
 
         await using var unit = await OpenAsync(pinnedTenantId, ct);
         var grants = new OAuthGrantRepository(unit);
-        var grantId = await grants.CreateAsync(
-            new NewOAuthGrant(
-                ClientEntityId: null,
-                subjectId,
-                OAuthGrantTypes.Direct,
-                normalizedScopes,
-                label,
-                TokenHash: HashUtils.Sha256Hex(plaintextToken),
-                // Also store the SHA-1 of the token so uploaders that use the legacy Nightscout
-                // api-secret protocol (Loop, AAPS, Trio, iAPS) — which pre-hash the value with SHA-1
-                // before sending — authenticate with this same token via ApiKeyHandler's legacy path.
-                LegacySecretHash: HashUtils.Sha1Hex(plaintextToken),
-                expiresAt,
-                limitTo24Hours,
-                CreatedBySubjectId: createdBySubjectId),
-            ct);
-        await unit.CommitAsync(token => unit.Context.SaveChangesAsync(token), ct);
+        // Also store the SHA-1 of the token so uploaders that use the legacy Nightscout
+        // api-secret protocol (Loop, AAPS, Trio, iAPS), which pre-hash the value with SHA-1
+        // before sending, authenticate with this same token via ApiKeyHandler's legacy path.
+        var legacySecretHash = HashUtils.Sha1Hex(plaintextToken);
+        var stored = new NewOAuthGrant(
+            ClientEntityId: null,
+            subjectId,
+            OAuthGrantTypes.Direct,
+            normalizedScopes,
+            label,
+            TokenHash: HashUtils.Sha256Hex(plaintextToken),
+            LegacySecretHash: legacySecretHash,
+            expiresAt,
+            limitTo24Hours,
+            LegacyTokenDigest: legacyDigest,
+            Id: newGrantId,
+            RoleNames: roleNames,
+            Notes: notes);
+        var grantId = await unit.CommitAsync(async token =>
+        {
+            var id = maker is null
+                ? await grants.CreateAsync(stored, token)
+                : await grants.CreateMadeAsync(stored, maker, token);
+            await unit.Context.SaveChangesAsync(token);
+            return id;
+        }, grants.LandedAsync, ct: ct);
         var grant = await grants.GetAsync(grantId, ct)
             ?? throw new InvalidOperationException($"Grant {grantId} is not readable on the unit that created it.");
 
@@ -279,9 +376,14 @@ public class DirectGrantService : IDirectGrantService
             return true;
         }
 
-        var outcome = await _grantRevocation.StageAsync(unit, grant, _time.GetUtcNow().UtcDateTime, ct);
-        await unit.CommitAsync(token => unit.Context.SaveChangesAsync(token), ct);
-        _grantRevocation.EvictSessions([grant]);
+        var outcome = await unit.CommitAsync(
+            async token =>
+            {
+                var staged = await _grantRevocation.StageAsync(unit, grant, _time.GetUtcNow().UtcDateTime, token);
+                await unit.Context.SaveChangesAsync(token);
+                return staged;
+            },
+            ct: ct);
 
         _logger.LogInformation(
             "DirectGrantAudit: {Event} grant_id={GrantId} subject_id={SubjectId} revoked_devices={DeviceCount}",
@@ -300,12 +402,18 @@ public class DirectGrantService : IDirectGrantService
     }
 
     /// <inheritdoc />
-    public async Task<bool> KeepDeviceCredentialAsync(Guid grantId, CancellationToken ct = default)
+    public async Task<bool> KeepDeviceCredentialAsync(
+        Guid grantId, Guid keeperSubjectId, bool keeperReadAsMember, CancellationToken ct = default)
     {
         await using var unit = await DbUnitOfWork.OpenAsync(_contexts, ct);
-        var kept = await new OAuthGrantRepository(unit).KeepDeviceCredentialAsync(grantId, ct);
-        await unit.CommitAsync(token => unit.Context.SaveChangesAsync(token), ct);
-        return kept;
+        var grants = new OAuthGrantRepository(unit);
+        return await unit.CommitJudgedByCommitAsync(async token =>
+        {
+            await MemberCreations.LockKeeperAsync(unit, keeperSubjectId, keeperReadAsMember, _time.GetUtcNow().UtcDateTime, token);
+            var kept = await grants.KeepDeviceCredentialAsync(grantId, token);
+            await unit.Context.SaveChangesAsync(token);
+            return kept;
+        }, standsWithoutCheck: kept => !kept, ct);
     }
 
     private static string Base64UrlEncode(byte[] bytes)

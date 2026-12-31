@@ -19,26 +19,31 @@ vi.mock("$app/navigation", async (importOriginal) => ({
 
 import Page from "./+page.svelte";
 import type { PageData } from "./$types";
+import { words } from "#lib/test-utils/words.js";
 
 const next = "/?welcome=1";
 
 describe("join recovery email step", () => {
   beforeEach(() => {
-    setRecoveryEmail.mockReset().mockResolvedValue({ email: "a@example.test", confirmed: false, sent: true });
+    setRecoveryEmail
+      .mockReset()
+      .mockResolvedValue({ email: "a@example.test", confirmed: false, sent: true });
     updateStatus.mockReset().mockResolvedValue({});
     goto.mockReset().mockResolvedValue(undefined);
   });
 
   it("explains what the address is for and offers save and skip alike", async () => {
-    render(Page, { data: { next } as PageData });
+    await render(Page, { data: { next } as PageData });
 
     await expect.element(page.getByText(/If you lose this device/)).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Save and send confirmation" })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Save and send confirmation" }))
+      .toBeVisible();
     await expect.element(page.getByRole("button", { name: "Skip for now" })).toBeVisible();
   });
 
   it("saves, sends and goes where joining went", async () => {
-    render(Page, { data: { next } as PageData });
+    await render(Page, { data: { next } as PageData });
 
     await page.getByLabelText("Recovery email").fill("a@example.test");
     await page.getByRole("button", { name: "Save and send confirmation" }).click();
@@ -49,7 +54,7 @@ describe("join recovery email step", () => {
   });
 
   it("skips to the same place and records the skip as a dismissal", async () => {
-    render(Page, { data: { next } as PageData });
+    await render(Page, { data: { next } as PageData });
 
     await page.getByRole("button", { name: "Skip for now" }).click();
 
@@ -64,7 +69,7 @@ describe("join recovery email step", () => {
   it("still skips when the dismissal cannot be recorded", async () => {
     updateStatus.mockRejectedValue(new Error("offline"));
     vi.spyOn(console, "error").mockImplementation(() => {});
-    render(Page, { data: { next } as PageData });
+    await render(Page, { data: { next } as PageData });
 
     await page.getByRole("button", { name: "Skip for now" }).click();
 
@@ -72,13 +77,16 @@ describe("join recovery email step", () => {
   });
 
   it("shows the outcome and waits for Continue when the link was throttled", async () => {
-    setRecoveryEmail.mockRejectedValue({ status: 429, body: { message: "x", code: "email_link_throttled" } });
-    render(Page, { data: { next } as PageData });
+    setRecoveryEmail.mockRejectedValue({
+      status: 429,
+      body: { message: "x", code: "email_link_throttled" },
+    });
+    await render(Page, { data: { next } as PageData });
 
     await page.getByLabelText("Recovery email").fill("a@example.test");
     await page.getByRole("button", { name: "Save and send confirmation" }).click();
 
-    await expect.element(page.getByText(/send a link from account settings/)).toBeVisible();
+    await expect.element(page.getByText(words("send a link from account settings"))).toBeVisible();
     expect(page.getByText(/Resend/).elements()).toHaveLength(0);
     expect(goto).not.toHaveBeenCalled();
     await page.getByRole("button", { name: "Continue" }).click();
@@ -86,8 +94,11 @@ describe("join recovery email step", () => {
   });
 
   it("shows the outcome and waits for Continue when the link could not be sent", async () => {
-    setRecoveryEmail.mockRejectedValue({ status: 502, body: { message: "x", code: "email_delivery_failed" } });
-    render(Page, { data: { next } as PageData });
+    setRecoveryEmail.mockRejectedValue({
+      status: 502,
+      body: { message: "x", code: "email_delivery_failed" },
+    });
+    await render(Page, { data: { next } as PageData });
 
     await page.getByLabelText("Recovery email").fill("a@example.test");
     await page.getByRole("button", { name: "Save and send confirmation" }).click();
@@ -97,8 +108,11 @@ describe("join recovery email step", () => {
   });
 
   it("stays on the step with the reason when the address is refused", async () => {
-    setRecoveryEmail.mockRejectedValue({ status: 400, body: { message: "Enter a valid address." } });
-    render(Page, { data: { next } as PageData });
+    setRecoveryEmail.mockRejectedValue({
+      status: 400,
+      body: { message: "Enter a valid address." },
+    });
+    await render(Page, { data: { next } as PageData });
 
     await page.getByLabelText("Recovery email").fill("a@example.test");
     await page.getByRole("button", { name: "Save and send confirmation" }).click();

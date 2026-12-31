@@ -5,10 +5,11 @@ import { describe, expect, it, vi } from "vitest";
 import Finish, { type ImportResult, type SourceResult } from "./Finish.svelte";
 import { PatientRelationship } from "#lib/api/index.js";
 import { patientVoice, type PatientVoice } from "#lib/onboarding/patient-voice.svelte.js";
+import { words } from "#lib/test-utils/words.js";
 
 const noop = () => {};
 
-function renderFinish(
+async function renderFinish(
   path: "fresh" | "migration",
   {
     source = null,
@@ -28,45 +29,39 @@ function renderFinish(
 
 describe("Finish", () => {
   it("does not claim a data source when none was connected", async () => {
-    renderFinish("fresh");
+    await renderFinish("fresh");
 
-    await expect
-      .element(page.getByText(/have not connected a data source yet/))
-      .toBeVisible();
+    await expect.element(page.getByText(/have not connected a data source yet/)).toBeVisible();
     await expect.element(page.getByText(/CGM is connected/)).not.toBeInTheDocument();
     await expect.element(page.getByText(/target range/)).not.toBeInTheDocument();
   });
 
   it("says a saved connector has yet to sync", async () => {
-    renderFinish("fresh", { source: "connector-saved" });
+    await renderFinish("fresh", { source: "connector-saved" });
 
-    await expect
-      .element(page.getByText(/after its first sync/))
-      .toBeVisible();
+    await expect.element(page.getByText(words("after its first sync"))).toBeVisible();
   });
 
   it("says an uploader is sending only once it is", async () => {
-    renderFinish("fresh", { source: "uploader-receiving" });
+    await renderFinish("fresh", { source: "uploader-receiving" });
 
-    await expect
-      .element(page.getByText(/is sending readings to Nocturne/))
-      .toBeVisible();
+    await expect.element(page.getByText(/is sending readings to Nocturne/)).toBeVisible();
   });
 
   it.each([
-    [null, /has not been imported yet/],
-    ["failed", /some or all of the history is missing/],
-    ["running", /may still be\s+running/],
-    ["partial", /not all of it/],
-    ["complete", /now has a copy of/],
+    [null, words("has not been imported yet")],
+    ["failed", words("some or all of the history is missing")],
+    ["running", words("may still be running")],
+    ["partial", words("not all of it")],
+    ["complete", words("now has a copy of")],
   ] as const)("describes a %s import as it ended", async (importResult, lead) => {
-    renderFinish("migration", { importResult });
+    await renderFinish("migration", { importResult });
 
     await expect.element(page.getByText(lead)).toBeVisible();
   });
 
   it("welcomes the data home only after a complete import", async () => {
-    renderFinish("migration", { importResult: "partial" });
+    await renderFinish("migration", { importResult: "partial" });
 
     await expect.element(page.getByRole("heading", { name: /You are in/ })).toBeVisible();
     await expect.element(page.getByText(/is home/)).not.toBeInTheDocument();
@@ -77,7 +72,7 @@ describe("Finish", () => {
     [PatientRelationship.Caregiver, "Sam's data is home.", /Sam's uploaders keep\s+sending/],
     [undefined, "The data is home.", /its uploaders keep\s+sending/],
   ])("words a complete import for %s", async (relationship, heading, body) => {
-    renderFinish("migration", {
+    await renderFinish("migration", {
       importResult: "complete",
       voice: patientVoice({ relationship, patientName: "Sam" }),
     });
@@ -88,7 +83,7 @@ describe("Finish", () => {
 
   it("ends the core by continuing to the setup hub", async () => {
     const onContinue = vi.fn();
-    render(Finish, {
+    await render(Finish, {
       path: "fresh",
       source: null,
       importResult: null,
@@ -104,7 +99,7 @@ describe("Finish", () => {
 
   it("offers the quick tour and none of the retired setup guides", async () => {
     const onTakeTour = vi.fn();
-    render(Finish, {
+    await render(Finish, {
       path: "migration",
       source: null,
       importResult: "complete",
@@ -121,7 +116,7 @@ describe("Finish", () => {
   });
 
   it("offers no public share link", async () => {
-    renderFinish("fresh");
+    await renderFinish("fresh");
 
     await expect.element(page.getByText(/share link/i)).not.toBeInTheDocument();
     await expect.element(page.getByRole("checkbox")).not.toBeInTheDocument();

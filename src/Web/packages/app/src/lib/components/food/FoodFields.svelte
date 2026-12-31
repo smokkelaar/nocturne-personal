@@ -68,7 +68,8 @@
 
   function setEnergy(value: number | null | undefined) {
     energyInput = typeof value === "number" ? value : undefined;
-    draft.energy = typeof value === "number" ? energyFromDisplayUnits(value, energyUnit) : undefined;
+    draft.energy =
+      typeof value === "number" ? energyFromDisplayUnits(value, energyUnit) : undefined;
     writtenEnergy = draft.energy;
   }
 </script>
@@ -82,28 +83,17 @@
   <div class="grid grid-cols-2 gap-3 @md:grid-cols-3 @3xl:grid-cols-5">
     <div class="flex flex-col gap-1">
       <Label for="{uid}-fat" size="sm" variant="muted">
-        Fat <span class="text-2xs font-normal text-foreground/30">
-          optional
-        </span>
+        Fat <span class="text-2xs font-normal text-foreground/30">optional</span>
       </Label>
       <div class="flex items-center gap-2">
-        <Input
-          type="number"
-          id="{uid}-fat"
-          name="fat"
-          bind:value={draft.fat}
-          min="0"
-          step="0.1"
-        />
+        <Input type="number" id="{uid}-fat" name="fat" bind:value={draft.fat} min="0" step="any" />
         <span class="shrink-0 text-xs text-muted-foreground">g</span>
       </div>
     </div>
 
     <div class="flex flex-col gap-1">
       <Label for="{uid}-protein" size="sm" variant="muted">
-        Protein <span class="text-2xs font-normal text-foreground/30">
-          optional
-        </span>
+        Protein <span class="text-2xs font-normal text-foreground/30">optional</span>
       </Label>
       <div class="flex items-center gap-2">
         <Input
@@ -112,7 +102,7 @@
           name="protein"
           bind:value={draft.protein}
           min="0"
-          step="0.1"
+          step="any"
         />
         <span class="shrink-0 text-xs text-muted-foreground">g</span>
       </div>
@@ -120,9 +110,7 @@
 
     <div class="flex flex-col gap-1">
       <Label for="{uid}-energy" size="sm" variant="muted">
-        Energy <span class="text-2xs font-normal text-foreground/30">
-          optional
-        </span>
+        Energy <span class="text-2xs font-normal text-foreground/30">optional</span>
       </Label>
       <div class="flex items-center gap-2">
         <Input
@@ -132,7 +120,7 @@
           bind:value={() => energyInput, setEnergy}
           onblur={() => (energyInput = displayedEnergy())}
           min="0"
-          step="1"
+          step="any"
         />
         <span class="shrink-0 text-xs text-muted-foreground">{energyUnit}</span>
       </div>
@@ -159,15 +147,13 @@
     class="grid grid-cols-2 items-start gap-3 @md:grid-cols-[1.6fr_110px_110px] @6xl:grid-cols-[1.6fr_110px_110px_1fr_1.4fr]"
   >
     <div class="col-span-2 flex flex-col gap-1 @md:col-span-1">
-      <Label for="{uid}-name" size="sm" variant="muted">
-        Name {@render required()}
-      </Label>
+      <Label for="{uid}-name" size="sm" variant="muted">Name {@render required()}</Label>
       <Input
         id="{uid}-name"
         name="name"
         type="text"
         required
-        placeholder="e.g. Greek yogurt, plain"
+        placeholder="For example, Greek yogurt"
         bind:ref={nameRef}
         bind:value={draft.name}
       />
@@ -186,7 +172,7 @@
           required
           bind:value={draft.carbs}
           min="0"
-          step="0.1"
+          step="any"
         />
         <InputGroup.Addon align="inline-end">g</InputGroup.Addon>
       </InputGroup.Root>
@@ -197,9 +183,7 @@
     </div>
 
     <div class="flex flex-col gap-1">
-      <Label for="{uid}-portion" size="sm" variant="muted">
-        Portion {@render required()}
-      </Label>
+      <Label for="{uid}-portion" size="sm" variant="muted">Portion {@render required()}</Label>
       <InputGroup.Root>
         <InputGroup.Input
           id="{uid}-portion"
@@ -208,7 +192,7 @@
           required
           bind:value={draft.portion}
           min="0"
-          step="1"
+          step="any"
         />
         <InputGroup.Addon align="inline-end">
           {draft.unit ?? "g"}
@@ -236,9 +220,7 @@
     </div>
 
     <div class="col-span-2 flex flex-col gap-1 @md:col-span-3 @6xl:col-span-1">
-      <Label id="{uid}-gi-label" size="sm" variant="muted">
-        Glycemic index
-      </Label>
+      <Label id="{uid}-gi-label" size="sm" variant="muted">Glycemic index</Label>
       <ToggleGroup.Root
         aria-labelledby="{uid}-gi-label"
         type="single"
@@ -276,10 +258,7 @@
               size="inline-xs"
               class="select-none"
             >
-              <span
-                class="inline-flex transition-transform"
-                class:rotate-90={showDetails}
-              >
+              <span class="inline-flex transition-transform" class:rotate-90={showDetails}>
                 <ChevronRight class="h-3 w-3" />
               </span>
               {showDetails ? "Hide" : "Add"} fat, protein, category...

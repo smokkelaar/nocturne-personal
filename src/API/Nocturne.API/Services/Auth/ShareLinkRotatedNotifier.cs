@@ -67,11 +67,11 @@ public sealed class ShareLinkRotatedNotifier : IShareLinkRotatedNotifier
                 AuditEndpoint);
 
             // Title and subtitle are i18n keys resolved by the frontend copy layer
-            // (notification-labels.ts); the backend has no copy layer. No token appears here.
+            // (notification-labels.svelte.ts); the backend has no copy layer. No token appears here.
             await tenantScope.ServiceProvider.GetRequiredService<IInAppNotificationService>()
                 .CreateNotificationAsync(
                     userId: ownerSubjectId,
-                    type: InAppNotificationType.SharingLinkRotated.ToWireString(),
+                    type: InAppNotificationType.SharingLinkRotated,
                     title: NotificationLabel.ShareLinkRotated.ToWireString(),
                     subtitle: NotificationLabel.ShareLinkRotatedSubtitle.ToWireString(),
                     sourceId: tenantId.ToString(),

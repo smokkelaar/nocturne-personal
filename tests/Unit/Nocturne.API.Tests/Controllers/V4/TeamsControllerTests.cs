@@ -8,9 +8,10 @@ using Microsoft.AspNetCore.Mvc.Routing;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
-using Moq;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using Nocturne.API.Controllers.V4.Identity;
+using Nocturne.API.Extensions;
 using Nocturne.API.Services.Auth;
 using Nocturne.API.Services.Identity;
 using Nocturne.API.Tests.Infrastructure;
@@ -250,6 +251,7 @@ public class TeamsControllerTests
     [InlineData(TeamInviteRefusal.Revoked, "This invite has been revoked.", TeamProblemCodes.Revoked)]
     [InlineData(TeamInviteRefusal.UsedUp, "This invite has reached its maximum uses.", TeamProblemCodes.UsedUp)]
     [InlineData(TeamInviteRefusal.NoLongerValid, "This invite is no longer valid.", TeamProblemCodes.NoLongerValid)]
+    [InlineData(TeamInviteRefusal.RemovedSince, "You were removed from this team after this invite was made.", TeamProblemCodes.RemovedSince)]
     [InlineData(TeamInviteRefusal.AlreadyMember, "You are already a member of this team.", TeamProblemCodes.AlreadyMember)]
     public async Task An_invite_that_cannot_be_accepted_states_why(TeamInviteRefusal refusal, string detail, string code)
     {
@@ -269,6 +271,7 @@ public class TeamsControllerTests
     [InlineData(TeamInviteRefusal.Revoked, TeamProblemCodes.Revoked)]
     [InlineData(TeamInviteRefusal.UsedUp, TeamProblemCodes.UsedUp)]
     [InlineData(TeamInviteRefusal.NoLongerValid, TeamProblemCodes.NoLongerValid)]
+    [InlineData(TeamInviteRefusal.RemovedSince, TeamProblemCodes.RemovedSince)]
     public async Task Looking_up_an_invite_that_cannot_be_accepted_carries_the_code(TeamInviteRefusal refusal, string code)
     {
         _teams.Setup(t => t.GetInviteInfoAsync(It.IsAny<string>(), Caller, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
@@ -369,6 +372,7 @@ public class TeamsControllerTests
     [InlineData(TeamInviteRefusal.Revoked, TeamProblemCodes.Revoked)]
     [InlineData(TeamInviteRefusal.UsedUp, TeamProblemCodes.UsedUp)]
     [InlineData(TeamInviteRefusal.NoLongerValid, TeamProblemCodes.NoLongerValid)]
+    [InlineData(TeamInviteRefusal.RemovedSince, TeamProblemCodes.RemovedSince)]
     [InlineData(TeamInviteRefusal.StaffEndPassed, TeamProblemCodes.StaffInviteEndPassed)]
     public async Task Looking_up_a_staff_invite_that_cannot_be_accepted_carries_the_code(TeamInviteRefusal refusal, string code)
     {
@@ -487,6 +491,19 @@ public class TeamsControllerTests
         var problem = result.Should().BeOfType<ObjectResult>().Subject;
         problem.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         CodeOf(problem).Should().Be(code);
+    }
+
+    [Fact]
+    public async Task A_new_access_link_names_the_configured_site_origin()
+    {
+        _teams.Setup(t => t.CreateAccessLinkAsync(TeamId, Caller, It.IsAny<NewTeamAccessLink>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Guid.CreateVersion7());
+
+        var result = await Controller(Session(), "nocturne.run:8443", "clinic.nocturne.run").CreateAccessLink(
+            TeamId, new CreateTeamAccessLinkRequest("Clinic", RoleSeeds.Viewer, true, null), default);
+
+        result.Should().BeOfType<ObjectResult>().Which.Value.Should().BeOfType<TeamAccessLinkCreated>()
+            .Which.LinkUrl.Should().Be($"https://clinic.nocturne.run:8443{TeamsController.AccessPath}?token=minted-token");
     }
 
     [Fact]
@@ -664,25 +681,28 @@ public class TeamsControllerTests
         SessionId = LiveSession.Id,
     };
 
-    private TeamsController Controller(AuthContext auth)
+    private TeamsController Controller(AuthContext auth, string baseDomain = "", string host = "example.test")
     {
         var jwt = new Mock<IJwtService>();
         jwt.Setup(j => j.GenerateRefreshToken()).Returns("minted-token");
-        var httpContext = HttpContext(auth);
-        httpContext.Request.Scheme = "https";
-        httpContext.Request.Host = new HostString("example.test");
+        var httpContext = HttpContext(auth, baseDomain);
+        httpContext.Request.Scheme = "http";
+        httpContext.Request.Host = new HostString(host);
+        if (baseDomain.Length > 0)
+            httpContext.SetTenantContext(new TenantContext(Guid.NewGuid(), "clinic", "Clinic", true, false));
         return new TeamsController(_teams.Object, _policies.Object, jwt.Object, TimeProvider.System)
         {
             ControllerContext = new ControllerContext { HttpContext = httpContext },
         };
     }
 
-    private DefaultHttpContext HttpContext(AuthContext auth)
+    private DefaultHttpContext HttpContext(AuthContext auth, string baseDomain = "")
     {
         var services = new ServiceCollection();
         services.AddMvcCore();
         services.AddSingleton(_subjects.Object);
         services.AddLiveSession();
+        services.AddBaseDomain(baseDomain);
         var httpContext = new DefaultHttpContext { RequestServices = services.BuildServiceProvider() };
         httpContext.Items["AuthContext"] = auth;
         return httpContext;

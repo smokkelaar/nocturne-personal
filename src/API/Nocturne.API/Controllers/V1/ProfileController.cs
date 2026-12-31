@@ -2,12 +2,17 @@ using System.Text.Json;
 using System.Globalization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Nocturne.API.Services.V4;
 using Nocturne.API.Attributes;
 using Nocturne.API.Configuration;
 using Nocturne.API.Authorization;
 using Nocturne.API.Extensions;
+using Nocturne.API.Filters;
 using Nocturne.API.Helpers;
+using Nocturne.API.Services.Profiles;
+using Nocturne.Core.Contracts.Legacy;
 using Nocturne.Core.Models.Authorization;
+using Nocturne.Core.Contracts.Platform;
 using Nocturne.Core.Contracts.Profiles;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Queries;
@@ -31,23 +36,55 @@ public class ProfileController : ControllerBase
 {
     private readonly IProfileProjectionService _projectionService;
     private readonly IProfileWriteService _writeService;
+    private readonly IDocumentProcessingService _documentProcessingService;
     private readonly ILogger<ProfileController> _logger;
+    private readonly ICollectionLastModifiedReader _collections;
+    private readonly TimeProvider _time;
 
     /// <summary>
     /// Initializes a new instance of <see cref="ProfileController"/>.
     /// </summary>
     /// <param name="projectionService">Service for reading legacy profile projections from V4 data.</param>
     /// <param name="writeService">Service for profile write operations.</param>
+    /// <param name="documentProcessingService">Sanitizes every string of a profile a write stores.</param>
     /// <param name="logger">Logger instance.</param>
+    /// <param name="collections">When the profile collection last changed, for <c>Last-Modified</c>.</param>
+    /// <param name="time">The clock that tells whether the second of the last change is over.</param>
     public ProfileController(
         IProfileProjectionService projectionService,
         IProfileWriteService writeService,
-        ILogger<ProfileController> logger
+        IDocumentProcessingService documentProcessingService,
+        ILogger<ProfileController> logger,
+        ICollectionLastModifiedReader collections,
+        TimeProvider time
     )
     {
         _projectionService = projectionService;
         _writeService = writeService;
+        _documentProcessingService = documentProcessingService;
         _logger = logger;
+        _collections = collections;
+        _time = time;
+    }
+
+    /// <summary>
+    /// Answers 304 when the client holds what <paramref name="newest"/> would be served as
+    /// (<see cref="NotModifiedExtensions.NotModifiedSinceWrite"/>). What it serves last changed at its own time, or at
+    /// the newest <see cref="ProfileChange"/>. The document's served stamp alone can go down (deleting the newest
+    /// version of a store it joins leaves the older one's), which would answer 304 over a changed document.
+    /// </summary>
+    /// <param name="newest">The newest document served, or null for an empty list.</param>
+    /// <param name="ct">Cancels the read.</param>
+    /// <returns>The 304, or null when the body is to be sent.</returns>
+    private async Task<ActionResult?> NotModifiedAsync(Profile? newest, CancellationToken ct)
+    {
+        var change = await _collections.ProfileChangeAsync(ct);
+        if (change.Unreadable)
+            return this.NotModifiedSinceWrite(null, _time);
+
+        var last = new[] { newest?.Mills, newest?.SrvModified, change.At?.ToMills() }.Max();
+        return this.NotModifiedSinceWrite(
+            last is { } mills ? DateTimeOffset.FromUnixTimeMilliseconds(mills) : _time.GetUtcNow().AddDays(-1), _time);
     }
 
     /// <summary>
@@ -59,7 +96,7 @@ public class ProfileController : ControllerBase
     [HttpGet]
     [NightscoutEndpoint("/api/v1/profile")]
     [ProducesResponseType(typeof(Profile[]), 200)]
-    [ProducesResponseType(typeof(Profile[]), 304)] // Not Modified response
+    [ProducesResponseType(304)]
     [RequireScope(Scope.TherapyRead)]
     public async Task<ActionResult<Profile[]>> GetProfiles(
         [FromQuery] int? count = null,
@@ -75,48 +112,23 @@ public class ProfileController : ControllerBase
         try
         {
             // Limit count to reasonable maximum to prevent abuse
-            var pageSize = Math.Max(1, Math.Min(LegacyReadLimits.ZeroAsAbsent(count) ?? 10, 1000));
+            var pageSize = Math.Min(count ?? 10, 1000);
             var profiles = await _projectionService.GetProfilesAsync(
                 count: pageSize,
                 skip: 0,
                 ct: cancellationToken
             );
-            var profilesArray = profiles.ToArray();
+            var profilesArray = PushTargetReadGuard.Redact(profiles, HttpContext!).ToArray();
+            if (profilesArray.Length == 0 && await _projectionService.GetProjectedProfileAsync(cancellationToken) is { } projected)
+                profilesArray = [projected];
 
-            // Set Last-Modified header for caching
-            DateTimeOffset lastModified;
-            if (profilesArray.Length > 0)
+            if (await NotModifiedAsync(profilesArray.FirstOrDefault(), cancellationToken) is { } notModified)
             {
-                // Set Last-Modified header based on most recent profile
-                lastModified = DateTimeOffset.FromUnixTimeMilliseconds(profilesArray[0].Mills);
-            }
-            else
-            {
-                lastModified = DateTimeOffset.UtcNow.AddDays(-1); // Default fallback
+                _logger.LogDebug("Returning 304 Not Modified for profiles request");
+                return notModified;
             }
 
-            Response.Headers.LastModified = lastModified.ToString("R", CultureInfo.InvariantCulture);
-
-            // Check If-Modified-Since header for conditional requests
-            if (Request.Headers.IfModifiedSince.Count > 0)
-            {
-                if (
-                    DateTimeOffset.TryParse(
-                        Request.Headers.IfModifiedSince.ToString(),
-                        CultureInfo.InvariantCulture,
-                        DateTimeStyles.None,
-                        out var ifModifiedSince
-                    )
-                )
-                {
-                    if (lastModified <= ifModifiedSince)
-                    {
-                        _logger.LogDebug("Returning 304 Not Modified for profiles request");
-                        return StatusCode(304, Array.Empty<Profile>());
-                    }
-                }
-            }
-
+            ProfileStoreLimits.CheckRepeated(profilesArray);
             _logger.LogDebug("Returning {Count} profiles", profilesArray.Length);
             return Ok(profilesArray);
         }
@@ -136,8 +148,9 @@ public class ProfileController : ControllerBase
     /// </summary>
     /// <param name="count">Maximum number of profiles to return (default: 10)</param>
     /// <param name="cancellationToken">Cancellation token</param>
-    /// <returns>List of profiles matching the find query, newest first</returns>
+    /// <returns>List of profiles matching the find query, newest first or as <c>sort</c> asks</returns>
     [HttpGet("/api/v1/profiles")]
+    [LegacyQuery("profile", Sorts = true)]
     [NightscoutEndpoint("/api/v1/profiles")]
     [ProducesResponseType(typeof(Profile[]), 200)]
     [RequireScope(Scope.TherapyRead)]
@@ -151,17 +164,22 @@ public class ProfileController : ControllerBase
             var queryString = HttpContext?.Request?.QueryString.ToString() ?? string.Empty;
             var find = FindQuery.Parse(queryString.TrimStart('?'));
 
-            var pageSize = Math.Max(1, Math.Min(LegacyReadLimits.ZeroAsAbsent(count) ?? 10, 1000));
+            var pageSize = Math.Min(count ?? 10, 1000);
 
             // Filter before limiting: a find that excludes the newest documents must still
             // surface older matches. Profile history is small, so fetch the route's maximum.
-            var profiles = await _projectionService.GetProfilesAsync(
-                count: 1000,
+            var newestFirst = LegacyReadSort.Of(HttpContext?.Request, "profile").Descending;
+            var pageIsNewest = newestFirst && find.IsEmpty && !find.HasInexactCondition;
+            var profiles = (await _projectionService.GetProfilesAsync(
+                count: pageIsNewest && pageSize > 0 ? pageSize : 1000,
                 skip: 0,
                 ct: cancellationToken
-            );
+            )).ToList();
+            ProfileStoreLimits.CheckRepeated(profiles);
 
-            return Ok(profiles.Where(find.Matches).Take(pageSize).ToArray());
+            var ordered = newestFirst ? profiles : profiles.AsEnumerable().Reverse();
+
+            return Ok(PushTargetReadGuard.Redact(ordered, HttpContext!).Until(cancellationToken).Where(find.Matches).Take(pageSize).ToArray());
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -171,12 +189,20 @@ public class ProfileController : ControllerBase
 
     /// <summary>
     /// Create or update a profile.
-    /// Nightscout accepts either a single profile object or an array of profiles.
+    /// Nightscout accepts either a single profile object or an array of profiles. A document whose
+    /// <c>_id</c> names a stored profile, or the one it was served under, replaces that profile: the stores
+    /// it no longer carries are deleted.
     /// </summary>
+    /// <remarks>
+    /// NIGHTSCOUT-COMPAT: Nightscout stores each document. Here one sent alone with no id that states what the newest
+    /// stored one holds, but for its dates, stores nothing and is answered with that one. oref0 uploads its profile each
+    /// night unless the one it reads has its numbers as the text it sent, which are served as numbers here for LoopFollow.
+    /// </remarks>
     /// <param name="body">Profile(s) to create or update (single object or array)</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>Created profiles with assigned IDs as an array</returns>
     [HttpPost]
+    [AcceptsFormBody]
     [Authorize]
     [RequireScope(Scope.TherapyReadWrite)]
     [NightscoutEndpoint("/api/v1/profile")]
@@ -189,12 +215,15 @@ public class ProfileController : ControllerBase
     {
         try
         {
-            var profiles = NightscoutJsonBody.ReadObjects<Profile>(body);
+            var profiles = NightscoutUploadBody.ReadObjects<Profile>(body);
             if (profiles is null)
             {
                 _logger.LogDebug("Invalid profile data format");
                 return BadRequest("Invalid profile data format");
             }
+
+            if (LegacyDocumentId.RefusalOf(body) is { } malformedId)
+                return malformedId;
 
             _logger.LogDebug("Processing {Count} profiles", profiles.Count);
 
@@ -205,16 +234,26 @@ public class ProfileController : ControllerBase
             }
 
             foreach (var created in profiles)
+            {
+                // The stamp reads created_at before the service purifies the record.
+                _documentProcessingService.SanitizeNamed(created, ["created_at"]);
                 StampCreatedAt(created);
+            }
+
+            if (profiles is [{ IsValid: not false } only] && string.IsNullOrEmpty(only.Id)
+                && (await _projectionService.GetStoredProfilesAsync(count: 1, ct: cancellationToken)).FirstOrDefault() is { Id: { } newestId } newest
+                && ProfileDecomposer.Restates(only, newest))
+                return Ok(new[] { await _projectionService.GetProfileByIdAsync(newestId, cancellationToken) ?? newest });
 
             var createdProfiles = await _writeService.CreateProfilesAsync(
                 profiles,
                 cancellationToken
             );
-            var result = createdProfiles.ToArray();
+            if (body.ValueKind == System.Text.Json.JsonValueKind.Object && createdProfiles is { Count: 0, Rejected.Count: 0 })
+                return BadRequest(ProfileUpdate.NothingToWriteMessage);
 
-            _logger.LogDebug("Created {Count} profiles", result.Length);
-            return Ok(result);
+            _logger.LogDebug("Created {Count} profiles", createdProfiles.Count);
+            return Ok(createdProfiles.Rejected.Count == 0 ? createdProfiles.ToArray() : UploadEcho.InSubmittedOrder(createdProfiles));
         }
         catch (JsonException ex)
         {
@@ -230,6 +269,7 @@ public class ProfileController : ControllerBase
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>The saved profile</returns>
     [HttpPut]
+    [AcceptsFormBody]
     [Authorize]
     [RequireScope(Scope.TherapyReadWrite)]
     [NightscoutEndpoint("/api/v1/profile")]
@@ -247,11 +287,12 @@ public class ProfileController : ControllerBase
             return BadRequest("Profile _id is required for update");
         }
 
-        if (profile.Store.Count == 0)
-        {
-            return BadRequest("Profile store must name at least one profile");
-        }
+        // One stored under an id of another shape stays editable.
+        if (!LegacyDocumentId.IsValid(profile.Id)
+            && await _projectionService.GetProfileByIdAsync(profile.Id, cancellationToken) is null)
+            return LegacyDocumentId.Refusal(profile.Id);
 
+        _documentProcessingService.PurifyDocument(profile);
         StampCreatedAt(profile);
 
         var saved = await _writeService.UpdateProfileAsync(
@@ -259,9 +300,12 @@ public class ProfileController : ControllerBase
             profile,
             cancellationToken
         );
-        return saved is null
-            ? Conflict("A profile with this _id was deleted and cannot be recreated")
-            : Ok(saved);
+        return saved switch
+        {
+            null => Conflict("A profile with this _id was deleted and cannot be recreated"),
+            { NothingToWrite: true } => BadRequest(ProfileUpdate.NothingToWriteMessage),
+            _ => Ok(saved.Saved),
+        };
     }
 
     /// <summary>
@@ -271,7 +315,7 @@ public class ProfileController : ControllerBase
     private static void StampCreatedAt(Profile profile)
     {
         if (string.IsNullOrEmpty(profile.CreatedAt))
-            profile.CreatedAt = IsoTimestamp.Format(DateTime.UtcNow);
+            profile.FillCreatedAt(DateTime.UtcNow);
     }
 
     /// <summary>
@@ -347,13 +391,14 @@ public class ProfileController : ControllerBase
     [HttpGet("current")]
     [NightscoutEndpoint("/api/v1/profile/current")]
     [ProducesResponseType(typeof(Profile), 200)]
-    [ProducesResponseType(typeof(Profile[]), 304)] // Not Modified response
+    [ProducesResponseType(304)]
     [RequireScope(Scope.TherapyRead)]
     public async Task<ActionResult> GetCurrentProfile(
         CancellationToken cancellationToken = default
     )
     {
-        var profile = await _projectionService.GetCurrentProfileAsync(cancellationToken);
+        var profile = await _projectionService.GetCurrentProfileAsync(cancellationToken)
+            ?? await _projectionService.GetProjectedProfileAsync(cancellationToken);
 
         if (profile == null)
         {
@@ -361,33 +406,15 @@ public class ProfileController : ControllerBase
             return Content("null", "application/json");
         }
 
-        // Set Last-Modified header for caching
-        var lastModified = DateTimeOffset.FromUnixTimeMilliseconds(profile.Mills);
-        Response.Headers.LastModified = lastModified.ToString("R", CultureInfo.InvariantCulture);
-
-        // Check If-Modified-Since header for conditional requests
-        if (Request.Headers.IfModifiedSince.Count > 0)
+        if (await NotModifiedAsync(profile, cancellationToken) is { } notModified)
         {
-            if (
-                DateTimeOffset.TryParse(
-                    Request.Headers.IfModifiedSince.ToString(),
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.None,
-                    out var ifModifiedSince
-                )
-            )
-            {
-                if (lastModified <= ifModifiedSince)
-                {
-                    _logger.LogDebug("Returning 304 Not Modified for current profile request");
-                    return StatusCode(304, Array.Empty<Profile>());
-                }
-            }
+            _logger.LogDebug("Returning 304 Not Modified for current profile request");
+            return notModified;
         }
 
         _logger.LogDebug("Returning current profile with ID: {ProfileId}", profile.Id);
         // Nightscout returns a single object, not an array
-        return Ok(profile);
+        return Ok(PushTargetReadGuard.Redact(profile, HttpContext));
     }
 
     /// <summary>
@@ -399,7 +426,7 @@ public class ProfileController : ControllerBase
     [HttpGet("{spec}")]
     [NightscoutEndpoint("/api/v1/profile/{spec}")]
     [ProducesResponseType(typeof(Profile[]), 200)]
-    [ProducesResponseType(typeof(Profile[]), 304)] // Not Modified response
+    [ProducesResponseType(304)]
     [RequireScope(Scope.TherapyRead)]
     public async Task<ActionResult<Profile[]>> GetProfile(
         string spec,
@@ -433,35 +460,14 @@ public class ProfileController : ControllerBase
                 return Ok(Array.Empty<Profile>());
             }
 
-            // Set Last-Modified header for caching
-            var lastModified = DateTimeOffset.FromUnixTimeMilliseconds(profile.Mills);
-            Response.Headers.LastModified = lastModified.ToString("R", CultureInfo.InvariantCulture);
-
-            // Check If-Modified-Since header for conditional requests
-            if (Request.Headers.IfModifiedSince.Count > 0)
+            if (await NotModifiedAsync(profile, cancellationToken) is { } notModified)
             {
-                if (
-                    DateTimeOffset.TryParse(
-                        Request.Headers.IfModifiedSince.ToString(),
-                        CultureInfo.InvariantCulture,
-                        DateTimeStyles.None,
-                        out var ifModifiedSince
-                    )
-                )
-                {
-                    if (lastModified <= ifModifiedSince)
-                    {
-                        _logger.LogDebug(
-                            "Returning 304 Not Modified for profile ID {ProfileId}",
-                            spec
-                        );
-                        return StatusCode(304, Array.Empty<Profile>());
-                    }
-                }
+                _logger.LogDebug("Returning 304 Not Modified for profile ID {ProfileId}", spec);
+                return notModified;
             }
 
             _logger.LogDebug("Returning profile with ID: {ProfileId}", spec);
-            return Ok(new[] { profile });
+            return Ok(new[] { PushTargetReadGuard.Redact(profile, HttpContext!) });
         }
         else
         {

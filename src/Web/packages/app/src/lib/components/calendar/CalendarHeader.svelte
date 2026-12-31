@@ -61,9 +61,7 @@
         <ChevronRight class="h-4 w-4" />
       </Button>
       {#if !isCurrentMonth}
-        <Button variant="outline" size="sm" onclick={goToToday}>
-          Today
-        </Button>
+        <Button variant="outline" size="sm" onclick={goToToday}>Today</Button>
       {/if}
     </div>
   </div>
@@ -76,16 +74,13 @@
         type="single"
         value={viewMode}
         onValueChange={(value: string) =>
-          (value === "tir" || value === "profile") && setViewMode(value)}
+          (value === "tir" || value === "profile") && setViewMode(value)
+        }
         variant="segmented"
         size="xs"
       >
-        <ToggleGroup.Item value="tir">
-          TIR
-        </ToggleGroup.Item>
-        <ToggleGroup.Item value="profile">
-          Profile
-        </ToggleGroup.Item>
+        <ToggleGroup.Item value="tir">TIR</ToggleGroup.Item>
+        <ToggleGroup.Item value="profile">Profile</ToggleGroup.Item>
       </ToggleGroup.Root>
 
       {#if viewMode === "tir"}

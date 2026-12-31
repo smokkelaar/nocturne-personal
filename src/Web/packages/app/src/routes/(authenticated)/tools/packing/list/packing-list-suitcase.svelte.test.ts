@@ -6,9 +6,9 @@ import { encodeBase64Utf8 } from "#lib/utils/index.js";
 import type { LiveClock, MountOptions, PlayerState, TimedOp, WasmModule } from "water-ui";
 
 /**
- * The live suitcase's engine, as the page drives it. Like the real player it
- * builds the scene once the engine has loaded, then reports ready, then live;
- * `build` and `ready` let a test hold either step back.
+ * The live suitcase's engine, as the page drives it. Like the real player it builds the scene once
+ * the engine has loaded, then reports ready, then live; `build` and `ready` let a test hold either
+ * step back.
  */
 const live = vi.hoisted(() => ({
   /** The mode the engine settles on: `live`, or `none` where nothing can paint. */
@@ -28,7 +28,8 @@ const live = vi.hoisted(() => ({
   fault: () => {},
 }));
 
-vi.mock("$app/navigation", () => ({
+vi.mock("$app/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("$app/navigation")>()),
   goto: vi.fn((url: string) => {
     pageState.url = new URL(url) as typeof pageState.url;
     return Promise.resolve();
@@ -47,12 +48,26 @@ vi.mock("water-ui", async (importOriginal) => {
       events: [
         {
           at_tick: 0,
-          op: { set_mask: { mask: { polygon: { points: [[0.12, 0.34], [0.88, 0.34], [0.88, 0.84], [0.12, 0.84]], feather: 0.01 } } } },
+          op: {
+            set_mask: {
+              mask: {
+                polygon: {
+                  points: [
+                    [0.12, 0.34],
+                    [0.88, 0.34],
+                    [0.88, 0.84],
+                    [0.12, 0.84],
+                  ],
+                  feather: 0.01,
+                },
+              },
+            },
+          },
         },
       ],
     },
   });
-  const module = { catalogueScene: () => donor } as unknown as WasmModule;
+  const module = { catalogueScene: () => donor, defaultSeed: () => 1610 } as unknown as WasmModule;
   const player = {
     get state() {
       return { mode: "live", motion: live.motion } as PlayerState;
@@ -119,22 +134,36 @@ const packed = (label: string) => page.getByRole("checkbox", { name: `Packed: ${
 const removeButton = (label: string) => page.getByRole("button", { name: `Remove ${label}` });
 
 type Brush = { brush: { pigment: number; concentration: number } };
-const kinds = (ops: readonly TimedOp[]) => ops.map(({ op }) => (typeof op === "string" ? op : Object.keys(op)[0]));
+const kinds = (ops: readonly TimedOp[]) =>
+  ops.map(({ op }) => (typeof op === "string" ? op : Object.keys(op)[0]));
 const lastPaint = () => live.paints.at(-1)!.ops;
 const brushes = (ops: readonly { op: unknown }[]) =>
-  ops.flatMap(({ op }) => (typeof op === "object" && op !== null && "brush" in op ? [(op as Brush).brush] : []));
+  ops.flatMap(({ op }) =>
+    typeof op === "object" && op !== null && "brush" in op ? [(op as Brush).brush] : []
+  );
 /** Indigo, the donor's `shadow`: only the strap and handle are painted in it. */
 const HARDWARE = 1;
-const hasHardware = (ops: readonly { op: unknown }[]) => brushes(ops).some((b) => b.pigment === HARDWARE);
-const sceneEvents = (index: number) => (JSON.parse(live.scenes[index]!) as { timeline: { events: { op: unknown }[] } }).timeline.events;
+const hasHardware = (ops: readonly { op: unknown }[]) =>
+  brushes(ops).some((b) => b.pigment === HARDWARE);
+const sceneEvents = (index: number) =>
+  (JSON.parse(live.scenes[index]!) as { timeline: { events: { op: unknown }[] } }).timeline.events;
 /** Each replayed pack starts by restoring the silhouette. */
 const replayedBands = (index: number) =>
-  sceneEvents(index).filter(({ op }) => typeof op === "object" && op !== null && "set_mask" in op).length;
+  sceneEvents(index).filter(({ op }) => typeof op === "object" && op !== null && "set_mask" in op)
+    .length;
 
 describe("packing list suitcase", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    Object.assign(live, { mode: "live", motion: "full", autoBuild: true, autoReady: true, scenes: [], paints: [], calls: [] });
+    Object.assign(live, {
+      mode: "live",
+      motion: "full",
+      autoBuild: true,
+      autoReady: true,
+      scenes: [],
+      paints: [],
+      calls: [],
+    });
     pageState.url = listUrl([
       { c: "Supplies", l: "Test strips", q: 2, p: 1 },
       { c: "Supplies", l: "Pen needles", q: 10 },
@@ -143,7 +172,7 @@ describe("packing list suitcase", () => {
   });
 
   it("replays what is already packed and leaves the reveal to the player", async () => {
-    render(PackingListPage, {});
+    await render(PackingListPage, {});
     await expect.poll(() => live.scenes.length).toBe(1);
     expect(replayedBands(0)).toBe(1);
     expect(hasHardware(sceneEvents(0))).toBe(false);
@@ -155,14 +184,14 @@ describe("packing list suitcase", () => {
       { c: "Supplies", l: "Test strips", q: 2, p: 1 },
       { c: "Clothes", l: "Socks", q: 3, p: 1 },
     ]);
-    render(PackingListPage, {});
+    await render(PackingListPage, {});
     await expect.poll(() => live.scenes.length).toBe(1);
     expect(replayedBands(0)).toBe(2);
     expect(hasHardware(sceneEvents(0))).toBe(true);
   });
 
   it("paints a band for each pack and lifts the lowest on an unpack, on the suitcase's clock", async () => {
-    render(PackingListPage, {});
+    await render(PackingListPage, {});
     await packed("Pen needles").click();
     await expect.poll(() => live.paints.length).toBe(1);
     expect(kinds(lastPaint())).toContain("brush");
@@ -175,7 +204,7 @@ describe("packing list suitcase", () => {
   });
 
   it("puts the hardware on when the list is complete, by packing or by removing what is left", async () => {
-    render(PackingListPage, {});
+    await render(PackingListPage, {});
     await packed("Pen needles").click();
     await packed("Socks").click();
     await expect.poll(() => live.paints.length).toBe(2);
@@ -189,7 +218,7 @@ describe("packing list suitcase", () => {
   });
 
   it("lifts a band when a packed item is removed, and paints nothing when an unpacked one is", async () => {
-    render(PackingListPage, {});
+    await render(PackingListPage, {});
     await removeButton("Pen needles").click();
     await expect.element(removeButton("Pen needles")).not.toBeInTheDocument();
     expect(live.paints).toEqual([]);
@@ -200,7 +229,7 @@ describe("packing list suitcase", () => {
   });
 
   it("glazes the full suitcase for an item added and packed after it was complete", async () => {
-    render(PackingListPage, {});
+    await render(PackingListPage, {});
     await packed("Pen needles").click();
     await packed("Socks").click();
     await expect.poll(() => live.paints.length).toBe(2);
@@ -216,7 +245,7 @@ describe("packing list suitcase", () => {
 
   it("replays a pack made before the scene was built, rather than painting it", async () => {
     live.autoBuild = false;
-    render(PackingListPage, {});
+    await render(PackingListPage, {});
     await packed("Pen needles").click();
     await expect.element(packed("Pen needles")).toBeChecked();
     live.build();
@@ -226,7 +255,7 @@ describe("packing list suitcase", () => {
 
   it("hands over packs made while the player was getting ready once it is", async () => {
     live.autoReady = false;
-    render(PackingListPage, {});
+    await render(PackingListPage, {});
     await expect.poll(() => live.scenes.length).toBe(1);
     await packed("Pen needles").click();
     await expect.element(packed("Pen needles")).toBeChecked();
@@ -238,7 +267,7 @@ describe("packing list suitcase", () => {
   });
 
   it("rebuilds from what is still packed, without painting it twice", async () => {
-    render(PackingListPage, {});
+    await render(PackingListPage, {});
     await packed("Pen needles").click();
     await packed("Pen needles").click();
     await expect.poll(() => live.paints.length).toBe(2);
@@ -254,7 +283,7 @@ describe("packing list suitcase", () => {
 
   it("finishes each paint at once when the player's motion is reduced", async () => {
     live.motion = "reduced";
-    render(PackingListPage, {});
+    await render(PackingListPage, {});
     await expect.poll(() => live.scenes.length).toBe(1);
     await packed("Pen needles").click();
     await expect.poll(() => live.calls).toEqual(["paint", "finishImmediately"]);
@@ -266,7 +295,7 @@ describe("packing list suitcase", () => {
 
     it("seeks the catalogue suitcase's reveal by the share packed, and plays the settle when complete", async () => {
       live.mode = "none";
-      render(PackingListPage, {});
+      await render(PackingListPage, {});
       await expect.poll(() => seeks().at(-1)).toBeCloseTo(PAINT_END / 3, 10);
       await packed("Pen needles").click();
       await expect.poll(() => seeks().at(-1)).toBeCloseTo((PAINT_END * 2) / 3, 10);
@@ -277,7 +306,7 @@ describe("packing list suitcase", () => {
     });
 
     it("takes over at the packed share when the live suitcase fails mid-session, and paints nothing more live", async () => {
-      render(PackingListPage, {});
+      await render(PackingListPage, {});
       await packed("Pen needles").click();
       await expect.poll(() => live.paints.length).toBe(1);
 
@@ -290,7 +319,7 @@ describe("packing list suitcase", () => {
 
     it("shows the plain icon when the catalogue suitcase cannot paint either", async () => {
       live.mode = "none";
-      render(PackingListPage, {});
+      await render(PackingListPage, {});
       await expect.poll(() => spyPlayer.seekTo.mock.calls.length).toBeGreaterThan(0);
       await expect.element(page.getByTestId("packing-icon")).not.toBeInTheDocument();
 
@@ -302,10 +331,12 @@ describe("packing list suitcase", () => {
 
   it("shows the plain icon for an empty list", async () => {
     pageState.url = listUrl([]);
-    render(PackingListPage, {});
+    await render(PackingListPage, {});
 
     await expect.element(page.getByTestId("packing-icon")).toBeInTheDocument();
     // The empty state paints a suitcase of its own; the header's is the one that must go.
-    await expect.element(page.getByTestId("packing-header").getByTestId("suitcase")).not.toBeInTheDocument();
+    await expect
+      .element(page.getByTestId("packing-header").getByTestId("suitcase"))
+      .not.toBeInTheDocument();
   });
 });

@@ -51,16 +51,17 @@ public static class SensorGlucoseQualityRules
     /// <remarks>
     /// Only the reading's own state decides it. Time a user or a detector marked as a data exclusion
     /// (<see cref="StateSpanCategory.DataExclusion"/>) is left out by the readers, which hold the
-    /// spans.
+    /// spans (<c>StatisticsExclusions</c>, in Infrastructure).
     /// </remarks>
     public static bool CountsInStatistics(this SensorGlucose reading) => reading.IsTrusted();
 
     /// <summary>
-    /// Whether an alert reads the reading's value. A reading without one is the sensor's no-value
+    /// Whether an alert reads the reading's value: above zero and no more than glucose can be
+    /// (<see cref="ValueLimits.GlucoseMgdl"/>). A reading without one is the sensor's no-value
     /// state, which signal loss and staleness measure from the last reading that has one.
     /// </summary>
     public static bool HasUsableValue(this SensorGlucose reading) =>
-        reading.Mgdl > 0 && double.IsFinite(reading.Mgdl) && reading.IsTrusted();
+        reading.Mgdl is > 0 and <= ValueLimits.GlucoseMgdl && reading.IsTrusted();
 
     /// <summary>The stored form of <see cref="SensorGlucoseQuality.Invalid"/>, for query filters.</summary>
     public const string InvalidStored = nameof(SensorGlucoseQuality.Invalid);

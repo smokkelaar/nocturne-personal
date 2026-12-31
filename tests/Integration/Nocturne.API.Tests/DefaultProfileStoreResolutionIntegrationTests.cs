@@ -5,14 +5,18 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using System.Text.Json.Nodes;
+using Nocturne.API.Services.Profiles;
 using Nocturne.API.Tests.Integration.Infrastructure;
 using Nocturne.Connectors.Core.Interfaces;
+using Nocturne.Core.Contracts.Profiles;
 using Nocturne.Core.Contracts.Profiles.Resolvers;
+using Nocturne.Core.Contracts.SetupHub;
 using Nocturne.Core.Contracts.V4;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models.Basal;
 using Nocturne.Core.Models.V4;
 using Nocturne.Infrastructure.Cache.Abstractions;
+using Nocturne.Tests.Shared.Infrastructure;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -100,8 +104,8 @@ public class DefaultProfileStoreResolutionIntegrationTests : ApiIntegrationTestB
     }
 
     private sealed record Answers(
-        double Sens, double? CarbRatio, double? Basal, double? BatchBasal, (double, double) Targets,
-        double? Dia, double? CarbsHr, double TimelineSens, double? TimelineCarbRatio,
+        double? Sens, double? CarbRatio, double? Basal, double? BatchBasal, (double, double)? Targets,
+        double? Dia, double? CarbsHr, double? TimelineSens, double? TimelineCarbRatio,
         double? TimelineDia, IReadOnlyList<BasalSegment> Segments);
 
     private Task<Answers> ResolveAtAsync(long at) =>
@@ -116,14 +120,14 @@ public class DefaultProfileStoreResolutionIntegrationTests : ApiIntegrationTestB
                 segments.Add(segment);
 
             return new Answers(
-                await services.GetRequiredService<ISensitivityResolver>().GetSensitivityAsync(at),
+                await services.GetRequiredService<ISensitivityResolver>().FindSensitivityAsync(at),
                 await services.GetRequiredService<ICarbRatioResolver>().GetCarbRatioAsync(at),
                 await services.GetRequiredService<IBasalRateResolver>().GetBasalRateAsync(at),
                 batch(at),
-                await services.GetRequiredService<ITargetRangeResolver>().GetBGTargetRangeAsync(at),
+                await services.GetRequiredService<ITargetRangeResolver>().FindBGTargetRangeAsync(at),
                 await services.GetRequiredService<ITherapySettingsResolver>().GetDIAAsync(at),
                 await services.GetRequiredService<ITherapySettingsResolver>().GetCarbAbsorptionRateAsync(at),
-                timeline.SensitivityAt(at),
+                timeline.FindSensitivityAt(at),
                 timeline.CarbRatioAt(at),
                 timeline.Dia,
                 segments);
@@ -194,7 +198,7 @@ public class DefaultProfileStoreResolutionIntegrationTests : ApiIntegrationTestB
 
         var inside = await WithTenantScopeAsync(async services =>
             await services.GetRequiredService<ISensitivityResolver>()
-                .GetSensitivityAsync(switchedAt.AddMinutes(30).ToUnixTimeMilliseconds()));
+                .FindSensitivityAsync(switchedAt.AddMinutes(30).ToUnixTimeMilliseconds()));
         inside.Should().Be(Day.Sens);
 
         ShouldBe(await ResolveAtAsync(Now.AddMinutes(-30).ToUnixTimeMilliseconds()), Night, "Night");
@@ -247,12 +251,172 @@ public class DefaultProfileStoreResolutionIntegrationTests : ApiIntegrationTestB
         foreach (var (at, store) in new[] { (before, Old), (after, Day) })
         {
             var snapshot = range.timeline.SnapshotAt(at);
-            snapshot.SensitivityAt(at).Should().Be(store.Sens);
+            snapshot.FindSensitivityAt(at).Should().Be(store.Sens);
             snapshot.CarbRatioAt(at).Should().Be(store.CarbRatio);
             snapshot.Dia.Should().Be(store.Dia);
         }
         range.segments.Select(s => (s.ProfileName, s.UnitsPerHour)).Distinct()
             .Should().Equal(("Default", Old.Basal), ("Loop Profile", Day.Basal));
+    }
+
+    private static async Task<string?> SummaryDefaultAsync(HttpClient client) =>
+        JsonNode.Parse(await client.GetStringAsync("/api/v4/profile/summary"))!["defaultProfileName"]?.GetValue<string>();
+
+    [Fact]
+    public async Task WithNoProfile_TheSummaryNamesNoDefault()
+    {
+        (await SummaryDefaultAsync(CreateAuthenticatedClient())).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Missing")]
+    public async Task ADocumentWithNoUsableDefault_TheSummaryNamesTheStoreTheResolversRead(string? named)
+    {
+        var start = Now.AddDays(-2);
+        var document = new Dictionary<string, object>
+        {
+            ["_id"] = "5f8d0c1e8a7b4c3d9e5f1891",
+            ["startDate"] = start.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
+            ["mills"] = start.ToUnixTimeMilliseconds(),
+            ["store"] = new Dictionary<string, object> { ["Alpha"] = StoreData(Day), ["Default"] = StoreData(Night) },
+        };
+        if (named is not null)
+            document["defaultProfile"] = named;
+        var client = await SeedAsync(document);
+
+        ShouldBe(await ResolveAtAsync(Now.ToUnixTimeMilliseconds()), Night, "Default");
+        (await SummaryDefaultAsync(client)).Should().Be("Default");
+    }
+
+    [Fact]
+    public async Task ADocumentWithNoUsableDefault_TheReviewShowsAndTheDeleteProtects_TheStoreTheResolversRead()
+    {
+        var client = await SeedAsync(Document(
+            "5f8d0c1e8a7b4c3d9e5f1893", "Missing", Now.AddDays(-2), new() { ["Alpha"] = Day, ["Default"] = Night }));
+        ShouldBe(await ResolveAtAsync(Now.ToUnixTimeMilliseconds()), Night, "Default");
+
+        var review = await WithTenantScopeAsync(services =>
+            services.GetRequiredService<ITherapySetupService>().GetReviewAsync(CancellationToken.None));
+
+        review.Settings!.ProfileName.Should().Be("Default");
+        review.Basal!.Entries.Single().Value.Should().Be(Night.Basal);
+        review.CarbRatio!.Entries.Single().Value.Should().Be(Night.CarbRatio);
+        review.Sensitivity!.Entries.Single().Value.Should().Be(Night.Sens);
+        (await RefusalAsync(client, "Default")).Should().Be("DefaultProfile");
+        (await client.DeleteAsync("/api/v4/profile/by-name/Default")).StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await RefusalAsync(client, "Alpha")).Should().Be("None");
+        (await client.DeleteAsync("/api/v4/profile/by-name/Alpha")).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        ShouldBe(await ResolveAtAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), Night, "Default");
+    }
+
+    private static async Task<string?> RefusalAsync(HttpClient client, string profile) =>
+        JsonNode.Parse(await client.GetStringAsync("/api/v4/profile/summary"))!["standings"]!.AsArray()
+            .Single(s => s!["profileName"]!.GetValue<string>() == profile)!["deleteRefusal"]!.GetValue<string>();
+
+    [Fact]
+    public async Task TheDefaultOfALaterDocument_CanBeDeletedOnceAnotherIsChosen()
+    {
+        var stores = new Dictionary<string, Store> { ["Day"] = Day, ["Night"] = Night };
+        var client = await SeedAsync(
+            Document("5f8d0c1e8a7b4c3d9e5f1894", "Day", Now.AddDays(-2), stores),
+            Document("5f8d0c1e8a7b4c3d9e5f1895", "Night", Now.AddDays(2), stores));
+        ShouldBe(await ResolveAtAsync(Now.ToUnixTimeMilliseconds()), Day, "Day");
+        (await RefusalAsync(client, "Night")).Should().Be("DefaultLater");
+        (await client.DeleteAsync("/api/v4/profile/by-name/Night")).StatusCode.Should().Be(HttpStatusCode.Conflict);
+
+        (await client.PostAsync("/api/v4/profile/set-default/Day", null)).StatusCode.Should().Be(HttpStatusCode.NoContent);
+
+        (await RefusalAsync(client, "Night")).Should().Be("None");
+        (await client.DeleteAsync("/api/v4/profile/by-name/Night")).StatusCode.Should().Be(HttpStatusCode.NoContent);
+        ShouldBe(await ResolveAtAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), Day, "Day");
+    }
+
+    /// <summary>Runs <c>between</c> once, at the first clock read: after the guard took its snapshot, before the deletes.</summary>
+    private sealed class OnFirstRead(Func<Task> between) : TimeProvider
+    {
+        private int _reads;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            if (Interlocked.Increment(ref _reads) == 1)
+                Task.Run(between).GetAwaiter().GetResult();
+            return base.GetUtcNow();
+        }
+
+        public int Reads => _reads;
+    }
+
+    private async Task<(ProfileDeletionResult Result, int Checks)> DeleteWithAsync(string profile, Func<Task> between)
+    {
+        var clock = new OnFirstRead(between);
+        var result = await WithTenantScopeAsync(services =>
+            ActivatorUtilities.CreateInstance<ProfileDeletionService>(services, clock).DeleteByProfileNameAsync(profile));
+        return (result, clock.Reads);
+    }
+
+    [Fact]
+    public async Task ADocumentThatArrivesBetweenTheCheckAndTheDelete_KeepsItsRows()
+    {
+        var stores = new Dictionary<string, Store> { ["Day"] = Day, ["Night"] = Night };
+        await SeedAsync(Document("5f8d0c1e8a7b4c3d9e5f1896", "Day", Now.AddDays(-2), stores));
+
+        var (result, _) = await DeleteWithAsync("Night", () =>
+            SeedAsync(Document("5f8d0c1e8a7b4c3d9e5f1897", "Night", Now.AddDays(-1), stores)));
+
+        result.Deleted.Should().BeTrue();
+        ShouldBe(await ResolveAtAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), Night, "Night");
+    }
+
+    [Fact]
+    public async Task AProfileMadeTheDefaultBetweenTheCheckAndTheDelete_IsCheckedAgainAndRefused()
+    {
+        var client = await SeedAsync(Document(
+            "5f8d0c1e8a7b4c3d9e5f1898", "Day", Now.AddDays(-2), new() { ["Day"] = Day, ["Night"] = Night }));
+
+        var (result, checks) = await DeleteWithAsync("Night", async () =>
+            (await client.PostAsync("/api/v4/profile/set-default/Night", null)).EnsureSuccessStatusCode());
+
+        result.Refusal.Should().Be(ProfileDeletionRefusal.DefaultProfile);
+        checks.Should().Be(2);
+        ShouldBe(await ResolveAtAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), Night, "Night");
+    }
+
+    [Fact]
+    public async Task AProfileMadeTheDefaultWhileItsDeleteCommits_IsNotFound_AndTheDefaultStays()
+    {
+        var client = await SeedAsync(Document(
+            "5f8d0c1e8a7b4c3d9e5f1899", "Day", Now.AddDays(-2), new() { ["Day"] = Day, ["Night"] = Night }));
+
+        await using var conn = await OpenPostgresAsync();
+        await using var watch = await OpenPostgresAsync();
+        await using var delete = await conn.BeginTransactionAsync();
+        (await conn.ExecuteAsync("UPDATE therapy_settings SET deleted_at = now() WHERE profile_name = 'Night'")).Should().Be(1);
+        var choice = client.PostAsync("/api/v4/profile/set-default/Night", null);
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (await watch.ScalarAsync<long>(
+                   "SELECT count(*) FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted") == 0)
+        {
+            DateTime.UtcNow.Should().BeBefore(deadline, "the choice should wait for the deleted row");
+            await Task.Delay(50);
+        }
+        await delete.CommitAsync();
+
+        (await choice).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        ShouldBe(await ResolveAtAsync(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), Day, "Day");
+        (await conn.ScalarAsync<long>(
+            "SELECT count(*) FROM therapy_settings WHERE is_default AND profile_name = 'Day'")).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task DuringAProfileSwitch_TheSummaryStillNamesTheDefault()
+    {
+        var client = await SeedAsync(Document(
+            "5f8d0c1e8a7b4c3d9e5f1892", "Night", Now.AddDays(-2), new() { ["Day"] = Day, ["Night"] = Night }));
+        await SwitchAsync(client, "Day", Now.AddHours(-3), 600);
+
+        ShouldBe(await ResolveAtAsync(Now.ToUnixTimeMilliseconds()), Day, "Day");
+        (await SummaryDefaultAsync(client)).Should().Be("Night");
     }
 
     [Fact]
@@ -370,7 +534,7 @@ public class DefaultProfileStoreResolutionIntegrationTests : ApiIntegrationTestB
             return (Basal: batch(past), Snapshot: timeline.SnapshotAt(past));
         });
         range.Basal.Should().Be(Day.Basal);
-        range.Snapshot.SensitivityAt(past).Should().Be(Day.Sens);
+        range.Snapshot.FindSensitivityAt(past).Should().Be(Day.Sens);
         range.Snapshot.Dia.Should().Be(Day.Dia);
     }
 
@@ -396,6 +560,28 @@ public class DefaultProfileStoreResolutionIntegrationTests : ApiIntegrationTestB
             v3.Select(d => (d!["identifier"]!.GetValue<string>(), d["defaultProfile"]!.GetValue<string>()))
                 .Should().BeEquivalentTo(
                     [("5f8d0c1e8a7b4c3d9e5f1887", "Day"), ("5f8d0c1e8a7b4c3d9e5f1886", "Night")], path);
+        }
+    }
+
+    [Fact]
+    public async Task ADefaultNamingNoStore_IsServedAsStored_WhileTheResolversReadTheStoreInForce()
+    {
+        const string id = "5f8d0c1e8a7b4c3d9e5f1890";
+        var client = await SeedAsync(
+            Document(id, "Missing", Now.AddDays(-1), new() { ["Day"] = Day, ["Night"] = Night }));
+
+        (await ResolveAtAsync(Now.ToUnixTimeMilliseconds())).Sens.Should().Be(Day.Sens);
+
+        var v1 = JsonNode.Parse(await client.GetStringAsync("/api/v1/profile?count=10"))!.AsArray();
+        v1.Select(d => (d!["_id"]!.GetValue<string>(), d["defaultProfile"]!.GetValue<string>()))
+            .Should().BeEquivalentTo([(id, "Missing")]);
+
+        await SettleHistoryAsync();
+        foreach (var path in new[] { "/api/v3/profile?limit=10", "/api/v3/profile/history/0?limit=10" })
+        {
+            var v3 = JsonNode.Parse(await client.GetStringAsync(path))!["result"]!.AsArray();
+            v3.Select(d => (d!["identifier"]!.GetValue<string>(), d["defaultProfile"]!.GetValue<string>()))
+                .Should().BeEquivalentTo([(id, "Missing")], path);
         }
     }
 
@@ -559,9 +745,9 @@ public class DefaultProfileStoreResolutionIntegrationTests : ApiIntegrationTestB
                     segments.Add(segment);
                 return (
                     Point: await services.GetRequiredService<IBasalRateResolver>().GetBasalRateAsync(atMills),
-                    PointSens: await services.GetRequiredService<ISensitivityResolver>().GetSensitivityAsync(atMills),
+                    PointSens: await services.GetRequiredService<ISensitivityResolver>().FindSensitivityAsync(atMills),
                     Batch: batch(atMills),
-                    TimelineSens: timeline.SensitivityAt(atMills),
+                    TimelineSens: timeline.FindSensitivityAt(atMills),
                     Segments: segments);
             });
 

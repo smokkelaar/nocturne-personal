@@ -18,6 +18,8 @@ export interface TrackerDraft {
   lifespanHours: number | undefined;
   lowReservoirUnits: number | undefined;
   lowReservoirUrgency: NotificationUrgency;
+  /** Whether the stored level's alert is off. A save does not post it. */
+  lowReservoirAlertIsOff: boolean;
   notifications: TrackerNotification[];
   isFavorite: boolean;
   dashboardVisibility: DashboardVisibility;
@@ -39,6 +41,7 @@ export function draftFrom(definition: TrackerDefinitionDto): TrackerDraft {
     lifespanHours: definition.lifespanHours ?? undefined,
     lowReservoirUnits: definition.lowReservoirUnits ?? undefined,
     lowReservoirUrgency: definition.lowReservoirUrgency ?? NotificationUrgency.Warn,
+    lowReservoirAlertIsOff: definition.lowReservoirAlertIsOff ?? false,
     notifications: (definition.notificationThresholds ?? []).map((t, i) => ({
       id: t.id,
       urgency: t.urgency ?? NotificationUrgency.Info,
@@ -46,6 +49,7 @@ export function draftFrom(definition: TrackerDefinitionDto): TrackerDraft {
       description: t.description ?? "",
       displayOrder: t.displayOrder ?? i,
       alertRuleId: t.alertRuleId ?? undefined,
+      alertIsOff: t.alertIsOff ?? undefined,
     })),
     isFavorite: definition.isFavorite ?? false,
     dashboardVisibility: definition.dashboardVisibility ?? DashboardVisibility.Always,
@@ -98,9 +102,9 @@ export function followsEvents(draft: TrackerDraft): boolean {
 /**
  * Starts an edit of the lifespan and answers the function that sets it. Each new lifespan moves the
  * thresholds that were at the end of the old one, or after it, by the same amount; a threshold
- * before the end counts back from it and needs no change. The move is always from the thresholds
- * as the edit found them, so a lifespan that passes through other values while it is typed ("24"
- * on the way to "240") leaves nothing behind.
+ * before the end counts back from it and needs no change. The move is always from the thresholds as
+ * the edit found them, so a lifespan that passes through other values while it is typed ("24" on
+ * the way to "240") leaves nothing behind.
  */
 export function beginLifespanEdit(draft: TrackerDraft): (hours: number | undefined) => void {
   const before = draft.lifespanHours;
@@ -111,16 +115,20 @@ export function beginLifespanEdit(draft: TrackerDraft): (hours: number | undefin
     draft.notifications = found.map((n) =>
       hours !== undefined && n.hours !== undefined && n.hours >= before
         ? { ...n, hours: n.hours + hours - before }
-        : { ...n },
+        : { ...n }
     );
   };
 }
+
+/** The id a threshold that is not stored yet is posted under, which tells the server it is new. */
+const NEW_THRESHOLD = "00000000-0000-0000-0000-000000000000";
 
 /** The thresholds a save posts: one with no time is not a threshold yet. */
 export function postedThresholds(draft: TrackerDraft) {
   return draft.notifications
     .filter((n) => n.hours !== undefined)
     .map((n, i) => ({
+      id: n.id ?? NEW_THRESHOLD,
       urgency: n.urgency,
       hours: n.hours!,
       description: n.description || undefined,

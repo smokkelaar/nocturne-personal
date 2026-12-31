@@ -129,6 +129,39 @@ public class OAuthAccessTokenHandlerTests
     private TenantContext Tenant(Guid? id = null) =>
         new(id ?? _tenantId, "acme", "Acme", IsActive: true, IsDemo: false);
 
+    private static string Segment(string text) => Base64UrlEncoder.Encode(text);
+
+    [Theory]
+    [InlineData("not.a.jwt")]
+    [InlineData("!!!.@@@.###")]
+    [InlineData("a.b.c")]
+    public async Task A_token_that_is_not_a_readable_jwt_skips_to_the_next_handler(string token)
+    {
+        var result = await _handler.AuthenticateAsync(Request(token, Tenant()));
+
+        result.ShouldSkip.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_token_whose_header_is_not_json_skips_to_the_next_handler()
+    {
+        var token = $"{Segment("not json")}.{Segment("{}")}.sig";
+
+        var result = await _handler.AuthenticateAsync(Request(token, Tenant()));
+
+        result.ShouldSkip.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_token_whose_payload_is_not_json_skips_to_the_next_handler()
+    {
+        var token = $"{Segment("{\"alg\":\"none\"}")}.{Segment("not json")}.sig";
+
+        var result = await _handler.AuthenticateAsync(Request(token, Tenant()));
+
+        result.ShouldSkip.Should().BeTrue();
+    }
+
     [Fact]
     public async Task Accepts_a_scoped_tenant_pinned_token_on_the_issuing_tenant()
     {
@@ -181,8 +214,8 @@ public class OAuthAccessTokenHandlerTests
     {
         var grantId = Guid.CreateVersion7();
         _grantService
-            .Setup(g => g.IsGrantLiveAsync(grantId, _tenantId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
+            .Setup(g => g.FindLiveGrantAsync(grantId, _tenantId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OAuthGrantState(null, null, [Scope.FullAccess], false, null));
 
         var context = Request(MintGrantBoundToken(grantId), Tenant());
 
@@ -196,8 +229,8 @@ public class OAuthAccessTokenHandlerTests
     {
         var grantId = Guid.CreateVersion7();
         _grantService
-            .Setup(g => g.IsGrantLiveAsync(grantId, _tenantId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
+            .Setup(g => g.FindLiveGrantAsync(grantId, _tenantId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OAuthGrantState(null, null, [Scope.FullAccess], false, null));
 
         var context = Request(MintGrantBoundToken(grantId), Tenant());
 
@@ -214,8 +247,8 @@ public class OAuthAccessTokenHandlerTests
         // stop working on its next request rather than at natural expiry.
         var grantId = Guid.CreateVersion7();
         _grantService
-            .Setup(g => g.IsGrantLiveAsync(grantId, _tenantId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(false);
+            .Setup(g => g.FindLiveGrantAsync(grantId, _tenantId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((OAuthGrantState?)null);
 
         var context = Request(MintGrantBoundToken(grantId), Tenant());
 

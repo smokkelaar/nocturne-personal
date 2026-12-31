@@ -18,8 +18,7 @@ namespace Nocturne.Core.Models;
 /// <para>
 /// Schedule entries are sorted once at construction so each lookup is a forward
 /// scan with no allocation. A null entry list means "no schedule loaded for this
-/// segment": sensitivity falls back to its default without CCP scaling, matching the early-return
-/// branch in the legacy resolver, and the carb ratio is unknown.
+/// segment": sensitivity and the carb ratio are unknown.
 /// </para>
 /// <para>
 /// CCP is conveyed via primitives (<see cref="CcpPercentage"/> nullable, <see cref="CcpTimeshiftMs"/> long).
@@ -29,8 +28,6 @@ namespace Nocturne.Core.Models;
 /// </remarks>
 public sealed class TherapySnapshot
 {
-    public const double DefaultSensitivity = 50.0;
-
     private readonly IReadOnlyList<TimedValue>? _sensitivityEntries;
     private readonly IReadOnlyList<TimedValue>? _carbRatioEntries;
 
@@ -41,7 +38,8 @@ public sealed class TherapySnapshot
         double? ccpPercentage,
         long ccpTimeshiftMs,
         IEnumerable<ScheduleEntry>? sensitivityEntries,
-        IEnumerable<ScheduleEntry>? carbRatioEntries
+        IEnumerable<ScheduleEntry>? carbRatioEntries,
+        bool takesNoInsulin = false
     )
     {
         Dia = dia;
@@ -51,6 +49,7 @@ public sealed class TherapySnapshot
         CcpTimeshiftMs = ccpTimeshiftMs;
         _sensitivityEntries = Sorted(sensitivityEntries);
         _carbRatioEntries = Sorted(carbRatioEntries);
+        TakesNoInsulin = takesNoInsulin;
     }
 
     private readonly record struct TimedValue(int Seconds, double Value);
@@ -70,20 +69,33 @@ public sealed class TherapySnapshot
     /// </summary>
     public double? CarbsPerHour { get; }
 
+    /// <summary>
+    /// The person takes no insulin, so carbs on board need no carb ratio. Only read where no carb ratio is set,
+    /// and false where one is.
+    /// </summary>
+    public bool TakesNoInsulin { get; }
+
     /// <summary>Resolved IANA timezone for time-of-day lookup, or <c>null</c> for UTC.</summary>
     public TimeZoneInfo? Timezone { get; }
 
-    /// <summary>CCP percentage (100 = neutral). <c>null</c> means no CCP is active for this segment.</summary>
+    /// <summary>
+    /// CCP percentage (100 = neutral) as <c>CircadianAdjustment.Percentage</c> reads it, never at or below 0.
+    /// <c>null</c> means no CCP is active for this segment.
+    /// </summary>
     public double? CcpPercentage { get; }
 
     /// <summary>CCP time shift (ms). 0 when no shift, or no CCP.</summary>
     public long CcpTimeshiftMs { get; }
 
-    /// <summary>Returns the active sensitivity (mg/dL per U) at the given time.</summary>
-    public double SensitivityAt(long timeMills) =>
-        _sensitivityEntries is null
-            ? DefaultSensitivity
-            : ApplyInverseCcp(LookupAt(_sensitivityEntries, ShiftedSecondsFromMidnight(timeMills)) ?? DefaultSensitivity);
+    /// <summary>
+    /// Returns the active sensitivity (mg/dL per U) at the given time; null when no schedule sets one
+    /// there. A value of 0 or less is not set.
+    /// </summary>
+    public double? FindSensitivityAt(long timeMills) =>
+        _sensitivityEntries is not null
+        && LookupAt(_sensitivityEntries, ShiftedSecondsFromMidnight(timeMills)) is > 0 and var sensitivity
+            ? ApplyInverseCcp(sensitivity)
+            : null;
 
     /// <summary>
     /// Returns the active carb ratio (g/U) at the given time; null when no schedule sets one there.
@@ -105,7 +117,8 @@ public sealed class TherapySnapshot
             .Append(CarbsPerHour?.ToString() ?? "~").Append(':')
             .Append(Timezone?.Id ?? "~").Append(':')
             .Append(CcpPercentage?.ToString() ?? "~").Append(':')
-            .Append(CcpTimeshiftMs);
+            .Append(CcpTimeshiftMs).Append(':')
+            .Append(TakesNoInsulin);
         AppendEntries(sb, 's', _sensitivityEntries);
         AppendEntries(sb, 'c', _carbRatioEntries);
     }
@@ -134,7 +147,7 @@ public sealed class TherapySnapshot
     }
 
     private double ApplyInverseCcp(double value) =>
-        CcpPercentage is { } pct && pct > 0 ? value * 100.0 / pct : value;
+        CcpPercentage is { } pct ? value * 100.0 / pct : value;
 }
 
 /// <summary>

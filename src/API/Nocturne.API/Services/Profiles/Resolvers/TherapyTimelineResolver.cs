@@ -1,5 +1,3 @@
-using Microsoft.Extensions.Logging;
-using Nocturne.Core.Contracts.Glucose;
 using Nocturne.Core.Contracts.Profiles.Resolvers;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
@@ -19,6 +17,7 @@ internal sealed class TherapyTimelineResolver : ITherapyTimelineResolver
     private readonly ITherapySettingsResolver _therapySettings;
     private readonly IActiveProfileResolver _activeProfileResolver;
     private readonly ITherapySettingsRepository _therapySettingsRepo;
+    private readonly IPatientRecordRepository _patientRecordRepo;
     private readonly ISensitivityScheduleRepository _sensitivityRepo;
     private readonly ICarbRatioScheduleRepository _carbRatioRepo;
     private readonly ProfileVersionCache _versions;
@@ -28,6 +27,7 @@ internal sealed class TherapyTimelineResolver : ITherapyTimelineResolver
         ITherapySettingsResolver therapySettings,
         IActiveProfileResolver activeProfileResolver,
         ITherapySettingsRepository therapySettingsRepo,
+        IPatientRecordRepository patientRecordRepo,
         ISensitivityScheduleRepository sensitivityRepo,
         ICarbRatioScheduleRepository carbRatioRepo,
         ProfileVersionCache versions,
@@ -37,6 +37,7 @@ internal sealed class TherapyTimelineResolver : ITherapyTimelineResolver
         _therapySettings = therapySettings;
         _activeProfileResolver = activeProfileResolver;
         _therapySettingsRepo = therapySettingsRepo;
+        _patientRecordRepo = patientRecordRepo;
         _sensitivityRepo = sensitivityRepo;
         _carbRatioRepo = carbRatioRepo;
         _versions = versions;
@@ -53,22 +54,13 @@ internal sealed class TherapyTimelineResolver : ITherapyTimelineResolver
         if (toMills <= fromMills)
             throw new ArgumentException("toMills must be greater than fromMills", nameof(toMills));
 
-        // When an explicit profile is supplied, no profile-switch logic applies — single segment.
-        if (specProfile is not null)
-        {
-            var anchor = toMills - 1;
-            var snapshot = await ResolveSegmentSnapshotAsync(
-                anchor, specProfile, await _activeProfileResolver.GetCircadianAdjustmentAsync(anchor, ct), null, ct);
-            return new TherapyTimeline([new TherapySegment(fromMills, toMills, snapshot)]);
-        }
-
         var segments = new List<TherapySegment>();
-        foreach (var span in await _activeProfileResolver.GetProfileSpansForRangeAsync(fromMills, toMills, ct))
+        foreach (var span in await ActiveSchedule.InForceOverAsync(
+            _activeProfileResolver, fromMills, toMills, specProfile, ct))
         {
             var spanEnd = span.EndMills ?? toMills;
-            var cuts = span.Schedules is null
-                ? await VersionChangesAsync(span.ProfileName, span.StartMills, spanEnd, ct)
-                : [];
+            var cuts = await VersionChangesAsync(
+                span.ProfileName, span.StartMills, spanEnd, settingsOnly: span.Schedules is not null, ct);
 
             var segStart = span.StartMills;
             foreach (var segEnd in cuts.Append(spanEnd))
@@ -83,7 +75,7 @@ internal sealed class TherapyTimelineResolver : ITherapyTimelineResolver
         if (segments.Count == 0)
         {
             // Defensive — GetProfileSpansForRangeAsync covers the whole window.
-            segments.Add(new TherapySegment(fromMills, toMills, await GetSnapshotAtAsync(toMills - 1, ct: ct)));
+            segments.Add(new TherapySegment(fromMills, toMills, await GetSnapshotAtAsync(toMills - 1, specProfile, ct)));
         }
 
         _logger.LogDebug(
@@ -102,28 +94,28 @@ internal sealed class TherapyTimelineResolver : ITherapyTimelineResolver
         CancellationToken ct = default
     )
     {
-        var profileName = specProfile ?? await _activeProfileResolver.GetProfileNameAsync(timeMills, ct);
-        var schedules = specProfile is null
-            ? await _activeProfileResolver.GetActiveSchedulesAsync(timeMills, ct)
-            : null;
-        return await ResolveSegmentSnapshotAsync(
-            timeMills, profileName, await _activeProfileResolver.GetCircadianAdjustmentAsync(timeMills, ct), schedules, ct);
+        var (profileName, schedules, adjustment) = await ActiveSchedule.InForceAsync(
+            _activeProfileResolver, timeMills, specProfile, ct);
+        return await ResolveSegmentSnapshotAsync(timeMills, profileName, adjustment, schedules, ct);
     }
 
     /// <summary>
     /// The times inside (<paramref name="fromMills"/>, <paramref name="toMills"/>) a version of
-    /// <paramref name="profileName"/>'s settings, sensitivity or carb ratio takes effect, in order.
+    /// <paramref name="profileName"/>'s settings, sensitivity or carb ratio takes effect, in order;
+    /// with <paramref name="settingsOnly"/>, a version of its settings only, for an activation's own
+    /// schedules, which still read the timezone, DIA and carb rate the settings give where the
+    /// activation carries none.
     /// </summary>
     private async Task<List<long>> VersionChangesAsync(
-        string profileName, long fromMills, long toMills, CancellationToken ct)
+        string profileName, long fromMills, long toMills, bool settingsOnly, CancellationToken ct)
     {
         // Sequential: see INocturneDbContextFactory.
-        List<long> starts =
-        [
-            .. CutsOf(await _versions.GetVersionsAsync(_therapySettingsRepo, profileName, ct)),
-            .. CutsOf(await _versions.GetVersionsAsync(_sensitivityRepo, profileName, ct)),
-            .. CutsOf(await _versions.GetVersionsAsync(_carbRatioRepo, profileName, ct)),
-        ];
+        List<long> starts = [.. CutsOf(await _versions.GetVersionsAsync(_therapySettingsRepo, profileName, ct))];
+        if (!settingsOnly)
+        {
+            starts.AddRange(CutsOf(await _versions.GetVersionsAsync(_sensitivityRepo, profileName, ct)));
+            starts.AddRange(CutsOf(await _versions.GetVersionsAsync(_carbRatioRepo, profileName, ct)));
+        }
 
         IEnumerable<long> CutsOf<TRecord>(TRecord[] versions) where TRecord : class, IV4Record =>
             ProfileVersionCache.Slice(versions, fromMills, toMills)
@@ -149,50 +141,26 @@ internal sealed class TherapyTimelineResolver : ITherapyTimelineResolver
         CancellationToken ct
     )
     {
-        var hasData = schedules is not null || await _therapySettings.HasDataAsync(ct);
-
-        if (!hasData)
-        {
-            return new TherapySnapshot(
-                dia: await _therapySettings.GetDIAAsync(anchorMills, profileName, ct),
-                carbsPerHour: null,
-                timezone: null,
-                ccpPercentage: null,
-                ccpTimeshiftMs: 0,
-                sensitivityEntries: null,
-                carbRatioEntries: null
-            );
-        }
-
         var anchorDt = anchorMills.ToUtcDateTime();
 
         // Sequential: see INocturneDbContextFactory.
-        // An activation's own DIA, carb rate and timezone win over the stored profile's, as
-        // TherapySettingsResolver reads them at a point.
-        var dia = schedules is not null && TherapySettingsResolver.SnapshotDia(schedules) is { } snapshotDia
-            ? snapshotDia
+        // An activation's own DIA and carb rate are read as TherapySettingsResolver reads them at a point.
+        var dia = schedules is not null
+            ? await _therapySettings.GetDIAAsync(anchorMills, ct: ct)
             : await _therapySettings.GetDIAAsync(anchorMills, profileName, ct);
-        var carbsHr = schedules is { CarbsHr: > 0 }
-            ? schedules.CarbsHr
-            : await _therapySettings.GetCarbAbsorptionRateAsync(anchorMills, profileName, ct);
-        var timezoneId = schedules is not null
-            ? await _therapySettings.GetTimezoneAtAsync(anchorMills, ct: ct)
-            : await _therapySettings.GetTimezoneAtAsync(anchorMills, profileName, ct);
-        if (schedules is not null)
-        {
-            return new TherapySnapshot(
-                dia: dia,
-                carbsPerHour: carbsHr,
-                timezone: ResolveTimezone(timezoneId),
-                ccpPercentage: ccp?.Percentage,
-                ccpTimeshiftMs: ccp?.TimeshiftMs ?? 0,
-                sensitivityEntries: schedules.Sensitivity,
-                carbRatioEntries: schedules.CarbRatio
-            );
-        }
+        var carbsHr = TherapySettingsResolver.SetCarbsHr(schedules?.CarbsHr)
+            ?? await _therapySettings.GetCarbAbsorptionRateAsync(anchorMills, profileName, ct);
+        var timezoneId = ActiveSchedule.TimezoneAt(
+            await _versions.GetPatientTimezoneAsync(_patientRecordRepo, ct),
+            schedules?.Timezone,
+            await _versions.GetVersionsAsync(_therapySettingsRepo, profileName, ct),
+            anchorMills);
+        var sens = await ActiveSchedule.EntriesAsync(
+            anchorDt, profileName, schedules, _sensitivityRepo, _versions, s => s.Entries, s => s.Sensitivity, ct);
+        var carbRatio = await ActiveSchedule.EntriesAsync(
+            anchorDt, profileName, schedules, _carbRatioRepo, _versions, s => s.Entries, s => s.CarbRatio, ct);
 
-        var sens = await _versions.GetActiveAtAsync(_sensitivityRepo, profileName, anchorDt, ct);
-        var carbRatio = await _versions.GetActiveAtAsync(_carbRatioRepo, profileName, anchorDt, ct);
+        var takesNoInsulin = carbRatio?.Any(e => e.Value > 0) != true && await _therapySettings.TakesNoInsulinAsync(ct);
 
         return new TherapySnapshot(
             dia: dia,
@@ -200,8 +168,9 @@ internal sealed class TherapyTimelineResolver : ITherapyTimelineResolver
             timezone: ResolveTimezone(timezoneId),
             ccpPercentage: ccp?.Percentage,
             ccpTimeshiftMs: ccp?.TimeshiftMs ?? 0,
-            sensitivityEntries: sens?.Entries,
-            carbRatioEntries: carbRatio?.Entries
+            sensitivityEntries: sens,
+            carbRatioEntries: carbRatio,
+            takesNoInsulin: takesNoInsulin
         );
     }
 

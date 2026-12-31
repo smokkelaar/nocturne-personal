@@ -61,6 +61,23 @@ public static class OrphanedSubjectFilter
             .WhoCannotSignIn(db, linkRoute);
 
     /// <summary>
+    /// The subjects on <paramref name="tenantId"/> that hold a membership but could not sign in
+    /// without Nocturne Relay: <see cref="OrphanedSubjectsOf"/> with relay identities left out
+    /// (<see cref="WorkingOidcIdentityFilter.WorkingIdentitiesBesideRelay"/>). The owner rules read it,
+    /// since a site whose owners sign in only through the relay is locked when the relay stops.
+    /// </summary>
+    /// <param name="db">The context to read on, as <see cref="OrphanedSubjectsOf"/> takes it.</param>
+    /// <param name="tenantId">The tenant whose members are considered.</param>
+    /// <param name="linkRoute">Whether a recovery link can be delivered on this instance.</param>
+    public static IQueryable<SubjectEntity> OrphanedWithoutRelayOf(
+        this NocturneDbContext db, Guid tenantId, IAccountLinkRoute linkRoute) =>
+        db.TenantMembers
+            .Where(m => m.TenantId == tenantId)
+            .Select(m => m.Subject!)
+            .Where(HoldsStanding)
+            .WithoutSignInFactor(db, linkRoute, db.WorkingIdentitiesBesideRelay());
+
+    /// <summary>
     /// Those of <paramref name="subjects"/> that cannot sign in, by the rule this class states.
     /// </summary>
     /// <param name="subjects">The subjects considered.</param>
@@ -126,8 +143,8 @@ public static class OrphanedSubjectFilter
     /// <remarks>
     /// Each caller adds its own conditions beside this one. <see cref="WhoCannotSignIn"/> counts
     /// working identities only, because a provider that is off cannot sign anyone in, and asks who
-    /// is locked out. <c>ISubjectRepository.FindSetupOwnerCandidateAsync</c> passes every identity,
-    /// because a provider enabled again signs that identity in again, and it also refuses an
+    /// is locked out. <c>ISubjectRepository.FindSetupOwnerCandidateAsync</c> passes
+    /// <see cref="SetupCredentialFilter.SetupIdentities"/>, and it also refuses an
     /// authenticator, an unexpired session and a live login code, which this predicate does not
     /// read. <c>ISubjectRepository.CountStrandedByProviderAsync</c> reaches this through
     /// <see cref="WhoCannotSignIn"/> with the provider that goes away left out of the identities.

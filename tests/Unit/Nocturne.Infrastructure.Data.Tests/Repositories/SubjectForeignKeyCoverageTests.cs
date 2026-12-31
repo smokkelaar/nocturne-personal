@@ -15,6 +15,7 @@ namespace Nocturne.Infrastructure.Data.Tests.Repositories;
 /// The tables the predicates read come from the SQL of the predicates themselves.
 /// </summary>
 [Trait("Category", "Unit")]
+[Trait("Category", "Guard")]
 public class SubjectForeignKeyCoverageTests
 {
     private static readonly Dictionary<string, string> Exceptions = new()
@@ -27,9 +28,15 @@ public class SubjectForeignKeyCoverageTests
         ["people_views.subject_id"] =
             "a view is made only from its owner's own sign-in, which no unclaimed subject has had, and its strict "
             + "subject_pin hides every view from the unpinned context the predicates run in, so a read there would always pass",
+        ["notification_bell_mutes.subject_id"] =
+            "a mute is written only from its member's own interactive sign-in, which no unclaimed subject has had, "
+            + "and it holds only which types that member's bell shows, so the delete may take it",
         ["remote_accounts.subject_id"] =
             "names only a remote account, which Unclaimed never finds (it reads accounts of this server only), so the "
             + "predicates never delete a subject it names",
+        ["pending_identity_links.subject_id"] =
+            "an offer of a provider identity waits minutes for its subject's own sign-in and holds nothing of theirs "
+            + "but the address they already have, so the delete may take it, and the identity is then added to no one",
     };
 
     [Fact]
@@ -45,6 +52,22 @@ public class SubjectForeignKeyCoverageTests
 
         uncovered.Should().BeEmpty(
             "a foreign key neither predicate reads lets a delete cascade or null a row nothing refused");
+    }
+
+    /// <summary>
+    /// The cleanup of unfinished enrolments deletes on a schedule, so its own predicate answers for every key: a
+    /// check that stands only in <c>Unclaimed</c> does not cover it.
+    /// </summary>
+    [Fact]
+    public void EveryForeignKeyToSubjectsIsReadByTheEnrolmentCleanupOrListed()
+    {
+        using var db = OfflineDbContext.Create();
+        var read = TenantRowsSql(db).Append(SubjectRepository.AbandonedEnrolments(db, DateTime.UtcNow).ToQueryString()).ToList();
+
+        ForeignKeysToSubjects(db.Model)
+            .Where(key => !Exceptions.ContainsKey(key.Name) && !Reads(read, key.Table, key.Column))
+            .Select(key => $"{key.Name} ({key.OnDelete})")
+            .Should().BeEmpty("the scheduled delete would cascade to a row its predicate never read");
     }
 
     [Fact]
@@ -129,15 +152,17 @@ public class SubjectForeignKeyCoverageTests
     private static List<string> PredicateSql(NocturneDbContext db)
     {
         var tenant = Guid.CreateVersion7();
-        var subject = Guid.CreateVersion7();
         var queries = new List<string>
         {
             SubjectRepository.Unclaimed(db, identityId: null, ownerOf: null).ToQueryString(),
             SubjectRepository.Unclaimed(db, identityId: Guid.CreateVersion7(), ownerOf: tenant).ToQueryString(),
         };
-        queries.AddRange(SubjectRepository.TenantRowsNaming(db, tenant, subject).Select(rows => rows.ToQueryString()));
+        queries.AddRange(TenantRowsSql(db));
         return queries;
     }
+
+    private static IEnumerable<string> TenantRowsSql(NocturneDbContext db) =>
+        SubjectRepository.TenantRowsNaming(db, Guid.CreateVersion7(), [Guid.CreateVersion7()]).Select(rows => rows.ToQueryString());
 
     private static bool Reads(IEnumerable<string> statements, string table, string column) =>
         statements.Any(statement => Reads(statement, table, column));

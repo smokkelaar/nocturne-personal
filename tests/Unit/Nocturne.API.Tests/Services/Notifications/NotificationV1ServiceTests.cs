@@ -1,9 +1,11 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Nocturne.API.Services.Notifications;
 using Nocturne.Core.Contracts.Notifications;
 using Nocturne.Core.Contracts.Identity;
+using Nocturne.API.Services.Legacy;
 using Nocturne.API.Services.Realtime;
 using Nocturne.Tests.Shared.Infrastructure;
 
@@ -41,6 +43,7 @@ public class NotificationV1ServiceTests
             SettableTenantAccessor.Resolved(tenantId),
             _snoozes,
             _notifications,
+            new DocumentProcessingService(TimeProvider.System, NullLogger<DocumentProcessingService>.Instance),
             time ?? TimeProvider.System
         );
 
@@ -66,6 +69,19 @@ public class NotificationV1ServiceTests
         var result = await CreateService(TenantA, new FakeTimeProvider(now)).AckNotificationAsync(request, CancellationToken.None);
 
         Assert.Equal(now.ToUnixTimeMilliseconds(), result.Timestamp);
+    }
+
+    [Theory]
+    [InlineData(2, "default - Urgent was ack'd")]
+    [InlineData(1, "default - Warning was ack'd")]
+    public async Task AckNotificationAsync_SendsOneAllClearInNightscoutsWords(int level, string message)
+    {
+        await _service.AckNotificationAsync(
+            new NotificationAckRequest { Level = level, Group = "default", Clear = AlarmClearReach.WebOverlay }, CancellationToken.None);
+
+        _mockSignalRBroadcastService.Verify(b => b.BroadcastClearAlarmAsync(It.IsAny<NotificationBase>(), It.IsAny<AlarmClearReach>()), Times.Once);
+        _mockSignalRBroadcastService.Verify(b => b.BroadcastClearAlarmAsync(It.Is<NotificationBase>(n =>
+            n.Clear && n.Title == "All Clear" && n.Message == message && n.Group == "default"), AlarmClearReach.WebOverlay), Times.Once);
     }
 
     [Fact]
@@ -186,6 +202,23 @@ public class NotificationV1ServiceTests
 
         Assert.Empty(result.Message.Notifies);
         Assert.Equal(0, result.Message.NotifyCount);
+    }
+
+    [Theory]
+    [InlineData("<script>run()</script>", "None")]
+    [InlineData("Site <img src=x onerror=run()> down", "Site <img src=\"x\"> down")]
+    [InlineData("BG < 70 & falling", "BG < 70 & falling")]
+    public async Task AddAdminNotificationAsync_KeepsTheTextsAsNightscoutCleansThem(string sent, string kept)
+    {
+        _mockAuthorizationService.Setup(a => a.CheckPermissionAsync("admin", "*:*:admin")).ReturnsAsync(true);
+
+        await CreateService(TenantA).AddAdminNotificationAsync(
+            new AdminNotification { Title = sent, Message = sent }, CancellationToken.None);
+
+        var stored = Assert.Single(
+            (await CreateService(TenantA).GetAdminNotifiesAsync("admin", CancellationToken.None)).Message.Notifies);
+        Assert.Equal(kept, stored.Title);
+        Assert.Equal(kept, stored.Message);
     }
 
     [Fact]

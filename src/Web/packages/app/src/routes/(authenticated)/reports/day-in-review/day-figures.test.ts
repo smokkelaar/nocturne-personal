@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { SensorRangeSide } from "@nocturne/api-client";
 
 vi.mock("$app/env", () => ({ browser: false, dev: false }));
 vi.mock("mode-watcher", () => ({
@@ -7,10 +8,8 @@ vi.mock("mode-watcher", () => ({
   userPrefersMode: { current: "system" },
 }));
 
-const { applyPreferences } =
-  await import("#lib/stores/appearance-store.svelte.js");
-const { glucoseFigure, glucoseSpan, percentFigure } =
-  await import("./day-figures");
+const { applyPreferences } = await import("#lib/stores/appearance-store.svelte.js");
+const { glucoseFigure, glucoseSpan, percentText } = await import("./day-figures");
 
 const day = {
   count: 288,
@@ -30,9 +29,17 @@ const noReadings = {
 };
 
 describe("day in review figures", () => {
-  beforeEach(() =>
-    applyPreferences({ glucoseUnits: "mg/dl", regionFormat: "" })
-  );
+  beforeEach(() => applyPreferences({ glucoseUnits: "mg/dl", regionFormat: "" }));
+
+  it("says HIGH for a median that is past the range of the sensor, and for no other figure", () => {
+    const high = {
+      ...day,
+      median: 401,
+      percentiles: { outsideSensorRange: { p50: SensorRangeSide.Above } },
+    };
+    expect(glucoseFigure(high, "median")).toBe("HIGH");
+    expect(glucoseFigure(high, "mean")).toBe("126 mg/dL");
+  });
 
   it("writes the day's figures in the viewer's unit", () => {
     expect(glucoseFigure(day, "mean")).toBe("126 mg/dL");
@@ -40,6 +47,14 @@ describe("day in review figures", () => {
     expect(glucoseSpan(day)).toBe("54–250 mg/dL");
     applyPreferences({ glucoseUnits: "mmol" });
     expect(glucoseSpan(day)).toBe("3.0–13.9 mmol/L");
+  });
+
+  it("writes LOW or HIGH for an end of the range past the sensor's, with a unit beside a number only", () => {
+    const low = { ...day, min: 39, minOutsideSensorRange: SensorRangeSide.Below };
+    const high = { max: 401, maxOutsideSensorRange: SensorRangeSide.Above };
+    expect(glucoseSpan(low)).toBe("LOW–250 mg/dL");
+    expect(glucoseSpan({ ...day, ...high })).toBe("54–HIGH mg/dL");
+    expect(glucoseSpan({ ...low, ...high })).toBe("LOW–HIGH");
   });
 
   it("writes the range with the decimal mark of the regional format", () => {
@@ -57,15 +72,13 @@ describe("day in review figures", () => {
   });
 
   it("keeps a real zero when the day has readings", () => {
-    expect(
-      glucoseFigure({ ...day, standardDeviation: 0 }, "standardDeviation")
-    ).toBe("0 mg/dL");
+    expect(glucoseFigure({ ...day, standardDeviation: 0 }, "standardDeviation")).toBe("0 mg/dL");
   });
 
   it("writes a missing percent as a bare dash", () => {
-    expect(percentFigure(undefined)).toBe("–");
-    expect(percentFigure(null)).toBe("–");
-    expect(percentFigure(32.46)).toBe("32.5%");
-    expect(percentFigure(0)).toBe("0.0%");
+    expect(percentText(undefined)).toBe("–");
+    expect(percentText(null)).toBe("–");
+    expect(percentText(32.46)).toBe("32.5%");
+    expect(percentText(0)).toBe("0.0%");
   });
 });

@@ -10,20 +10,32 @@ public class GlucosePredictionResponse
     /// <summary>Timestamp when predictions were calculated</summary>
     public DateTimeOffset Timestamp { get; set; }
 
-    /// <summary>Current blood glucose (mg/dL)</summary>
-    public double CurrentBg { get; set; }
+    /// <summary>Current blood glucose (mg/dL); null when the caller cannot read glucose or the loop did not report it</summary>
+    public double? CurrentBg { get; set; }
 
-    /// <summary>Rate of glucose change (mg/dL per 5 min)</summary>
-    public double Delta { get; set; }
+    /// <summary>Rate of glucose change (mg/dL per 5 min); null when the caller cannot read glucose or the loop did not report it</summary>
+    public double? Delta { get; set; }
 
-    /// <summary>Eventual blood glucose if trend continues (mg/dL)</summary>
-    public double EventualBg { get; set; }
+    /// <summary>Where glucose settles once the insulin on board has acted (mg/dL); the server-side oref run leaves carbs on board out of it. Null when there is no forecast, the caller cannot read glucose or the loop did not report it</summary>
+    public double? EventualBg { get; set; }
 
-    /// <summary>Current insulin on board (U)</summary>
-    public double Iob { get; set; }
+    /// <summary>Current insulin on board (U); null when the caller cannot read treatments or the loop did not report it</summary>
+    public double? Iob { get; set; }
 
-    /// <summary>Current carbs on board (g)</summary>
-    public double Cob { get; set; }
+    /// <summary>Current carbs on board (g); null when no carb ratio is set, the readings do not show how much was absorbed, the caller cannot read treatments or the loop did not report it</summary>
+    public double? Cob { get; set; }
+
+    /// <summary>
+    /// True when the forecast cannot work out carbs on board (<see cref="Cob"/>) and a carb entry falls in the
+    /// treatments it reads, so the curves do not count those carbs.
+    /// </summary>
+    public bool CarbsNotCounted { get; set; }
+
+    /// <summary>
+    /// True when a reading the forecast starts from was past what the sensor can measure, so the curves run from a
+    /// stand-in and are only an estimate; false when the caller cannot read glucose.
+    /// </summary>
+    public bool IsEstimate { get; set; }
 
     /// <summary>Sensitivity ratio used (1.0 = normal)</summary>
     public double? SensitivityRatio { get; set; }

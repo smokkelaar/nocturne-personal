@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace Nocturne.Core.Models.V4;
 
 /// <summary>
@@ -20,7 +22,7 @@ public record TreatmentInsulinContext
     /// <summary>
     /// Display name of the insulin at delivery time (snapshot copy).
     /// </summary>
-    public string InsulinName { get; init; } = string.Empty;
+    public string InsulinName { get; init => field = value ?? string.Empty; } = string.Empty;
 
     /// <summary>
     /// Duration of Insulin Action in hours at delivery time.
@@ -33,14 +35,16 @@ public record TreatmentInsulinContext
     public int Peak { get; init; }
 
     /// <summary>
-    /// Activity curve model name at delivery time (e.g., "rapid-acting", "ultra-rapid", "bilinear").
+    /// Activity curve model name at delivery time (e.g., "rapid-acting", "ultra-rapid", "bilinear"),
+    /// or null when the source named none.
     /// </summary>
-    public string Curve { get; init; } = "rapid-acting";
+    public string? Curve { get; init; }
 
     /// <summary>
-    /// Insulin concentration in units per mL at delivery time (e.g., 100, 200).
+    /// Insulin concentration in units per mL at delivery time (e.g., 100, 200),
+    /// or null when the source named none.
     /// </summary>
-    public int Concentration { get; init; } = 100;
+    public int? Concentration { get; init; }
 
     /// <summary>
     /// Whether the action time is not one a source reported: it is not set, or it is the default of the
@@ -52,6 +56,17 @@ public record TreatmentInsulinContext
         Dia == 0 ||
         InsulinCatalog.MatchName(InsulinName) is { } formulation &&
         Dia == formulation.DefaultDia && Peak == formulation.DefaultPeak && Curve == formulation.Curve;
+
+    /// <summary>
+    /// Whether <see cref="InsulinName"/> names an insulin (<see cref="IsInsulinName"/>).
+    /// </summary>
+    public bool NamesAnInsulin() => IsInsulinName(InsulinName);
+
+    /// <summary>
+    /// Whether <paramref name="name"/> is neither blank nor the "Unknown" a connector sends when it has none.
+    /// </summary>
+    public static bool IsInsulinName([NotNullWhen(true)] string? name) =>
+        !string.IsNullOrWhiteSpace(name) && name != "Unknown";
 
     /// <summary>
     /// The snapshot of <paramref name="insulin"/> a record takes when it is written.

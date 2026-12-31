@@ -37,7 +37,7 @@ internal static class GlucoseCadence
     /// The slowest cadence any CGM reports at: fifteen-minute history. No local cadence is taken
     /// to be slower, so an interval longer than twice this is always a gap.
     /// </summary>
-    private const double MaxCadenceMinutes = 15;
+    internal const double MaxCadenceMinutes = 15;
 
     /// <summary>
     /// The longest interval that counts as evidence of a cadence: the slowest cadence plus two
@@ -45,7 +45,7 @@ internal static class GlucoseCadence
     /// spacing, so a longer interval is a dropout, and dropouts next to each other must not set
     /// the cadence that would excuse them.
     /// </summary>
-    private const double MaxCadenceEvidenceMinutes = MaxCadenceMinutes + 2;
+    internal const double MaxCadenceEvidenceMinutes = MaxCadenceMinutes + 2;
 
     /// <summary>
     /// The shortest interval that counts as evidence of a cadence: three quarters of the fastest
@@ -216,22 +216,27 @@ internal static class GlucoseCadence
     /// whose only nearby interval is its own: on a fifteen-minute sensor it is judged, and
     /// credited, against a five-minute cadence. Longer series give every reading neighbours.
     /// </summary>
-    private static double LocalCadenceMinutes(double[] intervals, int index)
+    internal static double LocalCadenceMinutes(double[] intervals, int index)
     {
-        var around = new List<double>(LocalCadenceRadius * 2);
-        for (var j = index - LocalCadenceRadius; j <= index + LocalCadenceRadius; j++)
+        // Runs for every reading of a report's window, so it must not allocate.
+        Span<double> around = stackalloc double[LocalCadenceRadius * 2];
+        var count = 0;
+        var last = Math.Min(index + LocalCadenceRadius, intervals.Length - 1);
+        for (var j = Math.Max(index - LocalCadenceRadius, 0); j <= last; j++)
         {
-            if (j != index && j >= 0 && j < intervals.Length
-                && intervals[j] >= MinCadenceEvidenceMinutes && intervals[j] <= MaxCadenceEvidenceMinutes)
-            {
-                around.Add(intervals[j]);
-            }
+            var interval = intervals[j];
+            if (j == index || interval is not (>= MinCadenceEvidenceMinutes and <= MaxCadenceEvidenceMinutes))
+                continue;
+
+            var at = count++;
+            for (; at > 0 && around[at - 1] > interval; at--)
+                around[at] = around[at - 1];
+            around[at] = interval;
         }
 
-        if (around.Count == 0)
+        if (count == 0)
             return DefaultCadenceMinutes;
 
-        around.Sort();
-        return Math.Min(GlucoseStatistics.Median(around), MaxCadenceMinutes);
+        return Math.Min(GlucoseStatistics.Median(around[..count]), MaxCadenceMinutes);
     }
 }

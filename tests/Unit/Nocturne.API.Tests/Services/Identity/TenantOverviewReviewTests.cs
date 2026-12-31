@@ -12,9 +12,11 @@ using Nocturne.API.Tests.Infrastructure;
 using Nocturne.API.Tests.TestDoubles;
 using Nocturne.Core.Clinical.Statistics;
 using Nocturne.Core.Contracts.Alerts;
+using Nocturne.Core.Contracts.Analytics;
 using Nocturne.Core.Contracts.Glucose;
 using Nocturne.Core.Contracts.Identity;
 using Nocturne.Core.Contracts.Multitenancy;
+using Nocturne.Core.Contracts.Reports;
 using Nocturne.Core.Contracts.Profiles.Resolvers;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models.Authorization;
@@ -23,18 +25,14 @@ using Nocturne.Infrastructure.Data;
 using Nocturne.Infrastructure.Data.Repositories;
 using Nocturne.Infrastructure.Data.Services;
 using Nocturne.Tests.Shared.Infrastructure;
-using Nocturne.Tests.Shared.Mocks;
 using static Nocturne.API.Tests.Services.Identity.TenantOverviewTestKit;
 
 namespace Nocturne.API.Tests.Services.Identity;
 
 [Trait("Category", "Unit")]
-public partial class TenantOverviewReviewTests
+public partial class TenantOverviewReviewTests : TenantOverviewDatabases
 {
     private static readonly DateTime Now = new(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
-
-    private static readonly IReadOnlySet<string> FullTokenScopes =
-        new HashSet<string> { Scope.FullAccess };
 
     private static readonly List<string> ReportReader = [Scope.GlucoseRead, Scope.ReportsRead];
 
@@ -46,7 +44,7 @@ public partial class TenantOverviewReviewTests
         var harness = new Harness(options);
 
         var review = await harness.Service.GetReviewAsync(
-            null, FullTokenScopes, AuthType.Guest, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+            null, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
 
         review.People.Should().BeEmpty();
         review.To.Should().Be(Now);
@@ -65,28 +63,12 @@ public partial class TenantOverviewReviewTests
         var harness = new Harness(options);
 
         var review = await harness.Service.GetReviewAsync(
-            subjectId, FullTokenScopes, AuthType.SessionCookie, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
 
         var person = review.People.Should().ContainSingle().Subject;
         person.TenantId.Should().Be(tenantId);
         person.Unavailable.Should().Be(TenantReviewUnavailable.NoReportAccess);
         person.Statistics.Should().BeNull();
-        harness.Reads.Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task A_token_without_reports_read_is_unavailable_on_a_tenant_whose_membership_has_it()
-    {
-        var subjectId = Guid.NewGuid();
-        var options = NewOptions();
-        SeedMembership(options, subjectId, "owner", [Scope.FullAccess]);
-        var harness = new Harness(options);
-
-        var review = await harness.Service.GetReviewAsync(
-            subjectId, new HashSet<string> { Scope.GlucoseRead }, AuthType.OAuthAccessToken, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
-
-        review.People.Should().ContainSingle().Which.Unavailable
-            .Should().Be(TenantReviewUnavailable.NoReportAccess);
         harness.Reads.Should().BeEmpty();
     }
 
@@ -99,7 +81,7 @@ public partial class TenantOverviewReviewTests
         var harness = new Harness(options);
 
         var review = await harness.Service.GetReviewAsync(
-            subjectId, FullTokenScopes, AuthType.SessionCookie, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
 
         var person = review.People.Should().ContainSingle().Subject;
         person.Unavailable.Should().Be(TenantReviewUnavailable.HistoryLimited);
@@ -117,7 +99,7 @@ public partial class TenantOverviewReviewTests
         var harness = new Harness(options);
 
         var review = await harness.Service.GetReviewAsync(
-            subjectId, FullTokenScopes, AuthType.OAuthAccessToken, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty,
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty,
             credentialLimitTo24Hours: true);
 
         review.People.Should().HaveCount(2).And.OnlyContain(p =>
@@ -135,7 +117,7 @@ public partial class TenantOverviewReviewTests
         harness.Series[tenantId] = Harness.Period(current: 3, previous: 1);
 
         var review = await harness.Service.GetReviewAsync(
-            subjectId, FullTokenScopes, AuthType.SessionCookie, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
 
         var statistics = review.People.Single().Statistics!;
         statistics.TimeInRange!.Target.Should().BeApproximately(75, 2);
@@ -152,7 +134,7 @@ public partial class TenantOverviewReviewTests
         harness.Series[tenantId] = Harness.Period(current: 1, previous: 3);
 
         var review = await harness.Service.GetReviewAsync(
-            subjectId, FullTokenScopes, AuthType.SessionCookie, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
 
         review.People.Single().Statistics!.TimeInRangeChange.Should().BeApproximately(-50, 2);
     }
@@ -167,7 +149,7 @@ public partial class TenantOverviewReviewTests
         harness.Series[tenantId] = Harness.Period(current: 3, previous: 1, previousDaysOfData: 2);
 
         var review = await harness.Service.GetReviewAsync(
-            subjectId, FullTokenScopes, AuthType.SessionCookie, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
 
         var statistics = review.People.Single().Statistics!;
         statistics.TimeInRange.Should().NotBeNull();
@@ -184,9 +166,57 @@ public partial class TenantOverviewReviewTests
         harness.Series[tenantId] = Harness.Period(current: 3, previous: 1, previousDaysOfData: 0);
 
         var review = await harness.Service.GetReviewAsync(
-            subjectId, FullTokenScopes, AuthType.SessionCookie, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
 
         review.People.Single().Statistics!.TimeInRangeChange.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task The_review_reads_only_readings_never_boluses_carbs_devices_or_the_personal_range()
+    {
+        var subjectId = Guid.NewGuid();
+        var options = NewOptions();
+        var tenantId = SeedMembership(options, subjectId, "family", ReportReader);
+        var harness = new Harness(options);
+        harness.Series[tenantId] = Harness.Period(current: 3, previous: 1);
+
+        var review = await harness.Service.GetReviewAsync(
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+
+        review.People.Single().Statistics.Should().NotBeNull();
+        harness.ResolvedUntouched.Should().BeEmpty();
+        harness.ClampsSeen.Should().NotBeEmpty().And.OnlyContain(clamped => !clamped, "a review reads the person's whole history");
+        harness.Reads.Should().HaveCount(1, "the period and the one before it are one read");
+    }
+
+    [Fact]
+    public async Task People_are_read_several_at_a_time_never_more_than_eight_and_each_person_keeps_their_own_figures()
+    {
+        const int Crowd = 40;
+        var subjectId = Guid.NewGuid();
+        var options = NewOptions();
+        var people = Enumerable.Range(0, Crowd)
+            .Select(i => SeedMembership(options, subjectId, $"person-{i:00}", ReportReader))
+            .ToArray();
+        var harness = new Harness(options);
+        var meanOf = new Dictionary<Guid, double>();
+        for (var i = 0; i < Crowd; i++)
+        {
+            var mean = 100 + 6.0 * i;
+            meanOf[people[i]] = mean;
+            harness.Series[people[i]] = Harness.ByUtcHour(Harness.PeriodFrom, Now, _ => mean);
+            harness.ReadDelays[people[i]] = TimeSpan.FromMilliseconds(5 + 4 * (Crowd - i) % 23);
+        }
+
+        var review = await harness.Service.GetReviewAsync(
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+
+        harness.MostAtOnce.Should().BeInRange(2, 8, "people are read several at a time, and never more than eight");
+        review.People.Should().HaveCount(Crowd);
+        review.People.Select(p => p.TenantId).Should().Equal(people, "people keep their membership order though their reads finish out of order");
+        var byMean = review.People.OrderBy(p => meanOf[p.TenantId]).ToList();
+        byMean.Select(p => p.Statistics!.Gmi).Should().BeInAscendingOrder().And.OnlyHaveUniqueItems(
+            "each person's figures come from their own readings");
     }
 
     [Fact]
@@ -198,7 +228,7 @@ public partial class TenantOverviewReviewTests
         var harness = new Harness(options);
 
         var review = await harness.Service.GetReviewAsync(
-            subjectId, FullTokenScopes, AuthType.SessionCookie, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
 
         var person = review.People.Single();
         person.Unavailable.Should().BeNull();
@@ -221,7 +251,7 @@ public partial class TenantOverviewReviewTests
         harness.Series[okTenant] = Harness.Period(current: 3, previous: 3);
 
         var review = await harness.Service.GetReviewAsync(
-            subjectId, FullTokenScopes, AuthType.SessionCookie, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
 
         review.People.Should().HaveCount(2);
         var bad = review.People.Single(p => p.TenantId == badTenant);
@@ -244,7 +274,7 @@ public partial class TenantOverviewReviewTests
         harness.Series[high] = Harness.Period(current: 0, previous: 0);
 
         var review = await harness.Service.GetReviewAsync(
-            subjectId, FullTokenScopes, AuthType.SessionCookie, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
 
         var a = review.People.Single(p => p.TenantId == inRange).Statistics!;
         var b = review.People.Single(p => p.TenantId == high).Statistics!;
@@ -262,14 +292,13 @@ public partial class TenantOverviewReviewTests
         var harness = new Harness(options);
 
         var review = await harness.Service.GetReviewAsync(
-            subjectId, FullTokenScopes, AuthType.SessionCookie, days: 30, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+            subjectId, days: 30, OverviewRuleSet.Fixed, PeopleQuery.Empty);
 
         review.To.Should().Be(Now);
         review.From.Should().Be(Now.AddDays(-30));
         review.PreviousTo.Should().Be(review.From);
         review.PreviousFrom.Should().Be(review.From.AddDays(-30));
-        harness.Reads.Should().BeEquivalentTo(
-            [(tenantId, review.From, review.To), (tenantId, review.PreviousFrom, review.PreviousTo)]);
+        harness.Reads.Should().BeEquivalentTo([(tenantId, review.PreviousFrom, review.To)]);
     }
 
     [Fact]
@@ -280,12 +309,12 @@ public partial class TenantOverviewReviewTests
         SeedMembership(options, subjectId, "family", ReportReader);
         var harness = new Harness(options);
 
-        await harness.Service.GetReviewAsync(subjectId, FullTokenScopes, AuthType.SessionCookie, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
-        await harness.Service.GetReviewAsync(subjectId, FullTokenScopes, AuthType.SessionCookie, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
-        harness.Reads.Should().HaveCount(2);
+        await harness.Service.GetReviewAsync(subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+        await harness.Service.GetReviewAsync(subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+        harness.Reads.Should().HaveCount(1);
 
-        await harness.Service.GetReviewAsync(subjectId, FullTokenScopes, AuthType.SessionCookie, days: 30, OverviewRuleSet.Fixed, PeopleQuery.Empty);
-        harness.Reads.Should().HaveCount(4, "a different period is a different key");
+        await harness.Service.GetReviewAsync(subjectId, days: 30, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+        harness.Reads.Should().HaveCount(2, "a different period is a different key");
     }
 
     [Fact]
@@ -302,11 +331,11 @@ public partial class TenantOverviewReviewTests
             .ReturnsAsync(new HashSet<Guid> { inGroup, Guid.NewGuid() });
 
         var review = await harness.Service.GetGroupReviewAsync(
-            subjectId, group, FullTokenScopes, AuthType.SessionCookie, 14, OverviewRuleSet.Fixed, PeopleQuery.Empty, false, CancellationToken.None);
+            subjectId, group, 14, OverviewRuleSet.Fixed, PeopleQuery.Empty, false, CancellationToken.None);
 
         review!.People.Select(p => p.TenantId).Should().Equal(inGroup);
         harness.Reads.Select(r => r.Tenant).Should().OnlyContain(t => t == inGroup).And.NotBeEmpty();
-        (await harness.Service.GetReviewAsync(subjectId, FullTokenScopes, AuthType.SessionCookie, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty))
+        (await harness.Service.GetReviewAsync(subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty))
             .People.Select(p => p.TenantId).Should().BeEquivalentTo([inGroup, outside]);
     }
 
@@ -318,10 +347,10 @@ public partial class TenantOverviewReviewTests
         var tenantId = SeedMembership(options, subjectId, "family", ReportReader);
         var harness = new Harness(options);
         double[] cycle = [50, 65, 120, 120, 120, 120, 120, 120, 200, 300];
-        harness.Series[tenantId] = (from, to) => Harness.Cycle(from, to, cycle);
+        harness.Series[tenantId] = Harness.Cycle(Harness.PeriodFrom, Now, cycle);
 
         var review = await harness.Service.GetReviewAsync(
-            subjectId, FullTokenScopes, AuthType.SessionCookie, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
 
         var statistics = review.People.Single().Statistics!;
         statistics.TimeVeryLow.Should().BeApproximately(10, 1);
@@ -333,16 +362,72 @@ public partial class TenantOverviewReviewTests
     }
 
     [Fact]
+    public async Task Two_people_in_different_target_groups_are_judged_against_their_own_edges()
+    {
+        var subjectId = Guid.NewGuid();
+        var options = NewOptions();
+        var adult = SeedMembership(options, subjectId, "adult", ReportReader);
+        var pregnant = SeedMembership(options, subjectId, "pregnant", ReportReader);
+        var harness = new Harness(options);
+        harness.Groups[pregnant] = DiabetesPopulation.PregnancyType1;
+        double[] cycle = [66, 120, 120, 120, 120, 120, 120, 120, 120, 160];
+        harness.Series[adult] = Harness.Cycle(Harness.PeriodFrom, Now, cycle);
+        harness.Series[pregnant] = Harness.Cycle(Harness.PeriodFrom, Now, cycle);
+
+        var review = await harness.Service.GetReviewAsync(
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+
+        var adultStatistics = review.People.Single(p => p.TenantId == adult).Statistics!;
+        var pregnantStatistics = review.People.Single(p => p.TenantId == pregnant).Statistics!;
+        adultStatistics.TargetGroup.Should().BeNull("the default group is not named");
+        adultStatistics.Thresholds.Should().Be(new TenantReviewThresholds(54, 70, 180, 250, 70));
+        adultStatistics.TimeBelowRange.Should().BeApproximately(10, 1);
+        adultStatistics.TimeAboveRange.Should().BeApproximately(0, 1);
+        pregnantStatistics.TargetGroup.Should().Be(DiabetesPopulation.PregnancyType1);
+        pregnantStatistics.Thresholds.Should().Be(new TenantReviewThresholds(54, 63, 140, 250, 70));
+        pregnantStatistics.TimeBelowRange.Should().BeApproximately(0, 1);
+        pregnantStatistics.TimeAboveRange.Should().BeApproximately(10, 1);
+        review.Thresholds.Should().BeNull("no one set of edges names the columns of people measured at different edges");
+        review.SufficientWear.Should().Be(70);
+    }
+
+    [Fact]
+    public async Task People_in_one_target_group_share_its_edges_and_they_name_the_columns()
+    {
+        var subjectId = Guid.NewGuid();
+        var options = NewOptions();
+        var first = SeedMembership(options, subjectId, "first", ReportReader);
+        var second = SeedMembership(options, subjectId, "second", ReportReader);
+        var harness = new Harness(options);
+        harness.Groups[first] = DiabetesPopulation.PregnancyType1;
+        harness.Groups[second] = DiabetesPopulation.PregnancyType1;
+        harness.Series[first] = Harness.Cycle(Harness.PeriodFrom, Now, [120]);
+        harness.Series[second] = Harness.Cycle(Harness.PeriodFrom, Now, [120]);
+
+        var review = await harness.Service.GetReviewAsync(
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+
+        review.Thresholds.Should().Be(new TenantReviewThresholds(54, 63, 140, 250, 70));
+    }
+
+    [Fact]
+    public void A_review_with_no_figures_names_its_columns_for_the_default_group()
+    {
+        TenantOverviewService.SharedThresholds([new(Guid.NewGuid(), "a", "A", TenantReviewUnavailable.NoReportAccess, null)])
+            .Should().Be(new TenantReviewThresholds(54, 70, 180, 250, 70));
+    }
+
+    [Fact]
     public async Task The_hourly_profile_states_each_hours_percentiles_in_whole_milligrams()
     {
         var subjectId = Guid.NewGuid();
         var options = NewOptions();
         var tenantId = SeedMembership(options, subjectId, "family", ReportReader);
         var harness = new Harness(options);
-        harness.Series[tenantId] = (from, to) => Harness.Cycle(from, to, [120]);
+        harness.Series[tenantId] = Harness.Cycle(Harness.PeriodFrom, Now, [120]);
 
         var review = await harness.Service.GetReviewAsync(
-            subjectId, FullTokenScopes, AuthType.SessionCookie, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
 
         var profile = review.People.Single().Statistics!.HourlyProfile!;
         foreach (var hours in new[] { profile.P5, profile.P25, profile.P50, profile.P75, profile.P95 })
@@ -357,10 +442,10 @@ public partial class TenantOverviewReviewTests
         var options = NewOptions();
         var tenantId = SeedMembership(options, subjectId, "family", ReportReader);
         var harness = new Harness(options) { TimeZone = "Asia/Tokyo" };
-        harness.Series[tenantId] = (from, to) => Harness.ByUtcHour(from, to, utcHour => 100 + 5 * utcHour);
+        harness.Series[tenantId] = Harness.ByUtcHour(Harness.PeriodFrom, Now, utcHour => 100 + 5 * utcHour);
 
         var review = await harness.Service.GetReviewAsync(
-            subjectId, FullTokenScopes, AuthType.SessionCookie, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
 
         var medians = review.People.Single().Statistics!.HourlyProfile!.P50;
         medians.Should().Equal(
@@ -376,16 +461,36 @@ public partial class TenantOverviewReviewTests
         var sparse = SeedMembership(options, subjectId, "sparse", ReportReader);
         var worn = SeedMembership(options, subjectId, "worn", ReportReader);
         var harness = new Harness(options);
-        harness.Series[sparse] = (from, to) => Harness.Cycle(to.AddDays(-5), to, [120]);
-        harness.Series[worn] = (from, to) => Harness.Cycle(from, to, [120]);
+        harness.Series[sparse] = Harness.Cycle(Now.AddDays(-5), Now, [120]);
+        harness.Series[worn] = Harness.Cycle(Harness.PeriodFrom, Now, [120]);
 
         var review = await harness.Service.GetReviewAsync(
-            subjectId, FullTokenScopes, AuthType.SessionCookie, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
 
         var sparseStatistics = review.People.Single(p => p.TenantId == sparse).Statistics!;
         sparseStatistics.CgmActivePercent.Should().BeLessThan(TenantReviewThresholds.ConsensusSufficientWear);
         sparseStatistics.LowWear.Should().BeTrue();
         review.People.Single(p => p.TenantId == worn).Statistics!.LowWear.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_period_worn_exactly_to_the_consensus_mark_is_not_low_wear()
+    {
+        var subjectId = Guid.NewGuid();
+        var options = NewOptions();
+        var tenantId = SeedMembership(options, subjectId, "at-the-mark", ReportReader);
+        var harness = new Harness(options);
+        var wornMinutes = (int)(14 * 24 * 60 * TenantReviewThresholds.ConsensusSufficientWear / 100);
+        harness.Series[tenantId] = Enumerable.Range(0, wornMinutes)
+            .Select(minute => new SensorGlucose { Mgdl = 120, Timestamp = Harness.PeriodFrom.AddMinutes(minute) })
+            .ToList();
+
+        var review = await harness.Service.GetReviewAsync(
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+
+        var statistics = review.People.Single().Statistics!;
+        statistics.CgmActivePercent.Should().Be(TenantReviewThresholds.ConsensusSufficientWear);
+        statistics.LowWear.Should().BeFalse();
     }
 
     [Theory]
@@ -417,7 +522,7 @@ public partial class TenantOverviewReviewTests
         var harness = new Harness(options);
 
         var review = await harness.Service.GetReviewAsync(
-            subjectId, FullTokenScopes, AuthType.SessionCookie, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
+            subjectId, days: 14, OverviewRuleSet.Fixed, PeopleQuery.Empty);
 
         var statistics = review.People.Single().Statistics!;
         statistics.TimeBelowRange.Should().BeNull();
@@ -502,9 +607,35 @@ public partial class TenantOverviewReviewTests
     {
         private const int SamplesPerDay = 48;
 
-        public Dictionary<Guid, Func<DateTime, DateTime, IReadOnlyList<SensorGlucose>>> Series { get; } = [];
+        /// <summary>The start of the 14-day period every series is drawn for, and of the period before it.</summary>
+        public static readonly DateTime PeriodFrom = Now.AddDays(-14);
+        public static readonly DateTime PreviousFrom = PeriodFrom.AddDays(-14);
+
+        /// <summary>Each person's readings; a read returns those inside its window, both bounds included.</summary>
+        public Dictionary<Guid, IReadOnlyList<SensorGlucose>> Series { get; } = [];
         public List<(Guid Tenant, DateTime From, DateTime To)> Reads { get; } = [];
         public Guid? Failing { get; init; }
+
+        /// <summary>How long each person's reads take, for those listed; <see cref="MostAtOnce"/> counts the reads in flight.</summary>
+        public Dictionary<Guid, TimeSpan> ReadDelays { get; } = [];
+        public int MostAtOnce { get; private set; }
+
+        /// <summary>Whether the reader of each read was clamped to the last day.</summary>
+        public List<bool> ClampsSeen { get; } = [];
+        private int _reading;
+
+        /// <summary>The services the review has no reason to read that were resolved; each is a strict mock, so any call to one throws.</summary>
+        public List<Type> ResolvedUntouched { get; } = [];
+
+        private void AddUntouched<T>(IServiceCollection services) where T : class =>
+            services.AddScoped(_ =>
+            {
+                lock (ResolvedUntouched)
+                    ResolvedUntouched.Add(typeof(T));
+                return new Mock<T>(MockBehavior.Strict).Object;
+            });
+
+        public Dictionary<Guid, DiabetesPopulation> Groups { get; } = new();
 
         /// <summary>The time zone every person's clock reads in.</summary>
         public string TimeZone { get; set; } = "UTC";
@@ -525,7 +656,15 @@ public partial class TenantOverviewReviewTests
             services.AddScoped<ScopeConnection>();
             services.AddScoped<INocturneDbContextFactory>(sp =>
                 new ScopeContextFactory(options, () => sp.GetRequiredService<ITenantAccessor>().TenantId));
+            services.AddScoped(sp =>
+            {
+                var records = new Mock<IPatientRecordRepository>();
+                records.Setup(r => r.GetTargetPopulationAsync(It.IsAny<CancellationToken>()))
+                    .ReturnsAsync(() => Groups.GetValueOrDefault(sp.GetRequiredService<ITenantAccessor>().TenantId, TargetGroups.Default));
+                return records.Object;
+            });
             services.AddScoped<IAlertRepository>(sp => new AlertRepository(sp.GetRequiredService<INocturneDbContextFactory>()));
+            services.AddScoped(_ => Mock.Of<ITargetRangeResolver>());
             services.AddScoped(_ =>
             {
                 var canonical = new Mock<ICanonicalGlucoseService>();
@@ -536,9 +675,10 @@ public partial class TenantOverviewReviewTests
             });
             services.AddScoped(sp => TestTenantCache.Create(
                 local, distributed, sp.GetRequiredService<ITenantAccessor>().TenantId));
-            services.AddScoped(sp =>
+            services.AddScoped<ISensorGlucoseRepository>(sp =>
             {
                 var tenantId = sp.GetRequiredService<ITenantAccessor>().TenantId;
+                var category = sp.GetRequiredService<ICategoryReadContext>();
                 var glucose = new Mock<ISensorGlucoseRepository>();
                 glucose
                     .Setup(r => r.GetForAnalyticsAsync(
@@ -546,45 +686,48 @@ public partial class TenantOverviewReviewTests
                         It.IsAny<int>(), It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<DateTime?>(),
                         It.IsAny<Guid?>(), It.IsAny<CancellationToken>(), It.IsAny<Guid?>(),
                         It.IsAny<GlucoseStreams>()))
-                    .Returns((DateTime? from, DateTime? to, string? _, string? _, int _, int _, bool _,
+                    .Returns(async (DateTime? from, DateTime? to, string? _, string? _, int _, int _, bool _,
                         DateTime? _, Guid? _, CancellationToken _, Guid? _, GlucoseStreams _) =>
                     {
-                        Reads.Add((tenantId, from!.Value, to!.Value));
-                        if (tenantId == Failing)
-                            return Task.FromException<IEnumerable<SensorGlucose>>(new InvalidOperationException("boom"));
-                        var readings = Series.TryGetValue(tenantId, out var series)
-                            ? series(from.Value, to.Value)
-                            : [];
-                        return Task.FromResult<IEnumerable<SensorGlucose>>(readings);
-                    });
-                glucose
-                    .Setup(r => r.CountByPatientDeviceAsync(
-                        It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
-                    .ReturnsAsync([]);
+                        lock (Reads)
+                        {
+                            Reads.Add((tenantId, from!.Value, to!.Value));
+                            ClampsSeen.Add(category.IsHistoryClamped);
+                        }
+                        if (ReadDelays.TryGetValue(tenantId, out var delay))
+                        {
+                            lock (Reads)
+                                MostAtOnce = Math.Max(MostAtOnce, ++_reading);
+                            await Task.Delay(delay);
+                            lock (Reads)
+                                _reading--;
+                        }
 
-                return new RangeAnalyticsReader(
-                    glucose.Object,
-                    Mock.Of<IBolusRepository>(),
-                    Mock.Of<ICarbIntakeRepository>(),
-                    Mock.Of<IPatientDeviceRepository>(),
-                    statistics,
-                    new TenantClockResolver(
-                        therapy.Object, sp.GetRequiredService<ICategoryReadContext>(),
-                        new ShareClockDouble(therapy.Object), Mock.Of<ILogger<TenantClockResolver>>()),
-                    Mock.Of<IActiveProfileResolver>(),
-                    Mock.Of<ITargetRangeScheduleRepository>(),
-                    new InsulinDeliveryReader(
-                        Mock.Of<IBolusRepository>(),
-                        Mock.Of<ICarbIntakeRepository>(),
-                        Mock.Of<ITempBasalRepository>(),
-                        Mock.Of<IBasalInjectionRepository>(),
-                        MockStateSpans.Empty().Object,
-                        MockBasalSegments.None().Object,
-                        statistics,
-                        TimeProvider.System),
-                    TimeProvider.System,
-                    NullLogger<RangeAnalyticsReader>.Instance);
+                        if (tenantId == Failing)
+                            throw new InvalidOperationException("boom");
+                        var readings = Series.TryGetValue(tenantId, out var series)
+                            ? series.Where(r => r.Timestamp >= from.Value && r.Timestamp <= to.Value).ToList()
+                            : [];
+                        return (IEnumerable<SensorGlucose>)readings;
+                    });
+                return glucose.Object;
             });
+            services.AddScoped(_ =>
+            {
+                var goals = new Mock<IGoalRepository>();
+                goals.Setup(g => g.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+                return goals.Object;
+            });
+            AddUntouched<IBolusRepository>(services);
+            AddUntouched<ICarbIntakeRepository>(services);
+            AddUntouched<IPatientDeviceRepository>(services);
+            AddUntouched<ITargetRangeScheduleRepository>(services);
+            AddUntouched<IActiveProfileResolver>(services);
+            services.AddScoped(sp => new TenantClockResolver(
+                therapy.Object, sp.GetRequiredService<ICategoryReadContext>(),
+                new ShareClockDouble(therapy.Object), Mock.Of<ILogger<TenantClockResolver>>()));
+            services.AddScoped<IStatisticsService>(_ => statistics);
+            services.AddScoped<ReviewFiguresReader>();
             var provider = services.BuildServiceProvider();
 
             Service = new TenantOverviewService(
@@ -599,16 +742,15 @@ public partial class TenantOverviewReviewTests
         }
 
         /// <summary>
-        /// Half-hourly readings, of which <paramref name="inRangeOfFour"/> in every four are in range
-        /// and the rest high. The window ending now is the current period; the one before it is the
-        /// previous. <paramref name="previousDaysOfData"/> keeps only the last days of the previous
-        /// window.
+        /// Half-hourly readings over <see cref="PreviousFrom"/> to now, of which <paramref name="current"/> in every four
+        /// of the period and <paramref name="previous"/> in every four of the period before it are in range, and the rest
+        /// high. <paramref name="previousDaysOfData"/> keeps only the last days of the previous period.
         /// </summary>
-        public static Func<DateTime, DateTime, IReadOnlyList<SensorGlucose>> Period(
-            int current, int previous, int? previousDaysOfData = null) =>
-            (from, to) => to == Now
-                ? Readings(from, to, current)
-                : Readings(previousDaysOfData is { } days ? to.AddDays(-days) : from, to, previous);
+        public static IReadOnlyList<SensorGlucose> Period(int current, int previous, int? previousDaysOfData = null) =>
+        [
+            .. Readings(previousDaysOfData is { } days ? PeriodFrom.AddDays(-days) : PreviousFrom, PeriodFrom, previous),
+            .. Readings(PeriodFrom, Now, current),
+        ];
 
         /// <summary>Half-hourly readings whose value is <paramref name="valueAt"/> of the UTC hour they are in.</summary>
         public static IReadOnlyList<SensorGlucose> ByUtcHour(DateTime from, DateTime to, Func<int, double> valueAt)

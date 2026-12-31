@@ -16,7 +16,7 @@ class FakeResponse extends EventEmitter {
 function fakeRequest(origin: string | undefined, forwarded: { proto: string; host: string }) {
   return {
     method: "POST",
-    url: "/setup",
+    url: "/setup?token=abc123",
     headers: {
       origin,
       "x-forwarded-proto": forwarded.proto,
@@ -35,11 +35,15 @@ function report(
 ): string[] {
   const logged: string[] = [];
   const res = new FakeResponse(statusCode);
-  warnOnOriginMismatch(fakeRequest(origin, forwarded) as unknown as IncomingMessage, res as unknown as ServerResponse, {
-    budget,
-    warn: (m: string) => logged.push(m),
-    now: () => at,
-  });
+  warnOnOriginMismatch(
+    fakeRequest(origin, forwarded) as unknown as IncomingMessage,
+    res as unknown as ServerResponse,
+    {
+      budget,
+      warn: (m: string) => logged.push(m),
+      now: () => at,
+    }
+  );
   res.emit("finish");
   return logged;
 }
@@ -58,6 +62,7 @@ describe("warnOnOriginMismatch", () => {
     expect(logged[0]).toContain("https://nocturne.example.com");
     expect(logged[0]).toContain("http://192.168.1.121:8080");
     expect(logged[0]).toContain("/docs/installation/reverse-proxy");
+    expect(logged[0]).not.toContain("abc123");
   });
 
   it("stays quiet when the origins agree, whatever the status", () => {
@@ -75,7 +80,11 @@ describe("warnOnOriginMismatch", () => {
     // SvelteKit compares URL.origin, which drops :443 on https. Comparing raw
     // strings here would blame the proxy for a deployment that is correct.
     expect(
-      report("https://nocturne.example.com", { proto: "https", host: "nocturne.example.com:443" }, 403)
+      report(
+        "https://nocturne.example.com",
+        { proto: "https", host: "nocturne.example.com:443" },
+        403
+      )
     ).toEqual([]);
   });
 

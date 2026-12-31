@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { enumValue } from "#lib/components/ui/enum-value.js";
   import { GlucoseType, GlucoseUnit } from "#lib/api/index.js";
   import * as Select from "#lib/components/ui/select/index.js";
   import { Input } from "#lib/components/ui/input/index.js";
@@ -7,13 +8,16 @@
 
   interface Props {
     form: {
-      glucose: number | null;
+      glucose: number | null | undefined;
       glucoseType: GlucoseType | undefined;
       units: GlucoseUnit | undefined;
     };
   }
 
   let { form = $bindable() }: Props = $props();
+
+  /** A stored check without a unit is in mg/dL, as the API reads it. */
+  const units = $derived(form.units ?? GlucoseUnit.MgDl);
 
   const glucoseTypeOptions: GlucoseType[] = [GlucoseType.Finger, GlucoseType.Sensor];
 </script>
@@ -26,7 +30,7 @@
   <Input
     id="glucose"
     type="number"
-    step="1"
+    step={units === GlucoseUnit.Mmol ? "0.1" : "1"}
     min="0"
     bind:value={form.glucose}
   />
@@ -39,7 +43,7 @@
       type="single"
       value={form.glucoseType ?? ""}
       onValueChange={(v) => {
-        form.glucoseType = Object.values(GlucoseType).find((t) => t === v);
+        form.glucoseType = enumValue(GlucoseType, v);
       }}
     >
       <Select.Trigger>
@@ -56,17 +60,13 @@
     <Label>Units</Label>
     <Select.Root
       type="single"
-      value={form.units ?? ""}
+      value={units}
       onValueChange={(v) => {
-        form.units = Object.values(GlucoseUnit).find((u) => u === v);
+        form.units = enumValue(GlucoseUnit, v) ?? form.units;
       }}
     >
       <Select.Trigger>
-        {form.units === GlucoseUnit.MgDl
-          ? "mg/dL"
-          : form.units === GlucoseUnit.Mmol
-            ? "mmol/L"
-            : "Select..."}
+        {units === GlucoseUnit.Mmol ? "mmol/L" : "mg/dL"}
       </Select.Trigger>
       <Select.Content>
         <Select.Item value={GlucoseUnit.MgDl}>mg/dL</Select.Item>

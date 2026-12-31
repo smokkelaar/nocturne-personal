@@ -26,17 +26,12 @@ public class OAuthTokenService : IOAuthTokenService
     private static readonly TimeSpan AuthorizationCodeLifetime = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// How long a rotated refresh token stays redeemable. A client that sends parallel requests,
-    /// each refreshing on its 401 with the same token, must not lose its grant to its own race, so
-    /// within this window a rotated token may mint up to <see cref="MaxGraceRedemptions"/> sibling
-    /// successors (Okta's grace period, Auth0's reuse interval). A sibling starts a chain the
-    /// rotation link does not record, so the cap bounds how far a copied token can fork. Any other
-    /// presentation of a rotated token is reuse and revokes the grant.
+    /// A client that sends parallel requests, each refreshing on its 401 with the same token, must not
+    /// lose its grant to its own race, so a token rotated this recently may mint a sibling of its
+    /// replacement (Okta's grace period, Auth0's reuse interval). Past it, a rotated token is redeemed
+    /// only as <see cref="RefreshTokenStanding.AnswerLost"/>.
     /// </summary>
-    private static readonly TimeSpan RefreshReuseGrace = TimeSpan.FromSeconds(10);
-
-    /// <inheritdoc cref="RefreshReuseGrace"/>
-    private const int MaxGraceRedemptions = 1;
+    private static readonly RefreshReuseGrace ReuseGrace = new(TimeSpan.FromSeconds(10), Redemptions: 1);
 
     /// <param name="tokens">The stored codes and refresh tokens.</param>
     /// <param name="grants">The stored grants, for <see cref="LoadGrantAsync"/>.</param>
@@ -93,6 +88,7 @@ public class OAuthTokenService : IOAuthTokenService
                 codeChallenge,
                 UtcNow.Add(AuthorizationCodeLifetime),
                 limitTo24Hours),
+            UtcNow,
             ct);
 
         _logger.LogDebug(
@@ -116,9 +112,9 @@ public class OAuthTokenService : IOAuthTokenService
     {
         var codeHash = _jwtService.HashRefreshToken(code);
 
-        // Claimed before anything else is checked, so a racing exchange of the same code fails here
-        // rather than after both have passed the checks.
-        if (!await _tokens.TryClaimAuthorizationCodeAsync(codeHash, UtcNow, ct))
+        var authCode = await _tokens.FindAuthorizationCodeAsync(codeHash, ct);
+
+        if (authCode is not { RedeemedAt: null } || authCode.ExpiresAt <= UtcNow)
         {
             // Unknown, expired and already-redeemed are one error: RFC 6749 Section 5.2 maps all
             // three to invalid_grant, and a single message tells a caller nothing about which code
@@ -128,34 +124,36 @@ public class OAuthTokenService : IOAuthTokenService
             return InvalidAuthorizationCodeFailure();
         }
 
-        var authCode = await _tokens.FindAuthorizationCodeAsync(codeHash, ct);
-
-        if (authCode == null)
-        {
-            // The row was claimed a moment ago, so this only happens if it was deleted meanwhile.
-            _logger.LogWarning("Authorization code exchange failed: claimed code no longer readable");
-            return InvalidAuthorizationCodeFailure();
-        }
-
         // Verify client_id matches
         if (authCode.ClientId != clientId)
         {
+            await _tokens.ExpireAuthorizationCodeAsync(codeHash, UtcNow, ct);
             _logger.LogWarning("Authorization code exchange failed: client_id mismatch");
-            return OAuthTokenResult.Fail("invalid_grant", "Client ID does not match.");
+            return OAuthTokenResult.Fail(OAuthErrorCode.InvalidGrant, "Client ID does not match.");
         }
 
         // Verify redirect_uri matches
         if (authCode.RedirectUri != redirectUri)
         {
+            await _tokens.ExpireAuthorizationCodeAsync(codeHash, UtcNow, ct);
             _logger.LogWarning("Authorization code exchange failed: redirect_uri mismatch");
-            return OAuthTokenResult.Fail("invalid_grant", "Redirect URI does not match.");
+            return OAuthTokenResult.Fail(OAuthErrorCode.InvalidGrant, "Redirect URI does not match.");
         }
 
         // Validate PKCE
         if (!PkceValidator.ValidateCodeChallenge(codeVerifier, authCode.CodeChallenge))
         {
+            await _tokens.ExpireAuthorizationCodeAsync(codeHash, UtcNow, ct);
             _logger.LogWarning("Authorization code exchange failed: PKCE validation failed");
-            return OAuthTokenResult.Fail("invalid_grant", "PKCE code_verifier validation failed.");
+            return OAuthTokenResult.Fail(OAuthErrorCode.InvalidGrant, "PKCE code_verifier validation failed.");
+        }
+
+        // Of exchanges that passed the checks at the same time, one claims the code. A code that failed
+        // them is not claimed: it gave no tokens, so presenting it again is no replay.
+        if (!await _tokens.TryClaimAuthorizationCodeAsync(codeHash, UtcNow, ct))
+        {
+            await RevokeGrantOnCodeReplayAsync(codeHash, ct);
+            return InvalidAuthorizationCodeFailure();
         }
 
         var subject = await _subjectService.GetSubjectByIdAsync(authCode.SubjectId);
@@ -188,7 +186,7 @@ public class OAuthTokenService : IOAuthTokenService
     }
 
     /// <summary>
-    /// Handles a failed claim on an authorization code. When the code exists and was already
+    /// Handles an authorization code that cannot be claimed. When the code exists and was already
     /// redeemed, the exchange is a replay: whoever holds the code is racing the legitimate client or
     /// replaying a stolen one, and the tokens issued from the first redemption can no longer be
     /// trusted, so the grant behind them is revoked. An unknown or merely expired code is nothing to
@@ -229,17 +227,21 @@ public class OAuthTokenService : IOAuthTokenService
 
         if (oauthToken == null)
         {
-            return OAuthTokenResult.Fail("invalid_grant", "Refresh token is invalid.");
+            return OAuthTokenResult.Fail(OAuthErrorCode.InvalidGrant, "Refresh token is invalid.");
         }
 
-        if (oauthToken.IsRevoked && !IsRotatedWithinGrace(oauthToken))
+        if (oauthToken.IsRevoked)
         {
-            return await RefuseRevokedAsync(oauthToken, ct);
+            var standing = await _tokens.JudgeRefreshTokenAsync(oauthToken.Id, ReuseGrace, UtcNow, ct);
+            if (!standing.IsRedeemable())
+            {
+                return await RefuseAsync(standing, oauthToken.GrantId, ct);
+            }
         }
 
         if (UtcNow >= oauthToken.ExpiresAt)
         {
-            return OAuthTokenResult.Fail("invalid_grant", "Refresh token has expired.");
+            return OAuthTokenResult.Fail(OAuthErrorCode.InvalidGrant, "Refresh token has expired.");
         }
 
         // Verify grant is still active
@@ -251,7 +253,7 @@ public class OAuthTokenService : IOAuthTokenService
         // Verify client_id if provided
         if (!string.IsNullOrEmpty(clientId) && oauthToken.Grant.ClientId != clientId)
         {
-            return OAuthTokenResult.Fail("invalid_grant", "Client ID does not match.");
+            return OAuthTokenResult.Fail(OAuthErrorCode.InvalidGrant, "Client ID does not match.");
         }
 
         var grant = oauthToken.Grant;
@@ -261,44 +263,35 @@ public class OAuthTokenService : IOAuthTokenService
             return SubjectNotFoundFailure();
         }
 
-        // Refused before the grace claim and the rotation, so the token stays as it was and
+        // Refused before the rotation, so the token stays as it was and
         // refreshes again once the subject is active.
         if (!subject.IsActive)
         {
             return RevokedGrantFailure();
         }
 
-        if (oauthToken.IsRevoked && !await TryRedeemWithinGraceAsync(oauthToken, ct))
-        {
-            return RevokedTokenFailure();
-        }
-
         var newRefreshToken = _jwtService.GenerateRefreshToken();
-        var successorId = await _tokens.StoreRefreshTokenAsync(
+        var redeemedAs = await _tokens.RedeemRefreshTokenAsync(
+            oauthToken.Id,
             new NewOAuthRefreshToken(
                 oauthToken.Grant.TenantId,
                 oauthToken.GrantId,
                 _jwtService.HashRefreshToken(newRefreshToken),
                 UtcNow.AddDays(90)),
+            ReuseGrace,
+            UtcNow,
             ct);
 
-        // The successor exists before the claim links it, so the claim never leaves the token
-        // revoked without its replacement (see IOAuthTokenRepository.TryRotateRefreshTokenAsync).
-        if (!oauthToken.IsRevoked
-            && !await _tokens.TryRotateRefreshTokenAsync(oauthToken.Id, successorId, UtcNow, ct))
+        if (!redeemedAs.IsRedeemable())
         {
-            var winner = await _tokens.GetRefreshTokenAsync(oauthToken.Id, ct);
+            return await RefuseAsync(redeemedAs, oauthToken.GrantId, ct);
+        }
 
-            var refusal = winner is null ? RevokedTokenFailure()
-                : !IsRotatedWithinGrace(winner) ? await RefuseRevokedAsync(winner, ct)
-                : await TryRedeemWithinGraceAsync(winner, ct) ? null
-                : RevokedTokenFailure();
-
-            if (refusal is not null)
-            {
-                await _tokens.RevokeRefreshTokenAsync(successorId, UtcNow, ct);
-                return refusal;
-            }
+        if (redeemedAs != RefreshTokenStanding.Live)
+        {
+            _logger.LogWarning(
+                "Rotated refresh token {TokenId} redeemed again as {Standing} for grant {GrantId}",
+                oauthToken.Id, redeemedAs, oauthToken.GrantId);
         }
 
         // Update grant last used
@@ -322,7 +315,7 @@ public class OAuthTokenService : IOAuthTokenService
         {
             Id = subject.Id,
             Name = subject.Name,
-            Email = subject.Email,
+            Email = OwnIdentityReads.Allowed(scopes) ? subject.Email : null,
         };
 
         var roles = await _subjectService.GetSubjectRolesAsync(subject.Id);
@@ -342,74 +335,44 @@ public class OAuthTokenService : IOAuthTokenService
     }
 
     private static OAuthTokenResult RevokedTokenFailure() =>
-        OAuthTokenResult.Fail("invalid_grant", "Refresh token has been revoked.");
+        OAuthTokenResult.Fail(OAuthErrorCode.InvalidGrant, "Refresh token has been revoked.");
 
     /// <summary>
     /// The answer to a refresh whose grant is revoked, and to one whose subject is not active, so
     /// the response does not say that the account exists.
     /// </summary>
     private static OAuthTokenResult RevokedGrantFailure() =>
-        OAuthTokenResult.Fail("invalid_grant", "Authorization grant has been revoked.");
+        OAuthTokenResult.Fail(OAuthErrorCode.InvalidGrant, "Authorization grant has been revoked.");
 
     /// <summary>
     /// The answer to an unknown, expired or spent authorization code, and to one whose subject is
     /// not active, for the reason <see cref="RevokedGrantFailure"/> gives.
     /// </summary>
     private static OAuthTokenResult InvalidAuthorizationCodeFailure() =>
-        OAuthTokenResult.Fail("invalid_grant", "Authorization code is invalid.");
+        OAuthTokenResult.Fail(OAuthErrorCode.InvalidGrant, "Authorization code is invalid.");
 
     /// <summary>
     /// The answer to an unknown or spent device code, and to one whose subject is not active, for
     /// the reason <see cref="RevokedGrantFailure"/> gives.
     /// </summary>
     private static OAuthTokenResult InvalidDeviceCodeFailure() =>
-        OAuthTokenResult.Fail("invalid_grant", "Device code is invalid.");
+        OAuthTokenResult.Fail(OAuthErrorCode.InvalidGrant, "Device code is invalid.");
 
     private static OAuthTokenResult SubjectNotFoundFailure() =>
-        OAuthTokenResult.Fail("server_error", "Subject not found.");
+        OAuthTokenResult.Fail(OAuthErrorCode.ServerError, "Subject not found.");
 
     /// <summary>
-    /// Whether <paramref name="token"/> was rotated, not revoked, within <see cref="RefreshReuseGrace"/>.
+    /// Refuses a token that is not redeemable. A reused or retired one also revokes the grant; one
+    /// signed out is simply refused.
     /// </summary>
-    private bool IsRotatedWithinGrace(OAuthRefreshTokenRecord token) =>
-        token.ReplacedById != null && token.RevokedAt >= UtcNow - RefreshReuseGrace;
-
-    /// <summary>
-    /// Refuses a revoked token presented outside <see cref="RefreshReuseGrace"/>. A rotated one is
-    /// reuse and revokes the grant; one revoked without rotation is simply refused.
-    /// </summary>
-    private async Task<OAuthTokenResult> RefuseRevokedAsync(OAuthRefreshTokenRecord token, CancellationToken ct)
+    private async Task<OAuthTokenResult> RefuseAsync(RefreshTokenStanding standing, Guid grantId, CancellationToken ct)
     {
-        if (token.ReplacedById != null)
+        if (standing is RefreshTokenStanding.Reused or RefreshTokenStanding.Retired)
         {
-            await RevokeGrantOnRefreshReuseAsync(token.GrantId, ct);
+            await RevokeGrantOnRefreshReuseAsync(grantId, ct);
         }
 
         return RevokedTokenFailure();
-    }
-
-    /// <summary>
-    /// Claims one of a rotated token's <see cref="MaxGraceRedemptions"/>. Past the cap the
-    /// presentation is reuse and revokes the grant. A successor signed out by revocation is not
-    /// undone, so the token is refused without a claim.
-    /// </summary>
-    private async Task<bool> TryRedeemWithinGraceAsync(OAuthRefreshTokenRecord token, CancellationToken ct)
-    {
-        if (token.ReplacedById is { } successor && await _tokens.IsRefreshTokenSignedOutAsync(successor, ct))
-        {
-            return false;
-        }
-
-        if (!await _tokens.TryRedeemRefreshTokenGraceAsync(token.Id, MaxGraceRedemptions, ct))
-        {
-            await RevokeGrantOnRefreshReuseAsync(token.GrantId, ct);
-            return false;
-        }
-
-        _logger.LogWarning(
-            "Rotated refresh token {TokenId} redeemed inside the reuse grace window for grant {GrantId}",
-            token.Id, token.GrantId);
-        return true;
     }
 
     /// <summary>
@@ -447,7 +410,8 @@ public class OAuthTokenService : IOAuthTokenService
     }
 
     /// <summary>
-    /// Revokes <paramref name="token"/> if it is a live stored refresh token. Returns whether it was.
+    /// Signs out <paramref name="token"/> if it is a stored refresh token with something live to end
+    /// (<see cref="IOAuthTokenRepository.RevokeRefreshTokenAsync"/>). Returns whether it was.
     /// </summary>
     private async Task<bool> RevokeAsRefreshTokenAsync(string token, CancellationToken ct)
     {
@@ -455,14 +419,20 @@ public class OAuthTokenService : IOAuthTokenService
 
         var refreshToken = await _tokens.FindRefreshTokenAsync(tokenHash, ct);
 
-        if (refreshToken is null || refreshToken.IsRevoked)
+        if (refreshToken is null)
         {
             return false;
         }
 
         if (!await _tokens.RevokeRefreshTokenAsync(refreshToken.Id, UtcNow, ct))
         {
-            return false;
+            // The client signing out holds a retired token, so another party holds the live one.
+            if (await _tokens.JudgeRefreshTokenAsync(refreshToken.Id, ReuseGrace, UtcNow, ct) != RefreshTokenStanding.Retired)
+            {
+                return false;
+            }
+
+            await RevokeGrantOnRefreshReuseAsync(refreshToken.GrantId, ct);
         }
 
         _logger.LogInformation(
@@ -524,13 +494,13 @@ public class OAuthTokenService : IOAuthTokenService
         if (entity.ClientId != clientId)
         {
             _logger.LogWarning("Device code exchange failed: client_id mismatch");
-            return OAuthTokenResult.Fail("invalid_grant", "Client ID does not match.");
+            return OAuthTokenResult.Fail(OAuthErrorCode.InvalidGrant, "Client ID does not match.");
         }
 
         if (UtcNow >= entity.ExpiresAt)
         {
             _logger.LogWarning("Device code exchange failed: code expired");
-            return OAuthTokenResult.Fail("expired_token", "The device code has expired.");
+            return OAuthTokenResult.Fail(OAuthErrorCode.ExpiredToken, "The device code has expired.");
         }
 
         if (entity.RedeemedAt != null)
@@ -542,7 +512,7 @@ public class OAuthTokenService : IOAuthTokenService
         if (entity.IsDenied)
         {
             _logger.LogWarning("Device code exchange failed: authorization denied");
-            return OAuthTokenResult.Fail("access_denied", "The authorization request was denied.");
+            return OAuthTokenResult.Fail(OAuthErrorCode.AccessDenied, "The authorization request was denied.");
         }
 
         // Slow-down check per RFC 8628 Section 3.5
@@ -557,14 +527,14 @@ public class OAuthTokenService : IOAuthTokenService
                 clientId,
                 entity.Interval + 5
             );
-            return OAuthTokenResult.Fail("slow_down", "Polling too frequently. Increase interval.");
+            return OAuthTokenResult.Fail(OAuthErrorCode.SlowDown, "Polling too frequently. Increase interval.");
         }
 
         await _tokens.RecordDevicePollAsync(entity.Id, UtcNow, ct);
 
         if (!entity.IsApproved || entity.GrantId == null)
         {
-            return OAuthTokenResult.Fail("authorization_pending", "The authorization request is still pending.");
+            return OAuthTokenResult.Fail(OAuthErrorCode.AuthorizationPending, "The authorization request is still pending.");
         }
 
         var grantInfo = await LoadGrantAsync(entity.GrantId.Value, ct);
@@ -576,7 +546,7 @@ public class OAuthTokenService : IOAuthTokenService
                 entity.GrantId
             );
             return await RefuseApprovedDeviceCodeAsync(
-                entity.Id, OAuthTokenResult.Fail("server_error", "Grant not found."), ct);
+                entity.Id, OAuthTokenResult.Fail(OAuthErrorCode.ServerError, "Grant not found."), ct);
         }
 
         var subject = await _subjectService.GetSubjectByIdAsync(grantInfo.SubjectId);

@@ -3,8 +3,10 @@ using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Nocturne.API.Attributes;
+using Nocturne.API.Authorization;
 using Nocturne.API.Controllers.V4.Base;
 using Nocturne.API.Extensions;
+using Nocturne.API.Helpers;
 using Nocturne.API.Services.Legacy.Socket;
 
 namespace Nocturne.API.Controllers.V4.Realtime;
@@ -54,14 +56,22 @@ public class LegacySocketController(LegacySocketWriteService writes) : Controlle
             return StatusCode(StatusCodes.Status403Forbidden);
 
         if (!Events.TryGetValue(request.Event, out var socketEvent))
-            return this.BadRequestProblem($"Unknown classic socket event '{request.Event}'.");
+            return this.BadRequestProblem($"Unknown classic socket event '{LogText.Quote(request.Event)}'.");
 
         return Ok(await writes.HandleAsync(
             socketEvent,
             request.Message,
             request.Authorized,
-            LegacySocketPermissions.Of(HttpContext.GetGrantedScopes(), HttpContext.IsAuthenticated()),
+            Permissions(),
             cancellationToken));
+    }
+
+    private LegacySocketPermissions Permissions()
+    {
+        var permissions = LegacySocketPermissions.Of(HttpContext.GetGrantedScopes(), HttpContext.IsAuthenticated());
+        return HttpContext.IsAuthenticated()
+            ? permissions with { WriteScopes = ProfileSwitchWriteScopeGuard.WriteScopesOf(HttpContext) }
+            : permissions;
     }
 }
 

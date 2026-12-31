@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Nocturne.Core.Contracts.Audit;
 using Nocturne.Core.Models.Alerts;
+using Nocturne.Infrastructure.Data.Entities.V4;
 using Nocturne.Infrastructure.Data.Interceptors;
 using Nocturne.Tests.Shared.Infrastructure;
 
@@ -138,7 +139,7 @@ public class MutationAuditInterceptorTests : IDisposable
     private TestNocturneDbContext CreateInterceptedContext() =>
         CreateContext(DefaultAuditContext(), _interceptedOptions);
 
-    private static StubAuditContext DefaultAuditContext() => new()
+    private static TestAuditActor DefaultAuditContext() => new()
     {
         SubjectId = Guid.CreateVersion7(),
         SubjectName = "tester",
@@ -153,18 +154,6 @@ public class MutationAuditInterceptorTests : IDisposable
         context.TenantId = _tenantId;
         context.AttributedTo(auditContext);
         return context;
-    }
-
-    private sealed class StubAuditContext : IAuditContext
-    {
-        public Guid? SubjectId { get; init; }
-        public string? SubjectName { get; init; }
-        public string? AuthType { get; init; }
-        public string? IpAddress { get; init; }
-        public Guid? TokenId { get; init; }
-        public string? TraceId { get; init; }
-        public string? Endpoint { get; init; }
-        public bool IsSystem { get; init; }
     }
 
     public void Dispose()
@@ -316,6 +305,25 @@ public class MutationAuditInterceptorTests : IDisposable
     }
 
     [Fact]
+    public async Task TherapySettings_LoopSettingsAndUnmappedProperties_AreRecordedRedacted()
+    {
+        using var context = CreateContext();
+        context.TherapySettings.Remove(new TherapySettingsEntity
+        {
+            Id = Guid.CreateVersion7(),
+            TenantId = _tenantId,
+            LoopSettingsJson = """{"deviceToken":"token-1"}""",
+            AdditionalPropertiesJson = """{"deviceToken":"token-2"}""",
+        });
+
+        await InvokeSavingChanges(context);
+
+        var changes = context.ChangeTracker.Entries<MutationAuditLogEntity>().Single().Entity.ChangesJson;
+        changes.Should().Contain("LoopSettingsJson").And.Contain("AdditionalPropertiesJson").And.Contain("[redacted]");
+        changes.Should().NotContain("token-");
+    }
+
+    [Fact]
     public async Task SoftDelete_DeletedAtNullToNonNull_ProducesDeleteActionWithFullSnapshot()
     {
         using var context = CreateContext();
@@ -404,9 +412,7 @@ public class MutationAuditInterceptorTests : IDisposable
         await context.SaveChangesAsync();
 
         using var context2 = CreateContext();
-        var auditContext = new Mock<IAuditContext>();
-        auditContext.Setup(x => x.AuthType).Returns("Bearer");
-        context2.AttributedTo(auditContext.Object);
+        context2.AttributedTo(new TestAuditActor { AuthType = "Bearer" });
 
         var tracked = await context2.TestAuditables.FindAsync(entity.Id);
         tracked!.DeletedAt = DateTime.UtcNow;
@@ -431,7 +437,7 @@ public class MutationAuditInterceptorTests : IDisposable
         trackedByUser!.DeletedAt = DateTime.UtcNow;
         await InvokeSavingChanges(userContext);
 
-        using var systemContext = CreateContext(new StubAuditContext { IsSystem = true });
+        using var systemContext = CreateContext(new TestAuditActor { IsSystem = true });
         var trackedBySystem = await systemContext.HeartRates.FindAsync(_tenantId, systemDeleted.Id);
         trackedBySystem!.DeletedAt = DateTime.UtcNow;
         await InvokeSavingChanges(systemContext);
@@ -492,7 +498,7 @@ public class MutationAuditInterceptorTests : IDisposable
     [Fact]
     public async Task ContextAuditContext_AttributesTheLog()
     {
-        using var context = CreateContext(new StubAuditContext
+        using var context = CreateContext(new TestAuditActor
         {
             AuthType = "SessionCookie",
             SubjectName = "clicker",
@@ -704,6 +710,26 @@ public class MutationAuditInterceptorTests : IDisposable
         var log = context.ChangeTracker.Entries<MutationAuditLogEntity>()
             .Select(e => e.Entity).Single();
         log.EntityType.Should().Be("TestSensorGlucose");
+    }
+
+    [Fact]
+    public async Task ARecordThatHoldsAnInfinity_CanBeCorrectedAndDeleted()
+    {
+        using var context = CreateContext();
+        var entity = new TestSensorGlucoseEntity { Id = Guid.CreateVersion7(), TenantId = _tenantId, GlucoseValue = double.PositiveInfinity };
+        context.TestSensorGlucoses.Add(entity);
+        await context.SaveChangesAsync();
+
+        using var correcting = CreateContext();
+        (await correcting.TestSensorGlucoses.FindAsync(entity.Id))!.GlucoseValue = 120;
+        await InvokeSavingChanges(correcting);
+
+        using var deleting = CreateContext();
+        deleting.TestSensorGlucoses.Remove((await deleting.TestSensorGlucoses.FindAsync(entity.Id))!);
+        await InvokeSavingChanges(deleting);
+
+        foreach (var saved in new[] { correcting, deleting })
+            saved.ChangeTracker.Entries<MutationAuditLogEntity>().Single().Entity.ChangesJson.Should().Contain("\"Infinity\"");
     }
 
     [Fact]

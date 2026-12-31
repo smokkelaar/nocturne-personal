@@ -37,15 +37,17 @@ const reads = vi.hoisted(() => ({
 
 const nav = vi.hoisted(() => ({ address: new URL("http://localhost/") }));
 
-vi.mock("$app/navigation", () => ({
-  goto: async () => {},
+vi.mock("$app/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("$app/navigation")>()),
   replaceState: (url: string | URL) => {
     nav.address = new URL(url, nav.address.href);
   },
-  afterNavigate: () => {},
 }));
 
-vi.mock("#lib/websocket/websocket-client.svelte.js", () => import("./people-socket-fixture.svelte.js"));
+vi.mock(
+  "#lib/websocket/websocket-client.svelte.js",
+  () => import("./people-socket-fixture.svelte.js")
+);
 
 vi.mock(
   "#lib/api/generated/myTenants.generated.remote.js",
@@ -78,11 +80,9 @@ import PeoplePage from "./PeoplePage.svelte";
 
 const amy = makePerson({ slug: "amy" });
 const bob = makePerson({ slug: "bob" });
-const others = Array.from({ length: 3 }, (_, i) =>
-  makePerson({ slug: `person${i}` })
-);
+const others = Array.from({ length: 3 }, (_, i) => makePerson({ slug: `person${i}` }));
 
-function openAt(search: string, people = [amy, bob, ...others]) {
+async function openAt(search: string, people = [amy, bob, ...others]) {
   overview.data = { tenants: people };
   pageState.url = new URL(`http://localhost/${search}`);
   nav.address = new URL(pageState.url.href);
@@ -122,7 +122,7 @@ afterEach(() => {
 
 describe("selecting a person", () => {
   it("marks the row and puts the slug in the URL on a click", async () => {
-    openAt("");
+    await openAt("");
     response.data = makeDetail(amy);
 
     await page.getByRole("link", { name: /Amy/ }).first().click();
@@ -133,7 +133,7 @@ describe("selecting a person", () => {
   });
 
   it("opens from the keyboard", async () => {
-    openAt("");
+    await openAt("");
     response.data = makeDetail(amy);
 
     row("amy").focus();
@@ -145,24 +145,33 @@ describe("selecting a person", () => {
 
   it("opens the person named in the URL", async () => {
     response.data = makeDetail(bob);
-    openAt("?person=bob");
+    await openAt("?person=bob");
 
     await expect.element(panel()).toBeVisible();
     expect(row("bob").getAttribute("aria-current")).toBe("true");
   });
 
   it("reads the open person with their goals, and lists each goal with its value, distance and change", async () => {
-    const goal = makeGoal({ value: 70, progress: makeProgress({ value: 54, distance: -16, previousValue: 66, change: -12 }) });
+    const goal = makeGoal({
+      value: 70,
+      progress: makeProgress({ value: 54, distance: -16, previousValue: 66, change: -12 }),
+    });
     response.data = makeDetail({
       ...bob,
-      goals: { state: TenantOverviewGoalsState.Judged, goals: [goal], met: 0, judged: 1, notJudged: 0 },
+      goals: {
+        state: TenantOverviewGoalsState.Judged,
+        goals: [goal],
+        met: 0,
+        judged: 1,
+        notJudged: 0,
+      },
     });
-    openAt("?person=bob");
+    await openAt("?person=bob");
 
     await expect.element(panel().getByRole("heading", { name: "Goals" })).toBeVisible();
     await expect
-      .element(panel().getByTestId("person-goal-statement"))
-      .toHaveTextContent("54%. 16 points below the goal. Down 12 points from the previous 14 days.");
+      .element(panel().getByTestId("goal-standing"))
+      .toMatchTextContent(/^Not met, 16 points below · Down 12 points$/);
     await expect.element(panel().getByTestId("goal-pin")).toHaveAttribute("data-head", "hollow");
     expect(reads.goals.length).toBeGreaterThan(0);
     expect(reads.goals).toEqual(reads.goals.map(() => true));
@@ -172,9 +181,15 @@ describe("selecting a person", () => {
     const goal = makeGoal({ progress: undefined });
     response.data = makeDetail({
       ...bob,
-      goals: { state: TenantOverviewGoalsState.Pending, goals: [goal], met: 0, judged: 0, notJudged: 1 },
+      goals: {
+        state: TenantOverviewGoalsState.Pending,
+        goals: [goal],
+        met: 0,
+        judged: 0,
+        notJudged: 1,
+      },
     });
-    openAt("?person=bob");
+    await openAt("?person=bob");
 
     await expect.element(panel().getByText("Loading progress…")).toBeVisible();
     expect(reads.refreshed).toEqual([]);
@@ -182,27 +197,27 @@ describe("selecting a person", () => {
   }, 15_000);
 
   it("asks the list for goals only while the Review lens shows the Goals column", async () => {
-    openAt("");
+    await openAt("");
     await expect.element(page.getByText("Amy").first()).toBeVisible();
     expect(reads.overviews.length).toBeGreaterThan(0);
     expect(reads.overviews.every((request) => request.goals === undefined)).toBe(true);
   });
 
   it("asks the list for no goals in the Review lens's own columns", async () => {
-    openAt("?lens=review");
+    await openAt("?lens=review");
     await expect.element(page.getByText("Amy").first()).toBeVisible();
     expect(reads.overviews.every((request) => request.goals === undefined)).toBe(true);
   });
 
   it("asks the list for goals in the Review lens with the Goals column", async () => {
-    openAt("?lens=review&cols=time-in-ranges.goals");
+    await openAt("?lens=review&cols=time-in-ranges.goals");
     await expect.element(page.getByText("Amy").first()).toBeVisible();
     expect(reads.overviews.at(-1)?.goals).toBe(true);
   });
 
   it("reads the open person with the viewer's own flag rules, as the list does", async () => {
     response.data = makeDetail(bob);
-    openAt("?person=bob");
+    await openAt("?person=bob");
 
     await expect.element(panel()).toBeVisible();
     expect(reads.rules.length).toBeGreaterThan(0);
@@ -210,12 +225,10 @@ describe("selecting a person", () => {
   });
 
   it("opens nothing for a slug that is not in the list, and drops it from the URL", async () => {
-    openAt("?person=nobody");
+    await openAt("?person=nobody");
 
     await expect.element(page.getByText("Person0")).toBeVisible();
-    await new Promise((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(resolve))
-    );
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     await expect.poll(() => nav.address.searchParams.has("person")).toBe(false);
     expect(panel().elements()).toHaveLength(0);
     expect(reads.opened).toHaveLength(0);
@@ -223,7 +236,7 @@ describe("selecting a person", () => {
 
   it("closes the panel, clears the URL and moves focus when the person leaves the list", async () => {
     response.data = makeDetail(amy);
-    openAt("?person=amy");
+    await openAt("?person=amy");
     await expect.element(panel()).toBeVisible();
     page.getByRole("button", { name: "Close" }).element().focus();
 
@@ -231,9 +244,7 @@ describe("selecting a person", () => {
 
     await expect.poll(() => panel().elements().length).toBe(0);
     expect(nav.address.searchParams.has("person")).toBe(false);
-    expect(document.activeElement).toBe(
-      page.getByRole("heading", { level: 1 }).element()
-    );
+    expect(document.activeElement).toBe(page.getByRole("heading", { level: 1 }).element());
   });
 });
 
@@ -243,7 +254,7 @@ describe("closing the panel", () => {
   });
 
   it("closes on Escape and returns focus to the row", async () => {
-    openAt("?person=amy");
+    await openAt("?person=amy");
     await expect.element(panel()).toBeVisible();
 
     await userEvent.keyboard("{Escape}");
@@ -254,7 +265,7 @@ describe("closing the panel", () => {
   });
 
   it("closes with the close button and returns focus to the row", async () => {
-    openAt("?person=amy");
+    await openAt("?person=amy");
 
     await page.getByRole("button", { name: "Close" }).click();
 
@@ -264,7 +275,7 @@ describe("closing the panel", () => {
 
   it("closes the sheet on Escape and returns focus to the row", async () => {
     await page.viewport(700, 900);
-    openAt("?person=amy");
+    await openAt("?person=amy");
     await expect.element(panel()).toBeVisible();
 
     await userEvent.keyboard("{Escape}");
@@ -280,7 +291,7 @@ describe("the URL", () => {
   });
 
   it("keeps the lens and period through opening and closing", async () => {
-    openAt("?lens=review&days=30");
+    await openAt("?lens=review&days=30");
 
     await page.getByRole("link", { name: /Amy/ }).first().click();
     expect(nav.address.searchParams.get("lens")).toBe("review");
@@ -292,7 +303,7 @@ describe("the URL", () => {
   });
 
   it("keeps the person through a lens change", async () => {
-    openAt("?person=amy");
+    await openAt("?person=amy");
     await expect.element(panel()).toBeVisible();
 
     await page.getByRole("radio", { name: "Review" }).click();
@@ -306,20 +317,29 @@ describe("the URL", () => {
 describe("what the panel shows", () => {
   it("states the current reading with its unit and age", async () => {
     response.data = makeDetail(amy);
-    openAt("?person=amy");
+    await openAt("?person=amy");
 
-    await expect.element(panel().getByTestId("bg-delta")).toHaveTextContent("mg/dL");
-    await expect.element(panel().getByTestId("reading-age")).toHaveTextContent("5m ago");
+    await expect.element(panel().getByTestId("bg-delta")).toMatchTextContent("mg/dL");
+    await expect.element(panel().getByTestId("reading-age")).toMatchTextContent("5m ago");
   });
 
   it("drops the arrow and delta of a stale reading", async () => {
     const stale = makePerson({ slug: "amy", status: GlucoseStatus.Stale });
     response.data = makeDetail(stale);
-    openAt("?person=amy", [stale, bob, ...others]);
+    await openAt("?person=amy", [stale, bob, ...others]);
 
     await expect.element(panel().getByTestId("reading-age")).toBeVisible();
     expect(panel().getByTestId("bg-delta").elements()).toHaveLength(0);
     expect(panel().getByRole("img", { name: /flat/i }).elements()).toHaveLength(0);
+  });
+
+  it("states a change of 0, which is not an unknown change", async () => {
+    const steady = makePerson({ slug: "amy" });
+    steady.latest = { ...steady.latest!, delta: 0 };
+    response.data = makeDetail(steady);
+    await openAt("?person=amy", [steady, bob, ...others]);
+
+    await expect.element(panel().getByTestId("bg-delta")).toMatchTextContent(/^[+]?0\s+mg\/dL$/);
   });
 
   it("lists the reasons the person is flagged", async () => {
@@ -328,30 +348,26 @@ describe("what the panel shows", () => {
       attention: [{ kind: TenantOverviewAttentionKind.NoRecentReading }],
     });
     response.data = makeDetail(flagged);
-    openAt("?person=amy", [flagged, bob, ...others]);
+    await openAt("?person=amy", [flagged, bob, ...others]);
 
     await expect.element(panel().getByTestId("attention-reasons")).toBeVisible();
   });
 
   it("draws the 24-hour trace with the unit beside its heading", async () => {
     response.data = makeDetail(amy);
-    openAt("?person=amy");
+    await openAt("?person=amy");
 
     await expect.element(panel().getByText("Last 24 hours")).toBeVisible();
     await expect.element(panel().getByTestId("person-day-trace")).toBeVisible();
     await expect.element(panel().getByText("mg/dL").first()).toBeVisible();
-    expect(
-      panel().getByTestId("person-day-trace").element().querySelector("svg")
-    ).not.toBeNull();
+    expect(panel().getByTestId("person-day-trace").element().querySelector("svg")).not.toBeNull();
   });
 
   it("says there are no readings when the day has none", async () => {
     response.data = makeDetail(amy, { readings: [] });
-    openAt("?person=amy");
+    await openAt("?person=amy");
 
-    await expect
-      .element(panel().getByText("No readings in the last 24 hours."))
-      .toBeVisible();
+    await expect.element(panel().getByText("No readings in the last 24 hours.")).toBeVisible();
     expect(panel().getByTestId("person-day-trace").elements()).toHaveLength(0);
   });
 
@@ -362,22 +378,60 @@ describe("what the panel shows", () => {
       devices: {},
     });
     response.data = makeDetail(partial);
-    openAt("?person=amy", [partial, bob, ...others]);
+    await openAt("?person=amy", [partial, bob, ...others]);
 
     const line = panel().getByTestId("person-status-line");
-    await expect.element(line).toHaveTextContent("IOB");
-    await expect.element(line).toHaveTextContent("1.50 U");
-    await expect.element(line).not.toHaveTextContent("COB");
-    await expect.element(line).not.toHaveTextContent("Reservoir");
+    await expect.element(line).toMatchTextContent("IOB");
+    await expect.element(line).toMatchTextContent("1.50 U");
+    await expect.element(line).not.toMatchTextContent("COB");
+    await expect.element(line).not.toMatchTextContent("Reservoir");
+  });
+
+  it("omits an insulin on board of 0 that the server says is not known", async () => {
+    const unknown = makePerson({
+      slug: "amy",
+      therapy: { iob: 0, iobKnown: false, cob: 20, cobKnown: true },
+    });
+    response.data = makeDetail(unknown);
+    await openAt("?person=amy", [unknown, bob, ...others]);
+
+    const line = panel().getByTestId("person-status-line");
+    await expect.element(line).toMatchTextContent("20 g");
+    await expect.element(line).not.toMatchTextContent("IOB");
+  });
+
+  it("states how long ago the pump gave the reservoir amount", async () => {
+    const pumping = makePerson({
+      slug: "amy",
+      devices: { reservoirUnits: 120, snapshotAt: minutesAgo(200) },
+    });
+    response.data = makeDetail(pumping);
+    await openAt("?person=amy", [pumping, bob, ...others]);
+
+    await expect
+      .element(panel().getByTestId("person-status-line"))
+      .toMatchTextContent(/120 U\s*· 3h ago/);
+  });
+
+  it("states a bolus of 0 U, which is not a missing amount", async () => {
+    response.data = makeDetail(amy, {
+      entries: [{ kind: TenantPersonEntryKind.Bolus, timestamp: minutesAgo(30), units: 0 }],
+    });
+    await openAt("?person=amy");
+
+    await panel()
+      .getByRole("button", { name: /Recent entries/ })
+      .click();
+    await expect.element(panel().getByTestId("person-entries")).toMatchTextContent("0.00 U");
   });
 
   it("lists each entry with its kind, its amount with a unit and its age", async () => {
     response.data = makeDetail(amy);
-    openAt("?person=amy");
+    await openAt("?person=amy");
 
     const trigger = panel().getByRole("button", { name: /Recent entries/ });
     await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
-    await expect.element(panel().getByTestId("person-entries-count")).toHaveTextContent("2");
+    await expect.element(panel().getByTestId("person-entries-count")).toMatchTextContent("2");
     await expect.element(panel().getByTestId("person-entries")).not.toBeVisible();
 
     await trigger.click();
@@ -385,11 +439,11 @@ describe("what the panel shows", () => {
     await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
     const entries = panel().getByTestId("person-entries");
     await expect.element(entries).toBeVisible();
-    await expect.element(entries).toHaveTextContent("Bolus");
-    await expect.element(entries).toHaveTextContent("4.50 U");
-    await expect.element(entries).toHaveTextContent("30m ago");
-    await expect.element(entries).toHaveTextContent("Carbs");
-    await expect.element(entries).toHaveTextContent("45 g");
+    await expect.element(entries).toMatchTextContent("Bolus");
+    await expect.element(entries).toMatchTextContent("4.50 U");
+    await expect.element(entries).toMatchTextContent("30m ago");
+    await expect.element(entries).toMatchTextContent("Carbs");
+    await expect.element(entries).toMatchTextContent("45 g");
     const age = entries.element().querySelector("li span[title]");
     expect(age?.getAttribute("title")).toBeTruthy();
   });
@@ -401,20 +455,22 @@ describe("what the panel shows", () => {
         { kind: "Unknown" as TenantPersonEntryKind, timestamp: minutesAgo(20), grams: 9 },
       ],
     });
-    openAt("?person=amy");
+    await openAt("?person=amy");
 
-    await expect.element(panel().getByTestId("person-entries-count")).toHaveTextContent("1");
-    await panel().getByRole("button", { name: /Recent entries/ }).click();
+    await expect.element(panel().getByTestId("person-entries-count")).toMatchTextContent("1");
+    await panel()
+      .getByRole("button", { name: /Recent entries/ })
+      .click();
     const entries = panel().getByTestId("person-entries");
-    await expect.element(entries).toHaveTextContent("Carbs");
-    await expect.element(entries).not.toHaveTextContent("0 g");
-    await expect.element(entries).not.toHaveTextContent("9 g");
+    await expect.element(entries).toMatchTextContent("Carbs");
+    await expect.element(entries).not.toMatchTextContent("0 g");
+    await expect.element(entries).not.toMatchTextContent("9 g");
     expect(entries.element().querySelectorAll("li")).toHaveLength(1);
   });
 
   it("opens and closes the recent entries from the keyboard", async () => {
     response.data = makeDetail(amy);
-    openAt("?person=amy");
+    await openAt("?person=amy");
 
     const trigger = panel().getByRole("button", { name: /Recent entries/ });
     await expect.element(trigger).toBeVisible();
@@ -428,47 +484,50 @@ describe("what the panel shows", () => {
 
   it("reads the person's glucose by hour for 14 days, under the 24-hour chart", async () => {
     response.data = makeDetail(amy);
-    openAt("?person=amy");
+    await openAt("?person=amy");
 
     const profile = panel().getByTestId("person-profile");
-    await expect.element(profile.getByTestId("person-profile-period")).toHaveTextContent("Last 14 days");
+    await expect
+      .element(profile.getByTestId("person-profile-period"))
+      .toMatchTextContent("Last 14 days");
     expect(reads.reviews.at(-1)).toEqual({ tenantId: amy.tenantId, days: 14 });
     const trace = panel().getByTestId("person-day-trace").element();
-    expect(trace.compareDocumentPosition(profile.element()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      trace.compareDocumentPosition(profile.element()) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
   });
 
   it("says there are no entries when the list is empty", async () => {
     response.data = makeDetail(amy, { entries: [] });
-    openAt("?person=amy");
+    await openAt("?person=amy");
 
     await expect
       .element(panel().getByText("No boluses or carbs in the last 24 hours."))
       .toBeVisible();
   });
 
-  it("says treatments are not accessible when the entries are null", async () => {
-    response.data = makeDetail(amy, { entries: undefined });
-    openAt("?person=amy");
+  it.each([
+    ["null, as the API sends them", null as unknown as undefined],
+    ["absent", undefined],
+  ])("says treatments are not accessible when the entries are %s", async (_name, entries) => {
+    response.data = makeDetail(amy, { entries });
+    await openAt("?person=amy");
 
     await expect
-      .element(
-        panel().getByText("You do not have access to this person's treatments.")
-      )
+      .element(panel().getByText("You do not have access to this person's treatments."))
       .toBeVisible();
-    expect(
-      panel().getByText("No boluses or carbs in the last 24 hours.").elements()
-    ).toHaveLength(0);
+    expect(panel().getByText("No boluses or carbs in the last 24 hours.").elements()).toHaveLength(
+      0
+    );
   });
 });
 
 describe("a person without an id", () => {
   it("shows the failed state, not a loading line", async () => {
     const nameless = makePerson({ slug: "amy", tenantId: undefined });
-    openAt("?person=amy", [nameless, bob, ...others]);
+    await openAt("?person=amy", [nameless, bob, ...others]);
 
-    await expect
-      .element(page.getByText("This person's data did not load."))
-      .toBeVisible();
+    await expect.element(page.getByText("This person's data did not load.")).toBeVisible();
     expect(page.getByText("Loading…").elements()).toHaveLength(0);
   });
 });
@@ -479,7 +538,7 @@ describe("the link to the person's site", () => {
   });
 
   it("points at the person's own site", async () => {
-    openAt("?person=amy");
+    await openAt("?person=amy");
 
     await expect
       .element(page.getByRole("link", { name: "Open Amy's site" }))
@@ -488,29 +547,25 @@ describe("the link to the person's site", () => {
 
   it("is absent without a base domain", async () => {
     pageState.data = { baseDomain: null };
-    openAt("?person=amy");
+    await openAt("?person=amy");
 
     await expect.element(panel()).toBeVisible();
-    expect(
-      page.getByRole("link", { name: /Open .* site/ }).elements()
-    ).toHaveLength(0);
+    expect(page.getByRole("link", { name: /Open .* site/ }).elements()).toHaveLength(0);
   });
 
   it("links each row to this page with the person open", async () => {
-    openAt("");
+    await openAt("");
 
     await expect.element(page.getByText("Person0")).toBeVisible();
     for (const element of page.getByTestId("person-row").elements()) {
-      expect(element.getAttribute("href")).toBe(
-        `/?person=${element.getAttribute("data-person")}`
-      );
+      expect(element.getAttribute("href")).toBe(`/?person=${element.getAttribute("data-person")}`);
     }
   });
 });
 
 describe("reading the person", () => {
   it("reads on selection and again for the person selected next", async () => {
-    openAt("");
+    await openAt("");
     expect(reads.opened).toHaveLength(0);
 
     await page.getByRole("link", { name: /Amy/ }).first().click();
@@ -523,7 +578,7 @@ describe("reading the person", () => {
   it("reads again on the minute tick only while the panel is open", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     response.data = makeDetail(amy);
-    openAt("?person=amy");
+    await openAt("?person=amy");
     await expect.element(panel()).toBeVisible();
 
     vi.advanceTimersByTime(60_000);
@@ -536,22 +591,22 @@ describe("reading the person", () => {
   });
 
   it("never shows a late response under the person now selected", async () => {
-    openAt("");
+    await openAt("");
     await page.getByRole("link", { name: /Amy/ }).first().click();
     await page.getByRole("link", { name: /Bob/ }).first().click();
 
     response.data = makeDetail(amy, { entries: [] });
     await expect.element(page.getByText("Loading…")).toBeVisible();
-    expect(
-      panel().getByText("No boluses or carbs in the last 24 hours.").elements()
-    ).toHaveLength(0);
+    expect(panel().getByText("No boluses or carbs in the last 24 hours.").elements()).toHaveLength(
+      0
+    );
 
     response.data = makeDetail(bob);
     await expect.element(panel().getByTestId("person-entries-trigger")).toBeVisible();
   });
 
   it("shows the name while the read is pending", async () => {
-    openAt("?person=amy");
+    await openAt("?person=amy");
 
     await expect.element(page.getByText("Loading…")).toBeVisible();
     await expect.element(panel().getByRole("heading", { name: "Amy" })).toBeVisible();
@@ -559,11 +614,9 @@ describe("reading the person", () => {
 
   it("states that the read failed and retries it", async () => {
     response.error = new Error("boom");
-    openAt("?person=amy");
+    await openAt("?person=amy");
 
-    await expect
-      .element(page.getByText("This person's data did not load."))
-      .toBeVisible();
+    await expect.element(page.getByText("This person's data did not load.")).toBeVisible();
     await expect.element(panel().getByRole("heading", { name: "Amy" })).toBeVisible();
 
     await page.getByRole("button", { name: "Try again" }).click();
@@ -577,7 +630,7 @@ describe("where the panel sits", () => {
   });
 
   it("sits beside the list at a wide container, about 24rem wide", async () => {
-    openAt("?person=amy");
+    await openAt("?person=amy");
     await expect.element(panel()).toBeVisible();
 
     const aside = page.getByRole("complementary").element().getBoundingClientRect();
@@ -591,7 +644,7 @@ describe("where the panel sits", () => {
   it("names the landmark for the person and clears the sticky banner offset", async () => {
     document.documentElement.style.setProperty("--app-sticky-top", "40px");
     try {
-      openAt("?person=amy");
+      await openAt("?person=amy");
 
       const aside = page.getByRole("complementary", { name: "Amy" });
       await expect.element(aside).toBeVisible();
@@ -604,7 +657,7 @@ describe("where the panel sits", () => {
   it("compares the content width, not the padded width, with the threshold", async () => {
     document.body.style.width = "910px";
     try {
-      openAt("?person=amy");
+      await openAt("?person=amy");
 
       await expect.element(page.getByRole("dialog")).toBeVisible();
       expect(page.getByRole("complementary").elements()).toHaveLength(0);
@@ -615,18 +668,16 @@ describe("where the panel sits", () => {
 
   it("is a sheet over the list below that", async () => {
     await page.viewport(700, 900);
-    openAt("?person=amy");
+    await openAt("?person=amy");
 
     await expect.element(page.getByRole("dialog")).toBeVisible();
-    expect(
-      page.getByRole("dialog").element().contains(panel().element())
-    ).toBe(true);
+    expect(page.getByRole("dialog").element().contains(panel().element())).toBe(true);
     expect(page.getByRole("complementary").elements()).toHaveLength(0);
   });
 
   it("keeps the list rows inside 320px with the sheet closed", async () => {
     await page.viewport(320, 700);
-    openAt("");
+    await openAt("");
 
     await expect.element(page.getByText("Person0")).toBeVisible();
     for (const element of page.getByTestId("person-row").elements()) {

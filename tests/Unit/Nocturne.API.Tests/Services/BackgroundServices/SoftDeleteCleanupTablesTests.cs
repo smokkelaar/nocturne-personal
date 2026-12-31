@@ -13,9 +13,9 @@ public class SoftDeleteCleanupTablesTests
 {
     private static readonly string[] Purged =
     [
-        "basal_injections", "body_weights", "devices", "goals", "heart_rates", "lab_hba1c_results",
+        "basal_injections", "body_weights", "devices", "fluid_intakes", "goals", "heart_rates", "lab_hba1c_results",
         "patient_devices", "patient_insulins", "patient_records", "report_specs", "sensor_state_reports",
-        "sleep_sessions", "step_counts",
+        "site_placements", "sleep_sessions", "step_counts",
     ];
 
     private static readonly string[] KeptForV3 =
@@ -36,6 +36,15 @@ public class SoftDeleteCleanupTablesTests
         using var context = Context();
 
         SoftDeleteCleanupJob.SoftDeletableTables(context.Model).Select(t => t.Table).Should().Equal(Purged);
+    }
+
+    [Fact]
+    public void SoftDeletableTables_KeepSystemDeletesOfEveryPatientRecordTable()
+    {
+        using var context = Context();
+
+        SoftDeleteCleanupJob.SoftDeletableTables(context.Model).Where(t => !t.UserDeletesOnly).Select(t => t.Table)
+            .Should().Equal("goals", "report_specs");
     }
 
     [Fact]

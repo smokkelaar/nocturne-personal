@@ -11,6 +11,7 @@ using Nocturne.Connectors.CareLink.Configurations;
 using Nocturne.Connectors.CareLink.Services;
 using Nocturne.Core.Contracts.Connectors;
 using Nocturne.Core.Contracts.Multitenancy;
+using Nocturne.Core.Models.Connectors;
 using Xunit;
 using Nocturne.Tests.Shared.Connectors;
 
@@ -29,10 +30,7 @@ public class CareLinkSignInFailureTests
         var result = await SyncAgainst(new CareLinkLoginHandler { Unreachable = true });
 
         result.Success.Should().BeFalse();
-        result.Message.Should().Contain("usually temporary")
-            .And.NotContain("password")
-            .And.NotBe("Authentication failed");
-        result.Errors.Should().ContainSingle().Which.Should().Be(result.Message);
+        result.Reason.Should().Be(ConnectorSyncReason.SignInUnavailable);
     }
 
     [Fact]
@@ -42,12 +40,11 @@ public class CareLinkSignInFailureTests
         var result = await SyncAgainst(new CareLinkLoginHandler());
 
         result.Success.Should().BeFalse();
-        result.Message.Should().Contain("did not accept this sign-in");
-        result.Errors.Should().ContainSingle().Which.Should().Be(result.Message);
+        result.Reason.Should().Be(ConnectorSyncReason.SignInCredentialsRefused);
     }
 
     [Fact]
-    public async Task Sync_WhenTheRefreshTokenIsRevokedAndNoPasswordIsSet_SendsTheTenantToTheirCredentials()
+    public async Task Sync_WhenTheRefreshTokenIsRevokedAndNoPasswordIsSet_AsksTheTenantToConnectAgain()
     {
         // Only re-authorizing clears a refresh token Auth0 answered invalid_grant, and CareLink's
         // CAPTCHA leaves many members with no password configured to fall back on.
@@ -59,8 +56,23 @@ public class CareLinkSignInFailureTests
             });
 
         result.Success.Should().BeFalse();
-        result.Message.Should().Contain("did not accept this sign-in");
-        result.Errors.Should().ContainSingle().Which.Should().Be(result.Message);
+        result.Reason.Should().Be(ConnectorSyncReason.SignInReconnectRequired);
+    }
+
+    [Fact]
+    public async Task Sync_WhenTheTokenIsOfAnotherUsernameAndNoPasswordIsSet_AsksCareLinkNothingAndTheTenantToConnectAgain()
+    {
+        var handler = new CareLinkLoginHandler();
+
+        var result = await SyncAgainst(
+            handler,
+            new CareLinkConnectorConfiguration
+            {
+                Username = "user@example.com", RefreshToken = "token", RefreshTokenUsername = "before@example.com", Server = "EU"
+            });
+
+        result.Reason.Should().Be(ConnectorSyncReason.SignInReconnectRequired);
+        handler.Asked.Should().Be(0);
     }
 
     private static async Task<SyncResult> SyncAgainst(
@@ -73,7 +85,7 @@ public class CareLinkSignInFailureTests
 
         using var provider = new TestableProvider(
             authClient,
-            new ConnectorTokenCache(),
+            new ConnectorTokenCache(TimeProvider.System),
             resolver,
             ResolvedTenant.Accessor(),
             NullLogger<CareLinkAuthTokenProvider>.Instance,
@@ -89,7 +101,7 @@ public class CareLinkSignInFailureTests
             provider,
             configService.Object,
             NullLogger<CareLinkConnectorService>.Instance,
-            Mock.Of<IRetryDelayStrategy>());
+            Mock.Of<IRetryDelayStrategy>(), timeProvider: TimeProvider.System);
 
         try
         {
@@ -128,16 +140,19 @@ public class CareLinkSignInFailureTests
     /// </summary>
     private sealed class CareLinkLoginHandler : HttpMessageHandler
     {
-        private const string LoginHost = "carelink-login.example";
+        private const string LoginHost = "carelink-login.minimed.eu";
         private const string SsoConfigUrl = $"https://{LoginHost}/configs/carepartner_auth0_sso_config.json";
         private const string FormActionUrl = $"https://{LoginHost}/u/login";
         private const string TokenUrl = $"https://{LoginHost}/oauth/token";
 
         public bool Unreachable { get; init; }
 
+        public int Asked { get; private set; }
+
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            Asked++;
             if (Unreachable)
                 throw new HttpRequestException("No such host is known");
 

@@ -5,10 +5,14 @@ namespace Nocturne.Core.Models.V4;
 /// </summary>
 public static class DeviceCatalog
 {
+    /// <summary>Not <see cref="DeviceRenewals.Site"/>: a pod has its cannula built in, so a cannula change is another pump's.</summary>
     private static readonly DeviceEventType[] PodResets =
         [DeviceEventType.PodChange, DeviceEventType.PodActivated, DeviceEventType.SiteChange];
+
+    /// <summary>Not <see cref="DeviceRenewals.Site"/>: a pump with an infusion set has no pod, so a pod event is another pump's.</summary>
     private static readonly DeviceEventType[] SiteResets = [DeviceEventType.SiteChange, DeviceEventType.CannulaChange];
-    private static readonly DeviceEventType[] ReservoirResets = [DeviceEventType.InsulinChange, DeviceEventType.ReservoirChange];
+
+    private static readonly DeviceEventType[] ReservoirResets = [.. DeviceRenewals.Reservoir.Order()];
 
     /// <summary>A pod, patch or cartridge: the site, the insulin and a sealed battery in one disposable.</summary>
     private static PumpComponent Pod(int graceHours) => new()
@@ -140,6 +144,10 @@ public static class DeviceCatalog
         new() { Id = "medtrum-nano-cgm",     Name = "TouchCare Nano CGM",    Manufacturer = "Medtrum",   Category = DeviceCategory.CGM, Cgm = new() { SensorDurationDays = 14, WarmupMinutes = 120,  UpdateIntervalMinutes = 2, HasSeparateTransmitter = true, TransmitterDurationDays = 365 } },
         new() { Id = "sibionics-gs1",        Name = "Sibionics GS1",         Manufacturer = "Sibionics", Category = DeviceCategory.CGM, Cgm = new() { SensorDurationDays = 14, WarmupMinutes = 60,   UpdateIntervalMinutes = 5, HasSeparateTransmitter = false } },
 
+        // CGMs: Senseonics
+        new() { Id = "eversense-365", Name = "Eversense 365", Manufacturer = "Senseonics", Category = DeviceCategory.CGM, Cgm = new() { SensorDurationDays = 365, WarmupMinutes = 1440, UpdateIntervalMinutes = 5, HasSeparateTransmitter = true, TransmitterDurationDays = 365, IsImplanted = true } },
+        new() { Id = "eversense-e3",  Name = "Eversense E3",  Manufacturer = "Senseonics", Category = DeviceCategory.CGM, Cgm = new() { SensorDurationDays = 180, WarmupMinutes = 1440, UpdateIntervalMinutes = 5, HasSeparateTransmitter = true, TransmitterDurationDays = 365, IsImplanted = true } },
+
         // CGMs — Custom
         new() { Id = "custom-cgm", Name = "Custom CGM", Manufacturer = "Custom", Category = DeviceCategory.CGM },
 
@@ -165,6 +173,7 @@ public static class DeviceCatalog
         new() { Id = "dana-r",              Name = "Dana R",                Manufacturer = "SOOIL",     Category = DeviceCategory.InsulinPump, Pump = Tubed },
         new() { Id = "accu-chek-combo",     Name = "Accu-Chek Combo",       Manufacturer = "Roche",     Category = DeviceCategory.InsulinPump, Pump = Tubed },
         new() { Id = "accu-chek-insight",   Name = "Accu-Chek Insight",     Manufacturer = "Roche",     Category = DeviceCategory.InsulinPump, Pump = Tubed },
+        new() { Id = "twiist",              Name = "twiist",                Manufacturer = "Sequel",    Category = DeviceCategory.InsulinPump, Pump = Tubed },
         new() { Id = "diaconn-g8",          Name = "Diaconn G8",            Manufacturer = "G2e",       Category = DeviceCategory.InsulinPump, Pump = Tubed },
         new() { Id = "custom-pump",         Name = "Custom Pump",           Manufacturer = "Custom",    Category = DeviceCategory.InsulinPump },
     ];

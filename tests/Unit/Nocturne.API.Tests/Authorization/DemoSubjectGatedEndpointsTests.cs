@@ -8,8 +8,10 @@ using Nocturne.API.Controllers.V4.Account;
 using Nocturne.API.Controllers.V4.Analytics;
 using Nocturne.API.Controllers.V4.Connectors;
 using Nocturne.API.Controllers.V4.Identity;
+using Nocturne.API.Controllers.V4.Platform;
 using Nocturne.API.Controllers.V4.Profiles;
 using Xunit;
+using V4NotificationsController = Nocturne.API.Controllers.V4.Monitoring.NotificationsController;
 
 namespace Nocturne.API.Tests.Authorization;
 
@@ -47,6 +49,7 @@ public class DemoSubjectGatedEndpointsTests
         { typeof(MemberInviteController), nameof(MemberInviteController.AcceptInvite) },
         { typeof(MembershipRequestController), nameof(MembershipRequestController.CreateRequest) },
         { typeof(AuthorizationController), nameof(AuthorizationController.CreateSubject) },
+        { typeof(AuthorizationController), nameof(AuthorizationController.UpdateSubject) },
 
         // Teams. The shared subject would be a manager of every team any visitor made or joined,
         // and every later visitor could run them. What is open is in DemoSubjectTeamSurfaceTests.
@@ -76,6 +79,8 @@ public class DemoSubjectGatedEndpointsTests
         { typeof(OidcController), nameof(OidcController.LinkCallback) },
         { typeof(OidcController), nameof(OidcController.GetLinkedIdentities) },
         { typeof(OidcController), nameof(OidcController.UnlinkIdentity) },
+        { typeof(PendingIdentityLinkController), nameof(PendingIdentityLinkController.Add) },
+        { typeof(PendingIdentityLinkController), nameof(PendingIdentityLinkController.Decline) },
 
         // Chat identity bindings. The shared subject owns every visitor's binding, so one
         // visitor's Discord or Telegram binding is readable and revocable by all of them.
@@ -106,24 +111,33 @@ public class DemoSubjectGatedEndpointsTests
         { typeof(ExerciseAdjustmentsController), nameof(ExerciseAdjustmentsController.SaveExerciseAdjustments) },
         { typeof(PasskeyController), nameof(PasskeyController.CompleteOnboarding) },
 
-        // Completing the CareLink flow writes the signed-in Medtronic username and country into
-        // the tenant's connector configuration, which GET returns in the clear. The service also
-        // guards the write, but this flow stores a refresh token as a connector secret on the way
-        // and its persist step swallows exceptions, so it has to be refused at the edge too.
+        // The CareLink flow ends by writing the signed-in Medtronic username and country into the
+        // tenant's connector configuration, which GET returns in the clear. The service guards that
+        // write too, but Complete exchanges the visitor's code with Medtronic before it.
         { typeof(CareLinkConnectController), nameof(CareLinkConnectController.Start) },
+        { typeof(CareLinkConnectController), nameof(CareLinkConnectController.Complete) },
+        { typeof(CareLinkConnectController), nameof(CareLinkConnectController.Confirm) },
+        { typeof(CareLinkConnectController), nameof(CareLinkConnectController.DesktopToken) },
 
         // The webhook tester posts to a caller-named destination from inside the deployment's
         // network. It carries no permission attribute at all, so [Authorize] is the whole gate.
         { typeof(WebhookSettingsController), nameof(WebhookSettingsController.TestWebhookSettings) },
+
+        // An issue or a pull request is opened under the operator's own GitHub account.
+        { typeof(SupportController), nameof(SupportController.CreateIssue) },
+        { typeof(TranslationsController), nameof(TranslationsController.SubmitContribution) },
+        { typeof(TranslationsController), nameof(TranslationsController.SubmitDrafts) },
+        { typeof(ContentContributionsController), nameof(ContentContributionsController.SubmitContribution) },
 
         // Session management on a shared subject acts on other visitors' sessions, not the
         // caller's. List stays open — see TheSessionListStaysOpenWhileRevocationDoesNot.
         { typeof(SessionsController), nameof(SessionsController.Revoke) },
         { typeof(SessionsController), nameof(SessionsController.RevokeOthers) },
 
-        // Units, formats and theme persist on the shared subject, so one visitor's choice
+        // Units, formats, theme and the bell's switches persist on the shared subject, so one visitor's choice
         // follows every later one. The read stays open, as with the session list above.
         { typeof(UserPreferencesController), nameof(UserPreferencesController.UpdatePreferences) },
+        { typeof(V4NotificationsController), nameof(V4NotificationsController.SetBellSetting) },
 
         // Sign-in factors on the shared subject. Enrolling binds a visitor's own authenticator to
         // the account every other visitor uses; listing shows them each other's credential labels;

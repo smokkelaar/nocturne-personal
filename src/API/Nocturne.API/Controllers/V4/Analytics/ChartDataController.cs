@@ -1,9 +1,11 @@
+using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Mvc;
 using OpenApi.Remote.Attributes;
 using Nocturne.API.Attributes;
 using Nocturne.API.Controllers.V4.Base;
 using Nocturne.API.Authorization;
 using Nocturne.API.Extensions;
+using Nocturne.API.Services.ChartData;
 using Nocturne.Core.Contracts.Analytics;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Authorization;
@@ -31,10 +33,12 @@ namespace Nocturne.API.Controllers.V4.Analytics;
 public class ChartDataController : ControllerBase
 {
     private readonly IChartDataService _chartDataService;
+    private readonly IChartNotes _notes;
 
-    public ChartDataController(IChartDataService chartDataService)
+    public ChartDataController(IChartDataService chartDataService, IChartNotes notes)
     {
         _chartDataService = chartDataService;
+        _notes = notes;
     }
 
     /// <summary>
@@ -60,7 +64,8 @@ public class ChartDataController : ControllerBase
         Scope.TherapyRead,
         Scope.HeartRateRead,
         Scope.StepCountRead,
-        Scope.SleepRead)]
+        Scope.SleepRead,
+        Scope.FoodRead)]
     [ResponseCache(Duration = 60, Location = ResponseCacheLocation.Client)]
     [ProducesResponseType(typeof(DashboardChartData), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -69,7 +74,7 @@ public class ChartDataController : ControllerBase
     public async Task<ActionResult<DashboardChartData>> GetDashboardChartData(
         [FromQuery] long startTime,
         [FromQuery] long endTime,
-        [FromQuery] int intervalMinutes = 5,
+        [FromQuery, Range(AnalyticsIntervalBounds.MinMinutes, AnalyticsIntervalBounds.MaxMinutes)] int intervalMinutes = 5,
         [FromQuery] bool includeHealthSeries = true,
         CancellationToken cancellationToken = default
     )
@@ -80,8 +85,9 @@ public class ChartDataController : ControllerBase
         if (this.RejectDateSpan(startTime, endTime) is { } overlong)
             return overlong;
 
-        if (intervalMinutes < 1 || intervalMinutes > 60)
-            return this.BadRequestProblem("intervalMinutes must be between 1 and 60");
+        if ((endTime - startTime) / (intervalMinutes * TimeSpan.MillisecondsPerMinute) > AnalyticsIntervalBounds.MaxSteps)
+            return this.BadRequestProblem(
+                $"The range must not have more than {AnalyticsIntervalBounds.MaxSteps} steps; use a longer interval.");
 
         var result = await _chartDataService.GetDashboardChartDataAsync(
             startTime,
@@ -91,7 +97,11 @@ public class ChartDataController : ControllerBase
             cancellationToken
         );
 
-        var redacted = ChartDataReadScopeGuard.Redact(result, HttpContext.GetGrantedScopes());
+        var grantedScopes = HttpContext.GetGrantedScopes();
+        if (!DenyNoAccountViewerAttribute.Refuses(HttpContext) && Scope.Satisfies(grantedScopes, Scope.TreatmentsRead))
+            result.Notes = await _notes.ReadAsync(startTime, endTime, cancellationToken);
+
+        var redacted = ChartDataReadScopeGuard.Redact(result, grantedScopes);
         if (!TrackerReadAccess.Allows(HttpContext))
             redacted.TrackerMarkers = [];
 
@@ -128,7 +138,9 @@ public class ChartDataController : ControllerBase
         if (this.RejectDateSpan(startTime, endTime) is { } overlong)
             return overlong;
 
-        return Ok(await _chartDataService.GetBasalSeriesWithAxisAsync(startTime, endTime, cancellationToken));
+        var response = await _chartDataService.GetBasalSeriesWithAxisAsync(startTime, endTime, cancellationToken);
+        response.Points = ChartDataReadScopeGuard.NarrowBasalSeries(response.Points, HttpContext.GetGrantedScopes());
+        return Ok(response);
     }
 
     /// <summary>
@@ -140,7 +152,6 @@ public class ChartDataController : ControllerBase
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>Spans that overlap the window, unclipped: one that began before it is returned whole.</returns>
     [HttpGet("basal-delivery-spans")]
-    [RemoteQuery]
     [RequireScope(Scope.TreatmentsRead)]
     [ResponseCache(Duration = 60, Location = ResponseCacheLocation.Client)]
     [ProducesResponseType(typeof(List<BasalDeliverySpanDto>), StatusCodes.Status200OK)]

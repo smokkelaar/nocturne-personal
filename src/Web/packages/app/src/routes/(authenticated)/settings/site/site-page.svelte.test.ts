@@ -42,14 +42,19 @@ describe("site details page", () => {
     page.data.refusedAsDemoSubject = undefined;
     mocks.getTenantSettings.mockImplementation(() => remoteQuery(() => settings));
     mocks.getSubdomain.mockImplementation(() =>
-      remoteQuery(() => ({ slug: "sam", address: "https://sam.example.org", baseDomain: "example.org", canChange: false })),
+      remoteQuery(() => ({
+        slug: "sam",
+        address: "https://sam.example.org",
+        baseDomain: "example.org",
+        canChange: false,
+      }))
     );
     mocks.setDisplayName.mockResolvedValue({ ...settings, displayName: "Sam's site" });
   });
 
   it("does not let the demo visitor rename the site", async () => {
     page.data.refusedAsDemoSubject = true;
-    render(SitePage);
+    await render(SitePage);
 
     await expect.element(browserPage.getByLabelText("Site name")).toBeDisabled();
     await expect
@@ -58,20 +63,20 @@ describe("site details page", () => {
   });
 
   it("offers the API reference switch with the site's other settings", async () => {
-    render(SitePage);
+    await render(SitePage);
 
     await expect.element(browserPage.getByRole("switch", { name: "API reference" })).toBeVisible();
   });
 
   it("shows the name, the slug and the created date", async () => {
-    render(SitePage);
+    await render(SitePage);
 
     await expect.element(browserPage.getByLabelText("Site name")).toHaveValue("Sam");
     await expect.element(browserPage.getByText("sam", { exact: true })).toBeVisible();
   });
 
   it("saves the trimmed name", async () => {
-    render(SitePage);
+    await render(SitePage);
 
     await browserPage.getByLabelText("Site name").fill("  Sam's site ");
     await browserPage.getByRole("button", { name: "Save" }).click();
@@ -81,7 +86,7 @@ describe("site details page", () => {
   });
 
   it("does not save a blank name", async () => {
-    render(SitePage);
+    await render(SitePage);
 
     await browserPage.getByLabelText("Site name").fill("   ");
 
@@ -92,23 +97,21 @@ describe("site details page", () => {
 
   it("reports a refused save", async () => {
     mocks.setDisplayName.mockImplementation(async () => error(400, "The name is too long."));
-    render(SitePage);
+    await render(SitePage);
 
     await browserPage.getByLabelText("Site name").fill("Other");
     await browserPage.getByRole("button", { name: "Save" }).click();
 
     await expect
       .element(browserPage.getByRole("alert"))
-      .toHaveTextContent("The name is too long.");
+      .toMatchTextContent("The name is too long.");
   });
 
   it("tells a member without tenant.settings that they cannot see the details", async () => {
     page.data.effectivePermissions = ["glucose.read"];
-    render(SitePage);
+    await render(SitePage);
 
-    await expect
-      .element(browserPage.getByText("You cannot see the site details"))
-      .toBeVisible();
+    await expect.element(browserPage.getByText("You cannot see the site details")).toBeVisible();
     expect(mocks.getTenantSettings).not.toHaveBeenCalled();
   });
 });

@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Nocturne.API.Controllers.V4.Connectors;
+using Nocturne.API.Extensions;
 using Nocturne.API.Middleware;
 using Nocturne.API.Tests.Infrastructure;
 using Nocturne.Connectors.CareLink.Configurations;
@@ -25,7 +26,7 @@ namespace Nocturne.API.Tests.Controllers.V4.Connectors;
 /// subject, carry only the connect scope, and the link code must point at the host the user
 /// actually used, which the forwarded-headers middleware has already resolved onto the request.
 /// </summary>
-public sealed class CareLinkConnectControllerTests
+public sealed partial class CareLinkConnectControllerTests
 {
     private static readonly Guid TenantId = Guid.CreateVersion7();
     private static readonly Guid SubjectId = Guid.CreateVersion7();
@@ -44,12 +45,13 @@ public sealed class CareLinkConnectControllerTests
             NullLoggerFactory.Instance,
             NullLogger<CareLinkConnectController>.Instance);
 
-        var httpContext = new DefaultHttpContext();
+        var httpContext = new DefaultHttpContext { RequestServices = TestRequestServices.Build(clamped: false) };
         httpContext.Request.Scheme = "https";
         httpContext.Request.Host = new HostString("acme.nocturne.run");
         if (auth != null)
         {
             httpContext.Items["AuthContext"] = auth;
+            httpContext.Items["GrantedScopes"] = new HashSet<string> { Scope.TenantSettings };
         }
 
         controller.ControllerContext = new ControllerContext { HttpContext = httpContext };
@@ -88,7 +90,7 @@ public sealed class CareLinkConnectControllerTests
                 It.IsAny<bool>(),
                 It.IsAny<Guid?>()))
             .Callback((SubjectInfo s, IEnumerable<string> p, IEnumerable<string> _, IEnumerable<string> sc,
-                string? _, bool _, Guid? t, TimeSpan? l, bool _, Guid? _) =>
+                string? _, bool _, Guid? t, TimeSpan? l, bool _, Guid? _, string? _) =>
             {
                 subject = s;
                 permissions = p;
@@ -122,7 +124,7 @@ public sealed class CareLinkConnectControllerTests
             .Setup(j => j.GenerateAccessToken(
                 It.IsAny<SubjectInfo>(), It.IsAny<IEnumerable<string>>(), It.IsAny<IEnumerable<string>>(),
                 It.IsAny<IEnumerable<string>>(), It.IsAny<string?>(), It.IsAny<bool>(),
-                It.IsAny<Guid?>(), It.IsAny<TimeSpan?>(), It.IsAny<bool>(), It.IsAny<Guid?>()))
+                It.IsAny<Guid?>(), It.IsAny<TimeSpan?>(), It.IsAny<bool>(), It.IsAny<Guid?>(), It.IsAny<string?>()))
             .Returns("t");
 
         var controller = Build(Tenant(), Auth());
@@ -134,6 +136,28 @@ public sealed class CareLinkConnectControllerTests
 
         var response = (CareLinkDesktopTokenResponse)((OkObjectResult)result.Result!).Value!;
         response.LinkCode.Should().Contain(Uri.EscapeDataString("https://acme.localhost:1612"));
+    }
+
+    [Fact]
+    public async Task DesktopToken_names_the_configured_site_origin_not_the_request_port()
+    {
+        _jwtService
+            .Setup(j => j.GenerateAccessToken(
+                It.IsAny<SubjectInfo>(), It.IsAny<IEnumerable<string>>(), It.IsAny<IEnumerable<string>>(),
+                It.IsAny<IEnumerable<string>>(), It.IsAny<string?>(), It.IsAny<bool>(),
+                It.IsAny<Guid?>(), It.IsAny<TimeSpan?>(), It.IsAny<bool>(), It.IsAny<Guid?>(), It.IsAny<string?>()))
+            .Returns("t");
+        var controller = Build(Tenant(), Auth());
+        controller.HttpContext.RequestServices =
+            TestRequestServices.Build(clamped: false, baseDomain: "nocturne.run:8443");
+        controller.HttpContext.Request.Scheme = "http";
+        controller.HttpContext.Request.Host = new HostString("acme.nocturne.run");
+        controller.HttpContext.SetTenantContext(Tenant());
+
+        var result = await controller.DesktopToken(CancellationToken.None);
+
+        var response = (CareLinkDesktopTokenResponse)((OkObjectResult)result.Result!).Value!;
+        response.LinkCode.Should().Contain(Uri.EscapeDataString("https://acme.nocturne.run:8443"));
     }
 
     [Fact]
@@ -174,12 +198,12 @@ public sealed class CareLinkConnectControllerTests
         auth.AuthType = AuthType.SessionCookie;
         auth.SessionId = sessionId;
         var controller = Build(Tenant(), auth);
-        controller.HttpContext.RequestServices = new ServiceCollection().AddLiveSession().BuildServiceProvider();
+        controller.HttpContext.RequestServices = new ServiceCollection().AddLiveSession().AddBaseDomain().BuildServiceProvider();
         new RequestMembership(SubjectId, TenantId, null).StoreOn(controller.HttpContext);
         _jwtService.Setup(j => j.GenerateAccessToken(
                 It.IsAny<SubjectInfo>(), It.IsAny<IEnumerable<string>>(), It.IsAny<IEnumerable<string>>(),
                 It.IsAny<IEnumerable<string>>(), It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<Guid?>(),
-                It.IsAny<TimeSpan?>(), It.IsAny<bool>(), It.IsAny<Guid?>()))
+                It.IsAny<TimeSpan?>(), It.IsAny<bool>(), It.IsAny<Guid?>(), It.IsAny<string?>()))
             .Returns("token");
 
         var result = await controller.DesktopToken(CancellationToken.None);
@@ -238,12 +262,13 @@ public sealed class CareLinkConnectControllerTests
     }
 
     [Fact]
-    public void MergeSignedInAccount_WithNoStoredConfiguration_StillRecordsTheRegion()
+    public void MergeSignedInAccount_WithNoStoredConfiguration_RecordsTheRegionAndTheName()
     {
-        using var merged = CareLinkConnectController.MergeSignedInAccount(null, "EU", null, null);
+        using var merged = CareLinkConnectController.MergeSignedInAccount(null, "EU", "carer@example.com", null);
 
         merged.RootElement.GetProperty("server").GetString().Should().Be("EU");
-        merged.RootElement.TryGetProperty("username", out _).Should().BeFalse(
-            "a username the profile did not report must not be invented");
+        merged.RootElement.GetProperty("username").GetString().Should().Be("carer@example.com");
+        merged.RootElement.TryGetProperty("countryCode", out _).Should().BeFalse(
+            "a country the profile did not report must not be invented");
     }
 }

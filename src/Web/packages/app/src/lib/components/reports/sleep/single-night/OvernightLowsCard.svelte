@@ -2,7 +2,8 @@
   import { Card, CardContent, CardHeader, CardTitle } from "#lib/components/ui/card/index.js";
   import ArrowDownToLine from "@lucide/svelte/icons/arrow-down-to-line";
   import { formatMinutesDuration } from "#lib/utils/duration.svelte.js";
-  import { bg, bgLabel, time, toDate } from "#lib/utils/formatting.js";
+  import { bgLabel, time, toDate } from "#lib/utils/formatting.js";
+  import { shownGlucose } from "#lib/utils/shown-glucose.svelte.js";
   import { laneForStage } from "#lib/utils/sleep-stages.js";
   import { SleepHypoSeverity, type SleepHypoEvent } from "#lib/api/index.js";
 
@@ -43,7 +44,9 @@
   </CardHeader>
   <CardContent class="space-y-3">
     {#if lows.length === 0}
-      <p class="text-sm text-muted-foreground">No lows lasting 15 minutes or more during this session</p>
+      <p class="text-sm text-muted-foreground">
+        No lows lasting 15 minutes or more during this session
+      </p>
     {:else}
       <ul class="divide-y divide-border">
         {#each lows as event (event.startAt)}
@@ -55,13 +58,17 @@
               <p class="flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
                 <span class="inline-flex items-center gap-1.5 text-foreground">
                   <span
-                    class="size-2 shrink-0 rounded-full {veryLow ? 'bg-glucose-very-low' : 'bg-glucose-low'}"
+                    class="size-2 shrink-0 rounded-full {veryLow
+                      ? 'bg-glucose-very-low'
+                      : 'bg-glucose-low'}"
                     aria-hidden="true"
                   ></span>
                   {veryLow ? "Very low" : "Low"}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span class="tabular-nums">{formatMinutesDuration(event.durationMinutes ?? 0)}</span>
+                <span class="tabular-nums">
+                  {formatMinutesDuration(event.durationMinutes ?? 0)}
+                </span>
                 {#if stage}
                   <span aria-hidden="true">·</span>
                   <span>{stage}</span>
@@ -69,8 +76,12 @@
               </p>
             </div>
             <div class="shrink-0 text-right">
-              <div class="text-lg font-medium tabular-nums">{bg(event.lowestBg ?? 0)}</div>
-              <div class="text-xs text-muted-foreground">Lowest, {bgLabel()}</div>
+              <div class="text-lg font-medium tabular-nums">
+                {shownGlucose(event.lowestBg ?? 0, event.lowestOutsideSensorRange)}
+              </div>
+              <div class="text-xs text-muted-foreground">
+                {#if event.lowestOutsideSensorRange}Lowest{:else}Lowest, {bgLabel()}{/if}
+              </div>
             </div>
           </li>
         {/each}

@@ -166,6 +166,24 @@ public class LifecycleBindingTests
     [NativeFact]
     public void The_trend_history_reaches_past_the_freshness_bound_by_the_long_slot()
     {
-        RustAlertEngine.SnoozeTrendHistory().Should().Be(TimeSpan.FromMinutes(23.5));
+        RustAlertEngine.SnoozeTrendHistory().Should().Be(TimeSpan.FromMinutes(24.5));
+    }
+
+    [NativeFact]
+    public void The_renotify_limits_are_the_ones_the_engine_validates_a_repeat_by()
+    {
+        RustAlertEngine.RenotifyLimits().Should().Be(new RenotifyLimits(1, 1440, 9, 1, 1, 9));
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("null")]
+    [InlineData("""{"min_interval_minutes":1,"max_interval_minutes":1440,"max_step_count":9,"min_step_after":1,"min_level":1,"max_level":9}""")]
+    [InlineData("""{"min_interval_minutes":1,"max_interval_minutes":1440,"max_steps":9,"min_step_after":1,"min_level":1}""")]
+    public void A_renotify_limits_object_that_has_drifted_from_the_binding_is_refused(string json)
+    {
+        var parse = () => AlertsInterop.ParseRenotifyLimits(json);
+
+        parse.Should().Throw<JsonException>();
     }
 }

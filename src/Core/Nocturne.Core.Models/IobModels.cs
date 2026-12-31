@@ -12,8 +12,8 @@ public class IobContribution
     /// <summary>Insulin-on-board contribution (units).</summary>
     public double IobContrib { get; set; }
 
-    /// <summary>Insulin activity contribution (units/hr).</summary>
-    public double ActivityContrib { get; set; }
+    /// <summary>Insulin activity contribution (units/hr); null when no insulin sensitivity is set.</summary>
+    public double? ActivityContrib { get; set; }
 }
 
 /// <summary>
@@ -25,7 +25,8 @@ public class IobResult
     /// <summary>
     /// Total insulin on board (units): bolus IOB plus net basal IOB, or a device's own total. It is
     /// negative while a low temp or suspend has withheld more insulin than is on board. Null while
-    /// it is unknown: insulin with no curve of its own is in play and no insulin action time is set.
+    /// it is unknown: insulin with no curve of its own is in play and no insulin action time is set, or the
+    /// reader may see only the last 24 hours and older insulin could still act.
     /// </summary>
     /// <remarks>
     /// Nightscout has no unknown IOB: it reads insulin on board at a 3 hour DIA when no profile sets
@@ -34,10 +35,30 @@ public class IobResult
     /// </remarks>
     public double? Iob { get; set; }
 
-    /// <summary>Insulin activity of the bolus and net basal insulin (units/hr); null while <see cref="Iob"/> is unknown.</summary>
+    /// <summary>
+    /// Insulin activity of the bolus and net basal insulin, scaled by insulin sensitivity; null while
+    /// <see cref="Iob"/> is unknown or no insulin sensitivity is set. Always null for a device IOB:
+    /// see <see cref="DeviceActivity"/>.
+    /// </summary>
     public double? Activity { get; set; }
 
-    /// <summary>Most recent <see cref="Bolus"/>.</summary>
+    /// <summary>
+    /// The <c>activity</c> an OpenAPS device reported with its IOB, as the device sent it and so not
+    /// scaled by insulin sensitivity; null for a calculated IOB and when the device sent none.
+    /// </summary>
+    [JsonIgnore]
+    public double? DeviceActivity { get; set; }
+
+    /// <summary>
+    /// The <c>basaliob</c> an OpenAPS device reported with its IOB; null for a calculated IOB, a Loop
+    /// or pump IOB, and when the device sent none.
+    /// </summary>
+    [JsonIgnore]
+    public double? DeviceBasaliob { get; set; }
+
+    /// <summary>
+    /// The newest bolus that still acts, or whose action time is unknown, as Nightscout names it; null when none does.
+    /// </summary>
     public Bolus? LastBolus { get; set; }
 
     /// <summary>Source of the IOB calculation (e.g., "iob", "openaps").</summary>
@@ -48,6 +69,18 @@ public class IobResult
     /// <summary>Whether <see cref="Iob"/> is a device's own total rather than a calculation, zero included.</summary>
     [JsonIgnore]
     public bool ReportedByDevice { get; set; }
+
+    /// <summary>The algorithm behind a device's own total; null for a calculation and for a pump's total.</summary>
+    [JsonIgnore]
+    public AidAlgorithm? DeviceAlgorithm { get; set; }
+
+    /// <summary>The last instant a device's own total holds, in Unix milliseconds; null for a calculation.</summary>
+    [JsonIgnore]
+    public long? DeviceHoldsUntil { get; set; }
+
+    /// <summary>Shared by every record of the device status a device's own total came from; null for a calculation.</summary>
+    [JsonIgnore]
+    public Guid? DeviceCorrelationId { get; set; }
 
     /// <summary>Timestamp of the IOB calculation (Unix milliseconds).</summary>
     public long? Mills { get; set; }
@@ -66,9 +99,23 @@ public class IobResult
 
     /// <summary>
     /// Beside a device's total, the bolus IOB calculated from the treatments (units), as Nightscout
-    /// reports it. Null on a calculated result.
+    /// reports it. Null on a calculated result, and where older insulin that the reader may not see could still act.
     /// </summary>
     public double? TreatmentIob { get; set; }
+
+    public IobResult WithoutTreatmentIob()
+    {
+        var copy = (IobResult)MemberwiseClone();
+        copy.TreatmentIob = null;
+        return copy;
+    }
+
+    /// <summary>
+    /// Whether a calculated <see cref="Iob"/> counts an extended bolus as given at its start, because its parts or
+    /// length are not known (<see cref="Bolus.ImmediateInsulin"/>, <see cref="Bolus.Duration"/>).
+    /// </summary>
+    [JsonIgnore]
+    public bool ExtendedBolusCountedWhole { get; set; }
 
     /// <summary>
     /// <see cref="Iob"/> by Nightscout's <c>utils.toFixed</c>: "0" for zero, else

@@ -4,6 +4,7 @@ using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Nocturne.API.Services.Auth;
+using Nocturne.API.Tests.Infrastructure;
 using Nocturne.Core.Contracts.Auth;
 using Nocturne.Core.Models.Authorization;
 using Nocturne.Core.Models.ClientDevices;
@@ -90,7 +91,7 @@ public class GrantRevocationTests : IDisposable
         {
             case Guest:
                 var guestLinks = new GuestLinkService(
-                    db.AsFactory(), new OAuthGrantRepository(db.AsFactory()),
+                    db.AsFactory(), new OAuthGrantRepository(db.AsFactory()), new LinkMaker().Members,
                     _sessionCache,
                     new GrantRevocationService(_sessionCache, new MemoryCache(new MemoryCacheOptions())),
                     TimeProvider.System,
@@ -102,7 +103,6 @@ public class GrantRevocationTests : IDisposable
                 var grants = new OAuthGrantService(
                     _db.ContextFactory.AsNocturneFactory(), new OAuthGrantRepository(_db.ContextFactory.AsNocturneFactory()),
                     new Mock<IOAuthClientService>().Object,
-                    _sessionCache,
                     new GrantRevocationService(
                         _sessionCache, new MemoryCache(new MemoryCacheOptions())),
                     new GrantConsentService(NullLogger<GrantConsentService>.Instance),

@@ -145,12 +145,69 @@ public class AlertDeliveryServiceMuteTests
         }
 
         await CreateService().DispatchAsync(
-            Guid.NewGuid(), [DiscordDm(mutersDiscord), DiscordDm(othersDiscord)], Payload(excursionId),
+            Guid.NewGuid(), [InApp(other), DiscordDm(mutersDiscord), DiscordDm(othersDiscord)], Payload(excursionId),
             CancellationToken.None);
 
         await using var db = NewContext();
         (await db.AlertDeliveries.Select(d => d.Destination).ToListAsync())
-            .Should().Equal(othersDiscord);
+            .Should().BeEquivalentTo(new[] { other.ToString(), othersDiscord });
+    }
+
+    /// <summary>The directory stores a WhatsApp number without the plus a rule may hold it with.</summary>
+    [Fact]
+    public async Task A_muted_members_WhatsApp_number_is_skipped_when_the_rule_holds_it_with_a_plus()
+    {
+        var excursionId = Guid.NewGuid();
+        var muter = Guid.NewGuid();
+        await using (var seed = NewContext())
+        {
+            AddMembers(seed, muter);
+            seed.AlertExcursionMutes.Add(new AlertExcursionMuteEntity
+            {
+                Id = Guid.NewGuid(), TenantId = Tenant, SubjectId = muter, AlertExcursionId = excursionId,
+            });
+            var link = DiscordLink("15550001111", muter);
+            link.Platform = "whatsapp";
+            seed.ChatIdentityDirectory.Add(link);
+            await seed.SaveChangesAsync();
+        }
+        AlertRuleChannelSnapshot WhatsApp(string number) =>
+            new(Guid.NewGuid(), Guid.NewGuid(), ChannelType.WhatsAppDm, number, null, 0);
+
+        await CreateService().DispatchAsync(
+            Guid.NewGuid(), [WhatsApp("+15550001111"), WhatsApp("+15550002222")], Payload(excursionId), CancellationToken.None);
+
+        await using var db = NewContext();
+        (await db.AlertDeliveries.Select(d => d.Destination).ToListAsync()).Should().Equal("+15550002222");
+    }
+
+    [Fact]
+    public async Task A_mute_does_not_skip_another_member_who_has_the_same_id_on_another_platform()
+    {
+        const string sharedId = "111111111111111111";
+        var excursionId = Guid.NewGuid();
+        var muter = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        await using (var seed = NewContext())
+        {
+            AddMembers(seed, muter, other);
+            seed.AlertExcursionMutes.Add(new AlertExcursionMuteEntity
+            {
+                Id = Guid.NewGuid(), TenantId = Tenant, SubjectId = muter, AlertExcursionId = excursionId,
+            });
+            var telegram = DiscordLink(sharedId, other);
+            telegram.Platform = "telegram";
+            seed.ChatIdentityDirectory.AddRange(DiscordLink(sharedId, muter), telegram);
+            await seed.SaveChangesAsync();
+        }
+
+        await CreateService().DispatchAsync(
+            Guid.NewGuid(),
+            [DiscordDm(sharedId), DiscordDm(sharedId) with { ChannelType = ChannelType.TelegramDm }],
+            Payload(excursionId), CancellationToken.None);
+
+        await using var db = NewContext();
+        (await db.AlertDeliveries.Select(d => d.ChannelType).ToListAsync()).Should().Equal(ChannelType.TelegramDm);
     }
 
     [Fact]
@@ -176,7 +233,7 @@ public class AlertDeliveryServiceMuteTests
         await using var db = NewContext();
         var deliveries = await db.AlertDeliveries.ToDictionaryAsync(d => d.Destination);
         deliveries[deactivatedDiscord].Status.Should().Be("failed");
-        deliveries[deactivatedDiscord].LastError.Should().Contain("no member of this site has linked");
+        deliveries[deactivatedDiscord].LastError.Should().Contain("is not a member of this site");
         deliveries[activeDiscord].LastError.Should().BeNull();
     }
 
@@ -204,7 +261,7 @@ public class AlertDeliveryServiceMuteTests
         NotificationFor(Guid subjectId) =>
         n => n.CreateNotificationAsync(
             subjectId.ToString(),
-            InAppNotificationType.AlertFiring.ToWireString(),
+            InAppNotificationType.AlertFiring,
             It.IsAny<string>(),
             It.IsAny<NotificationCategory?>(),
             It.IsAny<NotificationUrgency?>(),

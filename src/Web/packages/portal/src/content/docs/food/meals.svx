@@ -4,6 +4,7 @@ title: Meals and food attribution
 
 <script>
   import Callout from '@nocturne/cms/components/Callout.svelte';
+  import Screenshot from '#lib/components/docs/Screenshot.svelte';
 </script>
 
 # Meals and food attribution
@@ -33,11 +34,15 @@ is attributed to specific foods, and how much is not.
 Meals are grouped by day, newest first, with per-day carb totals. Each row shows
 the time, a label, the carbs and the insulin. The label is the food's name when
 one food is attributed, a summary when several are, and otherwise the meal name
-for that time of day: Breakfast, Lunch, Snack, Dinner, Late Night.
+for that time of day: Breakfast, Lunch, Snack, Dinner, Late Night. Days and times
+follow the time zone in the profile settings, and the page names that zone when
+your own clock is different. If no time zone is set, they are in UTC.
+
+<Screenshot id="meals-list" />
 
 Expanding a row shows the attribution lines and the controls to change them. The
 toolbar gives you a date range, sorting on any column, a search box, a filter by
-food, and an **unattributed only** filter, which is the one you want when you sit down
+food, and an **Unattributed only** filter, which is the one you want when you sit down
 to catch up on a week of unlabeled carbs.
 
 From an expanded row you can add a food, edit a line, unlink a line, and add or

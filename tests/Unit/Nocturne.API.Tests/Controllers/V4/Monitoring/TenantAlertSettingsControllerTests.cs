@@ -1,3 +1,4 @@
+using System.Text.Json;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -5,8 +6,15 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
 using Nocturne.API.Controllers.V4.Monitoring;
+using Nocturne.API.Extensions;
+using Nocturne.API.Services.Alerts;
+using Nocturne.API.Tests.Services.Alerts;
+using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Contracts.Profiles.Resolvers;
+using Nocturne.Core.Contracts.Alerts;
+using Nocturne.Core.Models;
 using Nocturne.Core.Models.Alerts;
+using Nocturne.Core.Models.Authorization;
 using Nocturne.Infrastructure.Data;
 using Nocturne.Infrastructure.Data.Entities;
 using Nocturne.Infrastructure.Data.Repositories;
@@ -253,6 +261,32 @@ public class TenantAlertSettingsControllerTests
     }
 
     [Fact]
+    public async Task ToggleOn_whenTheClockAdvancesDuringTheWrite_answersTheNewMuteAsOn()
+    {
+        var (controller, _) = NewController(autoAdvance: TimeSpan.FromMilliseconds(1));
+
+        var resp = OkValue(await controller.Update(
+            new UpdateTenantAlertSettingsRequest { DndManualActive = true }, CancellationToken.None));
+
+        resp.DndManualActive.Should().BeTrue();
+        resp.DndManualStartedAt.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task WithNoSchedule_aFailedZoneReadStopsNeitherTheGetNorTheManualToggle()
+    {
+        var (controller, options) = NewController(timezoneFailure: new InvalidOperationException("no profile"));
+
+        OkValue(await controller.Get(CancellationToken.None)).DndManualActive.Should().BeFalse();
+        var resp = OkValue(await controller.Update(
+            new UpdateTenantAlertSettingsRequest { DndManualActive = true }, CancellationToken.None));
+
+        resp.DndManualActive.Should().BeTrue();
+        await using var db = new NocturneDbContext(options) { TenantId = Tenant };
+        (await db.DndWindows.CountAsync(w => w.Scope == DndScope.All && w.ClearedAt == null)).Should().Be(1);
+    }
+
+    [Fact]
     public async Task ManualMute_doesNotMakeTheScheduleActive()
     {
         var (controller, _) = NewController(DateTimeOffset.Parse("2026-03-10T12:00:00Z"), "UTC");
@@ -275,7 +309,8 @@ public class TenantAlertSettingsControllerTests
     };
 
     private static (TenantAlertSettingsController Controller, DbContextOptions<NocturneDbContext> Options) NewController(
-        DateTimeOffset? now = null, string? timezoneId = null, Exception? timezoneFailure = null)
+        DateTimeOffset? now = null, string? timezoneId = null, Exception? timezoneFailure = null,
+        TimeSpan? autoAdvance = null)
     {
         var options = new DbContextOptionsBuilder<NocturneDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
@@ -286,13 +321,51 @@ public class TenantAlertSettingsControllerTests
         var timezone = therapy.Setup(t => t.GetTimezoneAsync(It.IsAny<string?>(), It.IsAny<CancellationToken>()));
         if (timezoneFailure is null) timezone.ReturnsAsync(timezoneId);
         else timezone.ThrowsAsync(timezoneFailure);
-        var time = new FakeTimeProvider(now ?? DateTimeOffset.UtcNow);
+        var time = new FakeTimeProvider(now ?? DateTimeOffset.UtcNow) { AutoAdvanceAmount = autoAdvance ?? TimeSpan.Zero };
         var controller = new TenantAlertSettingsController(
             new TenantAlertSettingsRepository(factory, time),
-            new DndWindowRepository(factory, time),
-            therapy.Object,
+            DoNotDisturbNows.Over(
+                new TenantAlertSettingsRepository(factory, time),
+                new DndWindowRepository(factory, time),
+                therapy.Object),
+            Mock.Of<IRelayFallbackChannels>(),
+            Mock.Of<ITenantMembershipRepository>(),
+            Mock.Of<ITenantAccessor>(),
             time);
         return (controller, options);
+    }
+
+    [Theory]
+    [InlineData(Scope.AlertsRead, false)]
+    [InlineData(Scope.AlertsReadWrite, true)]
+    public async Task Only_a_caller_who_may_change_the_fallback_channels_gets_where_they_go(string scope, bool sent)
+    {
+        RelayFallbackChannel[] stored = [.. RelayFallbackChannel.Allowed.Select(t => new RelayFallbackChannel(t, $"address-of-{t}"))];
+        var fallback = new Mock<IRelayFallbackChannels>();
+        fallback.Setup(f => f.ReadAsync(It.IsAny<CancellationToken>())).ReturnsAsync(stored);
+        var http = new DefaultHttpContext();
+        http.Items[AuthContextKeys.GrantedScopes] = new HashSet<string> { scope };
+        var controller = new TenantAlertSettingsController(
+            Mock.Of<ITenantAlertSettingsRepository>(), Mock.Of<IDoNotDisturbNow>(), fallback.Object,
+            Mock.Of<ITenantMembershipRepository>(), Mock.Of<ITenantAccessor>(), TimeProvider.System)
+        {
+            ControllerContext = new ControllerContext { HttpContext = http },
+        };
+
+        var result = await controller.GetRelayFallback(CancellationToken.None);
+
+        var body = JsonSerializer.SerializeToNode(
+            result.Result.Should().BeOfType<OkObjectResult>().Subject.Value, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var channels = body["channels"]!.AsArray().Select(c => c!.AsObject()).ToList();
+        channels.Select(c => c["channelType"]!.GetValue<string>())
+            .Should().Equal(stored.Select(c => EnumWireNames<ChannelType>.Of(c.ChannelType)));
+        if (sent)
+            channels.Select(c => c["destination"]!.GetValue<string>()).Should().Equal(stored.Select(c => c.Destination));
+        else
+        {
+            channels.Should().OnlyContain(c => !c.ContainsKey("destination"));
+            body.ToJsonString().Should().NotContain("address-of-");
+        }
     }
 
     private static TenantAlertSettingsResponse OkValue(ActionResult<TenantAlertSettingsResponse> result)

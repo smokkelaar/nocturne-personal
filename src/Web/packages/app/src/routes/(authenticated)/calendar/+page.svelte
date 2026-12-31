@@ -1,31 +1,37 @@
 <script lang="ts">
+  import { refreshOnTrackerChange } from "#lib/components/trackers/refresh-on-tracker-change.svelte.js";
   import { goto } from "$app/navigation";
+  import { SEVERITY_STYLES, alertLevel, type AlertLevel } from "#lib/utils/severity-style.js";
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
   import { startQueries } from "#lib/utils/start-queries.js";
   import * as Card from "#lib/components/ui/card/index.js";
   import { getPunchCardData } from "#lib/api/generated/statistics.generated.remote.js";
   import { remoteErrorMessage } from "#lib/api/remote-error.js";
-  import { getActiveInstances, getDefinitions, getInstanceHistory } from "#lib/api/generated/trackers.generated.remote.js";
+  import {
+    getActiveInstances,
+    getDefinitions,
+    getInstanceHistory,
+  } from "#lib/api/generated/trackers.generated.remote.js";
   import type { TrackerInstanceDto, TrackerDefinitionDto } from "#lib/api/index.js";
   import { reachedUrgency } from "#lib/components/trackers/schedule.js";
   import { Button } from "#lib/components/ui/button/index.js";
   import { calendarShowTirPercent, glucoseUnits } from "#lib/stores/appearance-store.svelte.js";
   import { getUnitLabel, formatLocale, formatMediumDateTime, time } from "#lib/utils/formatting.js";
-  import {
-    leadingBlankDays,
-    weekdayLabels,
-  } from "#lib/components/calendar/calendar-date.js";
+  import { leadingBlankDays, weekdayLabels } from "#lib/components/calendar/calendar-date.js";
   import CalendarSkeleton from "#lib/components/calendar/CalendarSkeleton.svelte";
   import { TrackerCompletionDialog } from "#lib/components/trackers/index.js";
   import CalendarHeader from "#lib/components/calendar/CalendarHeader.svelte";
   import CalendarMonthSummary from "#lib/components/calendar/CalendarMonthSummary.svelte";
+  import { daysGlucoseCeiling } from "#lib/utils/days-glucose-ceiling.js";
   import CalendarDayCell from "#lib/components/calendar/CalendarDayCell.svelte";
+  import ExcludedTimeNotice from "#lib/components/reports/ExcludedTimeNotice.svelte";
   import TimeZoneNote from "#lib/components/reports/TimeZoneNote.svelte";
   import { coachmark } from "@nocturne/coach";
   import { coachFor } from "#lib/coach-marks/copy.svelte.js";
   import { groupBy, indexBy } from "#lib/utils/collections.js";
-  import { toDayString } from "#lib/utils/date-range.js";
+  import { startOfDay } from "#lib/utils/date-range.js";
+  import { reportDay, reportInstants, reportToday } from "#lib/reports/report-day.js";
 
   // Infer DayStats type from the query result
   type PunchCardMonth = NonNullable<
@@ -50,20 +56,24 @@
     }
   }
 
-  // Initialize viewDate from URL params or use current date
-  const today = new Date();
+  /** The first of the month the patient is in. */
+  function thisMonth(): Date {
+    return startOfDay(`${reportToday().slice(0, 7)}-01`);
+  }
+
+  // Initialize viewDate from URL params or use the patient's month
   let viewDate = $state(
     (() => {
-    const yearParam = page.url.searchParams.get("year");
-    const monthParam = page.url.searchParams.get("month");
-    if (yearParam && monthParam) {
-      const year = parseInt(yearParam);
-      const month = parseInt(monthParam) - 1; // URL uses 1-indexed month
-      if (!isNaN(year) && !isNaN(month) && month >= 0 && month <= 11) {
-        return new Date(year, month, 1);
+      const yearParam = page.url.searchParams.get("year");
+      const monthParam = page.url.searchParams.get("month");
+      if (yearParam && monthParam) {
+        const year = parseInt(yearParam);
+        const month = parseInt(monthParam) - 1; // URL uses 1-indexed month
+        if (!isNaN(year) && !isNaN(month) && month >= 0 && month <= 11) {
+          return new Date(year, month, 1);
+        }
       }
-    }
-    return today;
+      return thisMonth();
     })()
   );
   const currentMonth = $derived(viewDate.getMonth());
@@ -85,6 +95,8 @@
   const punchCardQuery = $derived(getPunchCardData(dateRangeInput));
   const trackersQuery = getActiveInstances();
   const historyQuery = getInstanceHistory({ limit: 100 });
+  refreshOnTrackerChange("active", trackersQuery);
+  refreshOnTrackerChange("history", historyQuery);
   const definitionsQuery = getDefinitions({});
   // Only the first month's query needs starting with the others; the template reads every later one.
   // svelte-ignore state_referenced_locally
@@ -101,10 +113,9 @@
   // Navigation functions
   function updateUrl(date: Date) {
     const url = new URL(page.url.href);
-    const today = new Date();
+    const today = thisMonth();
     const isCurrentMonth =
-      today.getMonth() === date.getMonth() &&
-      today.getFullYear() === date.getFullYear();
+      today.getMonth() === date.getMonth() && today.getFullYear() === date.getFullYear();
 
     if (isCurrentMonth) {
       url.searchParams.delete("year");
@@ -128,12 +139,12 @@
   }
 
   function goToToday() {
-    viewDate = new Date();
+    viewDate = thisMonth();
     updateUrl(viewDate);
   }
 
   const isCurrentMonth = $derived.by(() => {
-    const today = new Date();
+    const today = thisMonth();
 
     return today.getMonth() === currentMonth && today.getFullYear() === currentYear;
   });
@@ -169,20 +180,25 @@
       (m) => m.year === currentYear && m.month === currentMonth
     );
     return {
-      days: indexBy(monthData?.days ?? [], (day) => day.date, (day) => day),
+      days: indexBy(
+        monthData?.days ?? [],
+        (day) => day.date,
+        (day) => day
+      ),
       maxCarbs: monthData?.maxCarbs ?? 0,
       maxInsulin: monthData?.maxInsulin ?? 0,
       maxDiff: monthData?.maxCarbInsulinDiff ?? 0,
     };
   });
 
+  const glucoseCeiling = $derived(daysGlucoseCeiling(daysData.days.values()));
+
   const calendarGrid = $derived.by(() => {
     const lastDay = new Date(currentYear, currentMonth + 1, 0);
     const daysInMonth = lastDay.getDate();
     const startDayOfWeek = leadingBlankDays(currentYear, currentMonth, formatLocale());
 
-    const grid: (DayStats | null | { empty: true; dayNumber?: number })[][] =
-      [];
+    const grid: (DayStats | null | { empty: true; dayNumber?: number })[][] = [];
     let currentDay = 1;
 
     for (let week = 0; week < 6; week++) {
@@ -215,9 +231,8 @@
   }
 
   const monthSummary = $derived(
-    punchCardQuery.current?.months?.find(
-      (m) => m.year === currentYear && m.month === currentMonth
-    )?.summary
+    punchCardQuery.current?.months?.find((m) => m.year === currentYear && m.month === currentMonth)
+      ?.summary
   );
 
   function getDefinition(
@@ -227,8 +242,8 @@
     return defs.find((d) => d.id === instance.definitionId);
   }
 
-  function getTrackerLevel(instance: TrackerInstanceDto): string {
-    return reachedUrgency(instance, Date.now())?.toLowerCase() ?? "none";
+  function getTrackerLevel(instance: TrackerInstanceDto): AlertLevel {
+    return alertLevel(reachedUrgency(instance, Date.now()));
   }
 
   function buildTrackerEvents(
@@ -239,8 +254,7 @@
       instance: TrackerInstanceDto,
       eventType: TrackerEventType,
       at: string | undefined
-    ): TrackerEvent[] =>
-      at ? [{ instance, eventType, date: toDayString(new Date(at)) }] : [];
+    ): TrackerEvent[] => (at ? [{ instance, eventType, date: reportDay(new Date(at)) }] : []);
     return groupBy(
       [
         ...active.flatMap((i) => [
@@ -253,14 +267,11 @@
     );
   }
 
-  /**
-   * The tone a tracker icon is drawn in, emitted as a data attribute so the
-   * colour itself lives in CSS (see CalendarDayCell).
-   */
-  function getTrackerTone(eventType: string, level: string): string {
-    if (eventType === "completed") return "completed";
-    if (eventType === "start") return "start";
-    return level;
+  /** The text colour a tracker icon is drawn in. */
+  function getTrackerTone(eventType: string, level: AlertLevel): string {
+    if (eventType === "start") return "text-status-normal";
+    if (eventType === "completed") return "text-muted-foreground";
+    return SEVERITY_STYLES[level].text || "text-muted-foreground";
   }
 
   function formatTrackerStartTime(startedAt: string | undefined): string | null {
@@ -288,9 +299,7 @@
     isCompletionDialogOpen = true;
   }
 
-  const trackerEvents = $derived(
-    buildTrackerEvents(activeTrackers, historyTrackers)
-  );
+  const trackerEvents = $derived(buildTrackerEvents(activeTrackers, historyTrackers));
 
   function handleCompletionDialogClose() {
     isCompletionDialogOpen = false;
@@ -316,15 +325,11 @@
     <Card.Root variant="destructive" class="max-w-md">
       <Card.Content class="py-8">
         <div class="text-center">
-          <h1 class="font-medium text-destructive">
-            Could not load the calendar
-          </h1>
+          <h1 class="font-medium text-destructive">Could not load the calendar</h1>
           <p class="text-sm text-muted-foreground mt-1">
             {remoteErrorMessage(punchCardError, "An error occurred")}
           </p>
-          <Button class="mt-4" onclick={() => window.location.reload()}>
-            Try again
-          </Button>
+          <Button class="mt-4" onclick={() => window.location.reload()}>Try again</Button>
         </div>
       </Card.Content>
     </Card.Root>
@@ -336,9 +341,7 @@
         Month-to-month report: {MONTH_NAMES[currentMonth]}
         {currentYear}
       </h1>
-      <p class="text-sm text-muted-foreground">
-        Generated {formatMediumDateTime(new Date())}
-      </p>
+      <p class="text-sm text-muted-foreground">Generated {formatMediumDateTime(new Date())}</p>
     </div>
 
     <div
@@ -349,16 +352,16 @@
       })}
     >
       <CalendarHeader
-        viewDate={viewDate}
+        {viewDate}
         bind:viewMode
-        isCurrentMonth={isCurrentMonth}
-        MONTH_NAMES={MONTH_NAMES}
-        previousMonth={previousMonth}
-        nextMonth={nextMonth}
-        goToToday={goToToday}
-        setViewMode={setViewMode}
+        {isCurrentMonth}
+        {MONTH_NAMES}
+        {previousMonth}
+        {nextMonth}
+        {goToToday}
+        {setViewMode}
         showTirPercent={calendarShowTirPercent.current}
-        setShowTirPercent={(show) => calendarShowTirPercent.current = show}
+        setShowTirPercent={(show) => (calendarShowTirPercent.current = show)}
       />
     </div>
 
@@ -381,6 +384,12 @@
                 Tracker data is unavailable, so site and sensor changes are not shown.
               </p>
             {/if}
+            <ExcludedTimeNotice
+              periods={[
+                reportInstants({ from: dateRangeInput.startDate, to: dateRangeInput.endDate }),
+              ]}
+              class="mb-2"
+            />
             {#if punchCardQuery.current?.timeZoneUnavailableReason}
               <p class="text-sm text-muted-foreground">
                 <TimeZoneNote reason={punchCardQuery.current.timeZoneUnavailableReason}>
@@ -406,28 +415,26 @@
                 })}
               >
                 {#each calendarGrid as week, idx (idx)}
-                  <div
-                    class="grid grid-cols-7 gap-0.5 @md:gap-1"
-                    data-testid="calendar-week"
-                  >
+                  <div class="grid grid-cols-7 gap-0.5 @md:gap-1" data-testid="calendar-week">
                     {#each week as day, i (i)}
                       <CalendarDayCell
-                        day={day}
-                        viewMode={viewMode}
+                        {day}
+                        {viewMode}
                         showTirPercent={calendarShowTirPercent.current}
-                        currentYear={currentYear}
-                        currentMonth={currentMonth}
-                        trackerEvents={trackerEvents}
-                        definitions={definitions}
+                        {currentYear}
+                        {currentMonth}
+                        {trackerEvents}
+                        {definitions}
                         bind:openPopoverId
-                        units={units}
-                        unitLabel={unitLabel}
-                        handleDayClick={handleDayClick}
-                        getDefinition={getDefinition}
-                        getTrackerLevel={getTrackerLevel}
-                        getTrackerTone={getTrackerTone}
-                        formatTrackerStartTime={formatTrackerStartTime}
-                        openCompletionDialog={openCompletionDialog}
+                        {units}
+                        {unitLabel}
+                        {glucoseCeiling}
+                        {handleDayClick}
+                        {getDefinition}
+                        {getTrackerLevel}
+                        {getTrackerTone}
+                        {formatTrackerStartTime}
+                        {openCompletionDialog}
                       />
                     {/each}
                   </div>
@@ -435,11 +442,7 @@
               </div>
             </div>
 
-            <CalendarMonthSummary
-              monthSummary={monthSummary}
-              units={units}
-              unitLabel={unitLabel}
-            />
+            <CalendarMonthSummary {monthSummary} {units} {unitLabel} />
           </Card.Content>
         </Card.Root>
       </div>
@@ -450,7 +453,7 @@
 <TrackerCompletionDialog
   bind:open={isCompletionDialogOpen}
   instanceId={completingInstance?.id ?? null}
-  instanceName={completingInstance?.definitionName ?? "tracker"}
+  instanceName={completingInstance?.definitionName}
   category={completingDefinition?.category}
   definitionId={completingInstance?.definitionId}
   defaultCompletedAt={completingDefaultDate ?? undefined}

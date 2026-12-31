@@ -1,16 +1,14 @@
+using Nocturne.Core.Models;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging.Abstractions;
 using Nocturne.API.Services.Profiles;
 using Nocturne.Core.Contracts.Profiles;
 using Nocturne.Core.Models.Configuration;
 using Nocturne.Infrastructure.Data;
 using Nocturne.Infrastructure.Data.Entities;
 using Nocturne.Tests.Shared.Infrastructure;
-using Xunit;
 
 namespace Nocturne.API.Tests.Services.Profiles;
 
@@ -47,6 +45,71 @@ public class UISettingsServiceTests
         {
             config.Profiles.Should().ContainSingle().Which.Threshold.Should().Be(123);
         }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("  ")]
+    [InlineData(null)]
+    public async Task SaveAlarmConfigurationAsync_storesABlankSoundIdAsNullAndServesTheUrgencyDefault(string? soundId)
+    {
+        var context = NewContext();
+        var service = NewService(context);
+        var config = AlarmConfiguration("fresh", 123);
+        config.Profiles[0].AlarmType = AlarmTriggerType.UrgentLow;
+        config.Profiles[0].Audio.SoundId = soundId;
+
+        var returned = await service.SaveAlarmConfigurationAsync(config);
+
+        returned.Profiles[0].Audio.SoundId.Should().BeNull();
+        foreach (var stored in await EveryAlarmReadPath(service))
+        {
+            stored.Profiles.Should().ContainSingle().Which.Audio.SoundId.Should().BeNull();
+            AlarmProfileSelection.Resolve(stored, AlarmUrgency.Urgent, DateTimeOffset.UtcNow, null, false).SoundId
+                .Should().Be(AlarmDefaultSounds.For(AlarmUrgency.Urgent));
+        }
+    }
+
+    [Fact]
+    public async Task PatchSectionAsync_ofNotificationsStoresABlankSoundIdAsNull()
+    {
+        var context = NewContext();
+        var service = NewService(context);
+        var config = AlarmConfiguration("fresh", 123);
+        config.Profiles[0].Audio.SoundId = " ";
+
+        await service.PatchSectionAsync<NotificationSettings>(
+            UISettingsSections.Notifications,
+            Json(JsonSerializer.Serialize(new NotificationSettings { AlarmConfiguration = config }, JsonOptions)));
+
+        foreach (var stored in await EveryAlarmReadPath(service))
+        {
+            stored.Profiles.Should().ContainSingle().Which.Audio.SoundId.Should().BeNull();
+        }
+    }
+
+    [Fact]
+    public async Task SaveAlarmConfigurationAsync_acceptsAConfigurationWithNoProfileList()
+    {
+        var service = NewService(NewContext());
+
+        var act = () => service.SaveAlarmConfigurationAsync(new UserAlarmConfiguration { Profiles = null! });
+
+        await act.Should().NotThrowAsync();
+    }
+
+    [Fact]
+    public async Task SaveAlarmConfigurationAsync_keepsACustomSoundId()
+    {
+        var context = NewContext();
+        var service = NewService(context);
+        var config = AlarmConfiguration("fresh", 123);
+        config.Profiles[0].Audio.SoundId = "custom-1234";
+
+        await service.SaveAlarmConfigurationAsync(config);
+
+        (await service.GetAlarmConfigurationAsync()).Profiles.Should().ContainSingle()
+            .Which.Audio.SoundId.Should().Be("custom-1234");
     }
 
     [Fact]
@@ -359,7 +422,7 @@ public class UISettingsServiceTests
         var patch = () => NewService(context)
             .PatchSectionAsync<FeatureSettings>(UISettingsSections.Features, Json("[1]"));
 
-        await patch.Should().ThrowAsync<ArgumentException>();
+        await patch.Should().ThrowAsync<InputRefusedException>();
         StoredRows(context).Should().BeEmpty();
     }
 
@@ -376,7 +439,8 @@ public class UISettingsServiceTests
             Json("""{"display":{"focusHours":"soon"}}""")
         );
 
-        await patch.Should().ThrowAsync<ArgumentException>();
+        await patch.Should().ThrowAsync<InputRefusedException>()
+            .WithMessage("display.focusHours has a value of the wrong type.");
         (await service.GetSettingsAsync())!.Features.Display.FocusHours.Should().Be(3);
     }
 
@@ -408,7 +472,7 @@ public class UISettingsServiceTests
 
         var patch = () => service.PatchSectionAsync<FeatureSettings>(UISettingsSections.Features, Json(body));
 
-        await patch.Should().ThrowAsync<ArgumentException>();
+        await patch.Should().ThrowAsync<InputRefusedException>();
         StoredRows(context).Should().BeEmpty();
     }
 
@@ -608,6 +672,42 @@ public class UISettingsServiceTests
         stored.Devices!.AutoConnect.Should().BeFalse();
     }
 
+    /// <summary>A save refuses a null device or service, but a stored row can hold one.</summary>
+    [Fact]
+    public async Task GetSettingsAsync_servesAStoredListThatHoldsANull()
+    {
+        var context = NewContext();
+        Seed(context, DevicesKey, new DeviceSettings { ConnectedDevices = [new() { Id = "sensor" }, null!] });
+        Seed(context, ServicesKey, new ServicesSettings { ConnectedServices = [new() { Id = "upload" }, null!] });
+        await context.SaveChangesAsync();
+
+        var stored = (await NewService(context).GetSettingsAsync())!;
+
+        stored.Devices!.ConnectedDevices.Select(d => d?.Id).Should().Equal("sensor", null);
+        stored.Services!.ConnectedServices.Select(s => s?.Id).Should().Equal("upload", null);
+    }
+
+    [Fact]
+    public async Task GetSettingsAsync_ignoresAKeyTheDevicesSectionDoesNotDeclare()
+    {
+        var context = NewContext();
+        Seed(
+            context,
+            DevicesKey,
+            new
+            {
+                autoConnect = false,
+                cgmConfiguration = new { dataSourcePriority = "meter", sensorWarmupHours = 2 },
+            }
+        );
+        await context.SaveChangesAsync();
+
+        var stored = (await NewService(context).GetSettingsAsync())!;
+
+        stored.Devices!.AutoConnect.Should().BeFalse();
+        stored.Devices.CgmConfiguration.DataSourcePriority.Should().Be("meter");
+    }
+
     [Fact]
     public void OmittedProperties_nameJsonPropertiesTheirSectionDeclares()
     {
@@ -625,19 +725,83 @@ public class UISettingsServiceTests
         }
     }
 
+    public static TheoryData<string> Reads => new()
+    {
+        nameof(IUISettingsService.GetSettingsAsync),
+        nameof(IUISettingsService.GetSectionAsync),
+        "alarms",
+        nameof(IUISettingsService.GetAlarmConfigurationAsync),
+    };
+
     /// <summary>
-    /// A failed read and a tenant that has saved nothing are different answers, as
-    /// <see cref="IUISettingsService.GetAlarmConfigurationAsync"/> already has them: a caller that
-    /// cannot run on defaults has to be able to tell the two apart.
+    /// A failed read and a tenant that has saved nothing are different answers: a caller that cannot
+    /// run on defaults has to be able to tell the two apart, so the failure reaches it.
     /// </summary>
-    [Fact]
-    public async Task GetSettingsAsync_returnsNullWhenTheReadFails()
+    [Theory]
+    [MemberData(nameof(Reads))]
+    public async Task EveryReadLetsAFailureReachTheCaller(string read)
     {
         var context = NewContext();
         var service = NewService(context);
         await context.DisposeAsync();
 
-        (await service.GetSettingsAsync()).Should().BeNull();
+        Func<Task> act = read switch
+        {
+            nameof(IUISettingsService.GetSettingsAsync) => () => service.GetSettingsAsync(),
+            nameof(IUISettingsService.GetSectionAsync) => () => service.GetSectionAsync<FeatureSettings>(UISettingsSections.Features),
+            "alarms" => () => service.GetSectionAsync<UserAlarmConfiguration>("alarms"),
+            _ => () => service.GetAlarmConfigurationAsync(),
+        };
+
+        await act.Should().ThrowAsync<ObjectDisposedException>();
+    }
+
+    [Fact]
+    public async Task GetSectionAsync_returnsItsSectionWhenAnotherColumnIsUnreadable()
+    {
+        var context = NewContext();
+        Seed(context, FeaturesKey, new FeatureSettings { Display = new DisplaySettings { FocusHours = 7 } });
+        Seed(context, DevicesKey, "not a devices section");
+        Seed(context, AlarmsKey, "not an alarm configuration");
+        await context.SaveChangesAsync();
+        var service = NewService(context);
+
+        (await service.GetSectionAsync<FeatureSettings>(UISettingsSections.Features))!
+            .Display.FocusHours.Should().Be(7);
+        await service.Invoking(s => s.GetSectionAsync<DeviceSettings>("devices")).Should().ThrowAsync<JsonException>();
+        await service.Invoking(s => s.GetSettingsAsync()).Should().ThrowAsync<JsonException>();
+    }
+
+    [Fact]
+    public async Task GetSectionAsync_dropsTheTopGridRowsAnEarlierVersionStoredAsGetSettingsDoes()
+    {
+        var context = NewContext();
+        Seed(
+            context,
+            FeaturesKey,
+            new FeatureSettings
+            {
+                Widgets =
+                [
+                    new() { Id = WidgetId.BgDelta, Enabled = true, Placement = WidgetPlacement.Top },
+                    new() { Id = WidgetId.Statistics, Enabled = false, Placement = WidgetPlacement.Main },
+                ],
+            }
+        );
+        await context.SaveChangesAsync();
+
+        var section = await NewService(context).GetSectionAsync<FeatureSettings>(UISettingsSections.Features);
+
+        section!.Widgets.Should().ContainSingle().Which.Id.Should().Be(WidgetId.Statistics);
+    }
+
+    [Fact]
+    public async Task GetSectionAsync_returnsNullForASectionItDoesNotKnowOrOfAnotherType()
+    {
+        var service = NewService(NewContext());
+
+        (await service.GetSectionAsync<FeatureSettings>("nothing")).Should().BeNull();
+        (await service.GetSectionAsync<DeviceSettings>(UISettingsSections.Features)).Should().BeNull();
     }
 
     // ----- helpers -----
@@ -665,7 +829,6 @@ public class UISettingsServiceTests
         [
             (await service.GetAlarmConfigurationAsync())!,
             (await service.GetSettingsAsync())!.Notifications!.AlarmConfiguration,
-            (await service.GetNotificationSettingsAsync()).AlarmConfiguration,
             (await service.GetSectionAsync<NotificationSettings>("notifications"))!
                 .AlarmConfiguration,
             (await service.GetSectionAsync<UserAlarmConfiguration>("alarms"))!,
@@ -728,6 +891,6 @@ public class UISettingsServiceTests
 
     private static UISettingsService NewService(NocturneDbContext context)
     {
-        return new UISettingsService(context.AsFactory(), NullLogger<UISettingsService>.Instance);
+        return UISettingsServices.New(context.AsFactory());
     }
 }

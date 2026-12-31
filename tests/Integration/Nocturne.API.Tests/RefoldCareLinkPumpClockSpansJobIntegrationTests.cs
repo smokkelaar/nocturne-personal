@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Nocturne.API.Services.Jobs;
 using Nocturne.API.Services.V4;
 using Nocturne.API.Tests.Integration.Infrastructure;
 using Nocturne.Core.Constants;
@@ -8,10 +9,10 @@ using Nocturne.Core.Contracts.DeviceStatuses;
 using Nocturne.Core.Contracts.Jobs;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Contracts.Repositories;
+using Nocturne.Core.Contracts.V4;
 using Nocturne.Core.Models;
 using Nocturne.Infrastructure.Data.Services;
 using Nocturne.Tests.Shared.Infrastructure;
-using Npgsql;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -25,7 +26,7 @@ namespace Nocturne.API.Tests.Integration;
 /// </summary>
 [Collection(ApiIntegrationShards.Six)]
 [Trait("Category", "Integration")]
-public class RefoldCareLinkPumpClockSpansJobIntegrationTests : ApiIntegrationTestBase
+public class RefoldCareLinkPumpClockSpansJobIntegrationTests : PumpModeRefoldIntegrationTestBase
 {
     private const string JobName = RefoldCareLinkPumpClockSpansJob.JobName;
     private const string Automatic = nameof(PumpModeState.Automatic);
@@ -42,11 +43,6 @@ public class RefoldCareLinkPumpClockSpansJobIntegrationTests : ApiIntegrationTes
     private DateTime R1 => _t0.AddMinutes(20);
     private DateTime M1 => _t0.AddMinutes(30);
     private DateTime A2 => _t0.AddMinutes(60);
-
-    [Fact]
-    public void The_job_is_registered_for_every_tenant() =>
-        Fixture.Services.GetServices<IScheduledJob>().Should().ContainSingle(j => j.Name == JobName)
-            .Which.Enrolment.Should().Be(JobEnrolment.PerTenant);
 
     /// <summary>Central Europe in winter (an hour ahead of UTC) and the US west coast in summer (seven behind).</summary>
     [Theory]
@@ -230,7 +226,7 @@ public class RefoldCareLinkPumpClockSpansJobIntegrationTests : ApiIntegrationTes
             .Select(i => dated[i])
             .ToList();
         expected.Should().HaveCountLessThan(states.Length / 2);
-        await using (var scope = TenantJobScope.Open(Fixture.Services, tenant, $"job:{JobName}"))
+        await using (var scope = TenantJobScope.Open(Fixture.Services, tenant, JobScheduler.AuditEndpointOf(JobName)))
         {
             var transitions = await scope.ServiceProvider.GetRequiredService<IDeviceStatusService>()
                 .GetPumpModeTransitionsAsync(from, null, DateTime.UtcNow.AddDays(1));
@@ -245,11 +241,11 @@ public class RefoldCareLinkPumpClockSpansJobIntegrationTests : ApiIntegrationTes
     }
 
     /// <summary>
-    /// A run cancelled or stopped by a lost lease after folding uploads and before carrying them leaves no
-    /// failed attempt; the run after it still carries the note and the arrival of every span it folds again.
+    /// A span an upload opened again after the reset holds nothing of the row it replaced. The rebuild, whose fold
+    /// finds it stored, gives it the note and the arrival.
     /// </summary>
     [Fact]
-    public async Task A_run_after_one_interrupted_before_carrying_still_carries_every_span()
+    public async Task A_span_opened_again_since_the_reset_is_carried_when_its_record_is_folded()
     {
         var offset = TimeSpan.FromHours(1);
         var tenant = await HistoryAsync(offset);
@@ -257,11 +253,11 @@ public class RefoldCareLinkPumpClockSpansJobIntegrationTests : ApiIntegrationTes
         var cursor = await RunJobFromAsync(tenant, stopAt: c => c.At == PumpModeSpanRefold.ResetDone);
         cursor.Should().NotBeNull();
 
-        await using (var scope = TenantJobScope.Open(Fixture.Services, tenant, $"job:{JobName}"))
+        await using (var scope = TenantJobScope.Open(Fixture.Services, tenant, JobScheduler.AuditEndpointOf(JobName)))
         {
             var statuses = scope.ServiceProvider.GetRequiredService<IDeviceStatusService>();
             foreach (var id in await SnapshotIdsByArrivalAsync(tenant))
-                await statuses.ReplayPumpModesAsync([id]);
+                await statuses.ReplayPumpModesAsync([id], WriteOrigin.Live);
         }
 
         await RunJobFromAsync(tenant, start: cursor);
@@ -272,6 +268,46 @@ public class RefoldCareLinkPumpClockSpansJobIntegrationTests : ApiIntegrationTes
         (await CreatedAtAsync(tenant, manual.Id)).Should().Be(M1.AddSeconds(30), "the span reads as arriving with its snapshot");
     }
 
+    /// <summary>
+    /// The rebuild after a clock correction, stopped once a transaction committed and run again: the loop-mode span and
+    /// the suspension each keep the note and the arrival, and the suspension, whose resume was deleted, the end its
+    /// replaced row had, moved once.
+    /// </summary>
+    [Theory]
+    [InlineData(nameof(IStateSpanRepository.ResetPumpModeSpansAsync), 1)]
+    [InlineData(nameof(IDeviceStatusService.ReplayPumpModesAsync), 1)]
+    [InlineData(nameof(IDeviceStatusService.ReplayPumpModesAsync), 2)]
+    [InlineData(nameof(IDeviceStatusService.ReplayPumpModesAsync), 3)]
+    [InlineData(nameof(IStateSpanRepository.CarryPumpModeSpansFromAsync), 1)]
+    [InlineData(nameof(IStateSpanRepository.KeepPumpModeSpanEndsAsync), 1)]
+    public async Task A_rebuild_of_status_spans_stopped_and_run_again_keeps_notes_arrivals_and_moved_ends(string step, int call)
+    {
+        var manualAt = A1.AddMinutes(5);
+        var tenant = await StoreAsync(
+            TimeSpan.FromHours(1),
+            ("a1", A1, Automatic, false), ("m1", manualAt, Manual, false), ("s1", S1, Manual, true), ("r1", R1, Manual, false));
+        foreach (var span in (await PumpModeSpansAsync(tenant)).Where(s => s.State != Automatic))
+            await NoteAsync(tenant, span.Id);
+        await using (var conn = await OpenPostgresAsync())
+        {
+            (await conn.ExecuteAsync(
+                "UPDATE pump_snapshots SET deleted_at = now() WHERE tenant_id = @tenant AND timestamp = @at",
+                ("tenant", tenant.TenantId), ("at", R1))).Should().Be(1);
+        }
+
+        var calls = 0;
+        await RunFailingOnceAsync(Job(), tenant, _ => false, stopsAfter: method => method.Name == step && ++calls == call);
+
+        var spans = await PumpModeSpansAsync(tenant);
+        spans.Select(s => (s.State, s.Start, s.End)).Should().Equal(
+            (Automatic, A1, manualAt), (Manual, manualAt, (DateTime?)null), (Suspended, S1, R1));
+        foreach (var (span, noted) in spans.Zip(new[] { false, true, true }))
+        {
+            (await NoteOfAsync(tenant, span.Id)).Should().Be(noted ? "site change" : null);
+            (await CreatedAtAsync(tenant, span.Id)).Should().Be(span.Start.AddSeconds(30));
+        }
+    }
+
     [Fact]
     public async Task While_the_cut_short_rebuild_has_still_to_run_the_job_waits_and_writes_nothing()
     {
@@ -280,17 +316,15 @@ public class RefoldCareLinkPumpClockSpansJobIntegrationTests : ApiIntegrationTes
             .RequestAsync(RefoldCutShortPumpModeSpansJob.JobName, tenant.TenantId, default);
         var before = await AllSpansAsync(tenant);
 
-        await using (var scope = TenantJobScope.Open(Fixture.Services, tenant, $"job:{JobName}"))
+        await using (var scope = TenantJobScope.Open(Fixture.Services, tenant, JobScheduler.AuditEndpointOf(JobName)))
         {
             var startedAt = DateTimeOffset.UtcNow;
             (await Job().RunAsync(new JobRun(tenant, null, 0, scope.ServiceProvider, startedAt), default))
-                .Should().Be(JobOutcome.Resume(null, startedAt + RefoldCareLinkPumpClockSpansJob.CutShortRecheck));
+                .Should().Be(JobOutcome.Resume(null, startedAt + PumpModeSpanRefold.PendingRecheck));
         }
 
         (await AllSpansAsync(tenant)).Should().Equal(before);
     }
-
-    private static DateTime AtMillisecond(DateTime at) => new(at.Ticks - at.Ticks % TimeSpan.TicksPerMillisecond, DateTimeKind.Utc);
 
     private static int Minute(DateTime at) => (int)((at - DateTime.UnixEpoch).Ticks / TimeSpan.TicksPerMinute);
 
@@ -366,36 +400,18 @@ public class RefoldCareLinkPumpClockSpansJobIntegrationTests : ApiIntegrationTes
     /// </summary>
     private async Task RefoldEveryUploadAsync(TenantContext tenant, DateTime from)
     {
-        await using var scope = TenantJobScope.Open(Fixture.Services, tenant, $"job:{JobName}");
+        await using var scope = TenantJobScope.Open(Fixture.Services, tenant, JobScheduler.AuditEndpointOf(JobName));
         var store = scope.ServiceProvider.GetRequiredService<IStateSpanRepository>();
         var statuses = scope.ServiceProvider.GetRequiredService<IDeviceStatusService>();
         const PumpFoldSpans spans = PumpFoldSpans.SuspensionsAndLoopModes;
-        await store.ResetPumpModeSpansAsync(from, spans);
+        await store.ResetPumpModeSpansAsync(from, WriteOrigin.Live, spans);
         foreach (var record in await statuses.GetPumpSuspensionInputsAsync(from, null, 1_000))
         {
-            var opened = new Dictionary<string, DateTime>(await statuses.ReplayPumpModesAsync([record.Id]))
-            {
-                [PumpSuspensionSpanKeys.OfStatus(record.Id)] = record.ArrivedAt,
-                [PumpModeSpanKeys.Of(record.Id)] = record.ArrivedAt,
-            };
-            await store.CarryPumpModeSpansAsync(opened, spans);
+            await statuses.ReplayPumpModesAsync([record.Id], WriteOrigin.Live, rebuilt: spans);
         }
 
-        await store.KeepPumpModeSpanEndsAsync(from, spans, moveWithStart: true);
-    }
-
-    private async Task<TenantContext> NewTenantAsync()
-    {
-        var slug = "clock-" + Guid.NewGuid().ToString("N")[..8];
-        var id = await AuthTestHelpers.SeedTenantAsync(Fixture, slug, "Pump clock");
-        return new TenantContext(id, slug, "Pump clock", true, false);
-    }
-
-    private async Task StoreStatusesAsync(TenantContext tenant, params DeviceStatus[] statuses)
-    {
-        using var scope = Fixture.Services.CreateScope();
-        scope.ServiceProvider.GetRequiredService<ITenantAccessor>().SetTenant(tenant);
-        await scope.ServiceProvider.GetRequiredService<IDeviceStatusService>().CreateDeviceStatusesAsync(statuses);
+        await store.CarryPumpModeSpansFromAsync(from, WriteOrigin.Live, spans);
+        await store.KeepPumpModeSpanEndsAsync(from, WriteOrigin.Live, spans, moveWithStart: true);
     }
 
     private static RefoldCareLinkPumpClockSpansJob Job() =>
@@ -426,7 +442,7 @@ public class RefoldCareLinkPumpClockSpansJobIntegrationTests : ApiIntegrationTes
         {
             runs.Should().BeLessThan(50);
             counted?.Invoke();
-            await using var scope = TenantJobScope.Open(Fixture.Services, tenant, $"job:{JobName}");
+            await using var scope = TenantJobScope.Open(Fixture.Services, tenant, JobScheduler.AuditEndpointOf(JobName));
             var outcome = await job.RunAsync(new JobRun(tenant, cursor, 0, scope.ServiceProvider, DateTimeOffset.UtcNow), default);
             if (outcome is not JobOutcome.Resumed resumed)
             {
@@ -468,9 +484,9 @@ public class RefoldCareLinkPumpClockSpansJobIntegrationTests : ApiIntegrationTes
             ("tenant", tenant.TenantId), ("id", id));
     }
 
-    private sealed record SpanRow(Guid Id, string State, DateTime Start, DateTime? End, string? Key);
+    private sealed record ModeSpanRow(Guid Id, string State, DateTime Start, DateTime? End, string? Key);
 
-    private async Task<List<SpanRow>> PumpModeSpansAsync(TenantContext tenant)
+    private async Task<List<ModeSpanRow>> PumpModeSpansAsync(TenantContext tenant)
     {
         await using var conn = await OpenPostgresAsync();
         return await conn.QueryAsync(
@@ -479,7 +495,7 @@ public class RefoldCareLinkPumpClockSpansJobIntegrationTests : ApiIntegrationTes
             FROM state_spans WHERE tenant_id = @tenant AND deleted_at IS NULL AND category = 'PumpMode'
             ORDER BY start_timestamp, id
             """,
-            r => new SpanRow(r.GetGuid(0), r.GetString(1), r.GetDateTime(2), Nullable(r, 3), r.IsDBNull(4) ? null : r.GetString(4)),
+            r => new ModeSpanRow(r.GetGuid(0), r.GetString(1), r.GetDateTime(2), Nullable(r, 3), r.IsDBNull(4) ? null : r.GetString(4)),
             ("tenant", tenant.TenantId));
     }
 
@@ -554,7 +570,4 @@ public class RefoldCareLinkPumpClockSpansJobIntegrationTests : ApiIntegrationTes
             "SELECT metadata ->> 'note' FROM state_spans WHERE tenant_id = @tenant AND id = @id",
             ("tenant", tenant.TenantId), ("id", id));
     }
-
-    private static DateTime? Nullable(NpgsqlDataReader reader, int ordinal) =>
-        reader.IsDBNull(ordinal) ? null : reader.GetDateTime(ordinal);
 }

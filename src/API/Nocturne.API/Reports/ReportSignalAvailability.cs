@@ -2,6 +2,8 @@ using System.ComponentModel.DataAnnotations;
 using Microsoft.EntityFrameworkCore;
 using Nocturne.API.Reports.Datasets;
 using Nocturne.API.Services.Analytics;
+using Nocturne.API.Services.Health;
+using Nocturne.Core.Contracts.Analytics;
 using Nocturne.Core.Contracts.Alerts;
 using Nocturne.Core.Contracts.Repositories;
 using Nocturne.Core.Models;
@@ -22,6 +24,7 @@ public sealed record CustomReportSignalAvailability(
     [property: Required] IReadOnlyList<CustomReportSignalPresence> Signals);
 
 /// <summary>One signal's availability.</summary>
+/// <param name="Signal">The id of the signal in the workspace.</param>
 /// <param name="State">
 /// <c>data</c>: one of its sources has a record in the range the caller can read. <c>none</c>: none has.
 /// <c>noAccess</c>: the caller holds the scopes of none of its cells, or of none of its sources, so nothing was read.
@@ -32,6 +35,7 @@ public sealed record CustomReportSignalPresence([property: Required] string Sign
 /// Records a signal draws. Its query reads one indexed row at most, under the caller's own context, so row level
 /// security decides what it sees.
 /// </summary>
+/// <param name="Id">A name for the source, unique among <see cref="ReportDataSources"/>.</param>
 /// <param name="Scopes">
 /// The read scopes a caller must hold for the source to be asked about: those its records are served under, as the
 /// datasets that draw it check them. A signal may draw a source its own cell does not need (insulin on board draws
@@ -87,10 +91,15 @@ internal static class ReportDataSources
         (db, _, from, to, _, ct) => db.UploaderSnapshots.AnyAsync(e => e.Timestamp >= from && e.Timestamp < to, ct));
 
     public static readonly ReportDataSource HeartRate = new("heartRates", [Scope.HeartRateRead],
-        (_, r, from, to, _, ct) => r.Heart.AnyObservedInAsync(from, to, ct));
+        async (_, r, from, to, _, ct) => await r.Heart.AnyObservedInAsync(
+            from, to, await r.HealthSources.HiddenAsync(HealthMetric.HeartRate, from, to, ct), ct));
 
     public static readonly ReportDataSource StepCount = new("stepCounts", [Scope.StepCountRead],
-        (_, r, from, to, _, ct) => r.Steps.AnyObservedInAsync(from, to, ct));
+        async (_, r, from, to, _, ct) => await r.Steps.AnyObservedInAsync(
+            from, to, await r.HealthSources.HiddenAsync(HealthMetric.Steps, from, to, ct), ct));
+
+    public static readonly ReportDataSource FluidIntake = new("fluidIntakes", [Scope.FoodRead],
+        (_, r, from, to, _, ct) => r.Fluids.AnyObservedInAsync(from, to, ct));
 
     public static readonly ReportDataSource SleepSession = new("sleepSessions", [Scope.SleepRead],
         (_, r, from, to, _, ct) => r.Sleep.AnySessionOverlappingAsync(from, to, ct));
@@ -169,9 +178,12 @@ internal static class ReportDataSources
                 .AnyAsync(ct);
         });
 
-    /// <summary>The sensor readings a report reads: the canonical stream's, as <see cref="Datasets.ReportRunCache.GlucoseAsync"/> asks for them.</summary>
+    /// <summary>
+    /// The trusted readings of the canonical stream. Time under a data exclusion span still counts:
+    /// the chart draws those readings, so a signal over them has data.
+    /// </summary>
     private static IQueryable<SensorGlucoseEntity> Canonical(NocturneDbContext db) =>
-        db.SensorGlucose.ExcludeDuplicates().Where(e => !e.IsSecondaryStream).CountedInStatistics();
+        db.SensorGlucose.ExcludeDuplicates().Where(e => !e.IsSecondaryStream).Trusted();
 
     private static ReportDataSource DeviceEventsOf(string id, ReportDeviceEventGroup group)
     {
@@ -188,6 +200,7 @@ internal static class ReportDataSources
             db.StateSpans
                 .Where(e => names.Contains(e.Category))
                 .OverlapsWindow(e => e.StartTimestamp, e => e.EndTimestamp, from, to, OverlapEdges.BothExcluded)
+                .WhereCanRunAt(from, OverlapEdges.BothExcluded)
                 .AnyAsync(ct));
     }
 }
@@ -195,11 +208,13 @@ internal static class ReportDataSources
 /// <summary>Whether each workspace signal has data in a range, for the request's caller.</summary>
 public interface ICustomReportSignalAvailability
 {
+    /// <param name="hours">The length of the range, which ends now, in hours; brought within 1 and the longest range the workspace takes.</param>
     /// <param name="granted">
     /// The caller's read scopes: a signal none of whose cells they satisfy is not read, nor a source whose scopes they do
     /// not hold (<see cref="ReportDataSource.Scopes"/>).
     /// </param>
     /// <param name="historyClamped">The caller reads only the last 24 hours, so the range is cut to them as a run cuts it.</param>
+    /// <param name="cancellationToken">Stops the read.</param>
     Task<CustomReportSignalAvailability> ForRangeAsync(int hours, IReadOnlySet<string> granted, bool historyClamped, CancellationToken cancellationToken);
 }
 
@@ -213,7 +228,8 @@ internal sealed class ReportSignalAvailability(
     INocturneDbContextFactory contexts,
     ReportSourceRepositories repositories,
     TimeProvider time,
-    TenantClockResolver tenantClock) : ICustomReportSignalAvailability
+    TenantClockResolver tenantClock,
+    IDataOverviewService overview) : ICustomReportSignalAvailability
 {
     public const string Data = "data";
     public const string None = "none";
@@ -245,7 +261,23 @@ internal sealed class ReportSignalAvailability(
                 found[source] = await source.AnyInAsync(db, repositories, from, to, zone, cancellationToken);
         }
 
+        var estimated = false;
+        if (!historyClamped && permitted.Contains("eHbA1c"))
+        {
+            var zone = (await tenantClock.ResolveAsync(cancellationToken)).Zone;
+            if (zone is not null)
+            {
+                var first = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(from, zone));
+                var last = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(to.AddTicks(-1), zone));
+                for (var year = first.Year; year <= last.Year; year++)
+                {
+                    var timeline = await overview.GetEHbA1cTimelineAsync(year, null, cancellationToken);
+                    estimated |= timeline?.Points.Any(p => DateOnly.TryParseExact(p.Date, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var day) && day >= first && day <= last) == true;
+                }
+            }
+        }
         return new CustomReportSignalAvailability(hours, [.. ReportWorkspace.SignalTable.Select(s => new CustomReportSignalPresence(s.Id,
+            s.Id == "eHbA1c" && permitted.Contains(s.Id) ? estimated ? Data : None :
             asked[s.Id].Count == 0 ? NoAccess : asked[s.Id].Any(found.GetValueOrDefault) ? Data : None))]);
     }
 }
@@ -255,8 +287,10 @@ internal sealed class ReportSignalAvailability(
 /// context as the scope's reader, so row level security and the history clamp apply as they do to the shared context.
 /// </summary>
 internal sealed record ReportSourceRepositories(
+    IHealthSourceRule HealthSources,
     IHeartRateRepository Heart,
     IObservedHealthSeriesRepository<StepCount> Steps,
+    IObservedHealthSeriesRepository<FluidIntake> Fluids,
     IBodyWeightRepository Weight,
     ISleepSessionRepository Sleep,
     IDndWindowRepository Dnd,

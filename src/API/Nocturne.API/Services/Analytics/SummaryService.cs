@@ -3,6 +3,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
+using Nocturne.API.Services.Profiles;
+using Nocturne.API.Services.Profiles.Resolvers;
+using Nocturne.Core.Clinical.Treatments;
 using Nocturne.Core.Constants;
 using Nocturne.Core.Contracts.Analytics;
 using Nocturne.Core.Contracts.Legacy;
@@ -20,13 +23,14 @@ namespace Nocturne.API.Services.Analytics;
 /// computation to <see cref="IPropertiesService"/>.
 /// </summary>
 /// <seealso cref="ISummaryService"/>
-public class SummaryService : ISummaryService
+internal sealed class SummaryService : ISummaryService
 {
     private readonly IDDataService _ddataService;
     private readonly IPropertiesService _propertiesService;
     private readonly IIobCobReader _iobCobReader;
     private readonly IActiveProfileResolver _activeProfileResolver;
     private readonly ITherapySettingsRepository _therapySettingsRepository;
+    private readonly ProfileVersionCache _versions;
     private readonly IProfileProjectionService _profileProjection;
     private readonly TimeProvider _time;
     private readonly ILogger<SummaryService> _logger;
@@ -53,6 +57,7 @@ public class SummaryService : ISummaryService
         IIobCobReader iobCobReader,
         IActiveProfileResolver activeProfileResolver,
         ITherapySettingsRepository therapySettingsRepository,
+        ProfileVersionCache versions,
         IProfileProjectionService profileProjection,
         TimeProvider timeProvider,
         ILogger<SummaryService> logger
@@ -64,9 +69,19 @@ public class SummaryService : ISummaryService
         _iobCobReader = iobCobReader;
         _activeProfileResolver = activeProfileResolver;
         _therapySettingsRepository = therapySettingsRepository;
+        _versions = versions;
         _profileProjection = profileProjection;
         _logger = logger;
     }
+
+    /// <summary>
+    /// The readings and treatments the summary lists, and what the properties
+    /// <see cref="ConstructStateAsync"/> reads are built from.
+    /// </summary>
+    private static readonly DDataCollections Collections =
+        DDataCollections.Sgvs
+        | DDataCollections.Treatments
+        | PropertyDDataSources.For(["profile", "bwp", "cage", "sage", "iage", "bage", "upbat"]);
 
     /// <inheritdoc />
     public async Task<SummaryResponse> GetSummaryAsync(
@@ -74,40 +89,32 @@ public class SummaryService : ISummaryService
         CancellationToken cancellationToken = default
     )
     {
-        try
-        {
-            var currentTime = _time.GetUtcNow().ToUnixTimeMilliseconds();
-            var ddata = await _ddataService.GetDDataAsync(
-                currentTime,
-                DDataCollections.All,
-                cancellationToken
-            );
-            var sgvs = ProcessSgvs(ddata.Sgvs, hours);
-            var profileName = await _activeProfileResolver.GetProfileNameAsync(
-                currentTime,
-                cancellationToken
-            );
-            var profile = await ResolveActiveProfileAsync(profileName, cancellationToken);
-            var treatments = ProcessTreatments(ddata.Treatments, profile, hours);
-            var state = await ConstructStateAsync(
-                ddata,
-                await ReadIobCobAsync(cancellationToken),
-                cancellationToken
-            );
+        var currentTime = _time.GetUtcNow().ToUnixTimeMilliseconds();
+        var ddata = await _ddataService.GetDDataAsync(
+            currentTime,
+            Collections,
+            cancellationToken
+        );
+        var sgvs = ProcessSgvs(ddata.Sgvs, hours);
+        var profileName = await _activeProfileResolver.GetProfileNameAsync(
+            currentTime,
+            cancellationToken
+        );
+        var profile = await ResolveActiveProfileAsync(profileName, currentTime, cancellationToken);
+        var treatments = ProcessTreatments(ddata.Treatments, profile, hours);
+        var state = await ConstructStateAsync(
+            ddata,
+            await ReadIobCobAsync(cancellationToken),
+            cancellationToken
+        );
 
-            return new SummaryResponse
-            {
-                Sgvs = sgvs,
-                Treatments = treatments,
-                Profile = ToStoredEntry(profile),
-                State = state,
-            };
-        }
-        catch (Exception ex)
+        return new SummaryResponse
         {
-            _logger.LogError(ex, "Error getting summary data for {Hours} hours", hours);
-            throw;
-        }
+            Sgvs = sgvs,
+            Treatments = treatments,
+            Profile = ToStoredEntry(profile),
+            State = state,
+        };
     }
 
     /// <inheritdoc />
@@ -163,7 +170,7 @@ public class SummaryService : ISummaryService
                             Math.Round(treatment.TargetTop ?? 0, MidpointRounding.AwayFromZero),
                         TargetBottom = (int)
                             Math.Round(treatment.TargetBottom ?? 0, MidpointRounding.AwayFromZero),
-                        Duration = (int)((treatment.Duration ?? 0) * 60),
+                        Duration = (int)(treatment.LengthInMilliseconds / 1000),
                         Mills = treatment.Mills,
                     }
                 );
@@ -195,6 +202,7 @@ public class SummaryService : ISummaryService
         }
 
         result.Treatments = result.Treatments.OrderBy(t => t.Mills).ToList();
+        result.Targets = result.Targets.OrderBy(t => t.Mills).ToList();
 
         result.TempBasals = ProcessTempBasals(profileData, tempBasals, dataCap);
         return result;
@@ -214,18 +222,19 @@ public class SummaryService : ISummaryService
 
         var profileBasals = profileData.Basal;
         // NIGHTSCOUT-COMPAT: Nightscout reads only absolute here and reports a percent temp as 0 U/h, a
-        // suspension. A percent temp reports the rate it delivers, and one whose rate is unknown is
+        // suspension. A percent temp reports the rate it delivers, and any temp whose rate is unknown is
         // left out so the profile basal shows through.
+        var unknownTemps = new UnknownTempBasals(tempBasals.Where(temp => (temp.Absolute ?? temp.DeliveredRate) is null));
         var temps = tempBasals
-            .Where(temp => temp.Percent is null || (temp.Absolute ?? temp.DeliveredRate) is not null)
+            .Where(temp => (temp.Absolute ?? temp.DeliveredRate) is not null)
             .Select(temp => new SummaryTempBasal
             {
                 Start =
                     UploaderTimestamp.TryParse(temp.Created_at, out var createdAt)
                         ? createdAt.ToUnixTimeMilliseconds()
                         : temp.Mills,
-                Duration = temp.Duration.HasValue ? (int)(temp.Duration.Value * 60 * 1000) : 0,
-                Absolute = temp.Absolute ?? temp.DeliveredRate ?? 0,
+                Duration = (int)(unknownTemps.MinutesOf(temp) * 60 * 1000),
+                Absolute = (temp.Absolute ?? temp.DeliveredRate)!.Value,
             })
             .ToList();
 
@@ -301,11 +310,8 @@ public class SummaryService : ISummaryService
     {
         try
         {
-            return await _iobCobReader.ReadTotalAsync(
-                _time.GetUtcNow().ToUnixTimeMilliseconds(),
-                live: true,
-                cancellationToken
-            );
+            return await _iobCobReader.ReadFreshTotalAsync(
+                _time.GetUtcNow().ToUnixTimeMilliseconds(), cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -329,74 +335,66 @@ public class SummaryService : ISummaryService
         CancellationToken cancellationToken
     )
     {
-        try
+        var properties = await _propertiesService.GetAllPropertiesAsync(
+            ddata,
+            reading,
+            cancellationToken
+        );
+
+        var state = new SummaryState();
+
+        // Nightscout's summary uses Math.round, not the display's toFixed: 0.015 is 0.02 here and "0.01" there.
+        if (reading is { HasIob: true, Iob.Iob: { } iob })
+            state.Iob = Math.Floor(iob * 100 + 0.5) / 100;
+        if (reading?.Cob is { } cob && (reading.HasCob || (properties.ContainsKey("profile") && HasTreatments(reading.Inputs))))
+            state.Cob = (int)Math.Floor(cob.Cob + 0.5);
+
+        // Extract BWP (Bolus Wizard Preview)
+        if (
+            properties.TryGetValue("bwp", out var bwpObj)
+            && bwpObj is Dictionary<string, object> bwpDict
+        )
         {
-            var properties = await _propertiesService.GetAllPropertiesAsync(
-                ddata,
-                reading,
-                cancellationToken
-            );
-
-            var state = new SummaryState();
-
-            // Nightscout's summary uses Math.round, not the display's toFixed: 0.015 is 0.02 here and "0.01" there.
-            if (reading is { HasIob: true, Iob.Iob: { } iob })
-                state.Iob = Math.Floor(iob * 100 + 0.5) / 100;
-            if (reading?.Cob is { } cob && (reading.HasCob || (properties.ContainsKey("profile") && HasTreatments(reading.Inputs))))
-                state.Cob = (int)Math.Floor(cob.Cob + 0.5);
-
-            // Extract BWP (Bolus Wizard Preview)
             if (
-                properties.TryGetValue("bwp", out var bwpObj)
-                && bwpObj is Dictionary<string, object> bwpDict
+                bwpDict.TryGetValue("bolusEstimate", out var bwpValue)
+                && SourceNumber.Of(bwpValue) is { } bwp
             )
             {
-                if (
-                    bwpDict.TryGetValue("bolusEstimate", out var bwpValue)
-                    && double.TryParse(bwpValue?.ToString(), out var bwp)
-                )
-                {
-                    state.Bwp = Math.Floor(bwp * 100 + 0.5) / 100;
-                }
+                state.Bwp = Math.Floor(bwp * 100 + 0.5) / 100;
             }
+        }
 
-            // Extract device ages
-            ExtractDeviceAge(properties, "cage", "age", value => state.Cage = value);
-            ExtractDeviceAge(properties, "sage", "age", value => state.Sage = value);
-            ExtractDeviceAge(properties, "iage", "age", value => state.Iage = value);
-            ExtractDeviceAge(properties, "bage", "age", value => state.Bage = value);
-            ExtractDeviceAge(properties, "calib", "age", value => state.CalibAge = value);
+        // Extract device ages
+        ExtractDeviceAge(properties, "cage", "age", value => state.Cage = value);
+        ExtractDeviceAge(properties, "sage", "age", value => state.Sage = value);
+        ExtractDeviceAge(properties, "iage", "age", value => state.Iage = value);
+        ExtractDeviceAge(properties, "bage", "age", value => state.Bage = value);
+        ExtractDeviceAge(properties, "calib", "age", value => state.CalibAge = value);
 
-            // Calculate sensor expiration time (typical sensor life is 10-14 days, using 10 days = 240 hours)
-            if (state.Sage.HasValue)
-            {
-                const int sensorLifeHours = 240; // 10 days in hours
-                var expiresIn = sensorLifeHours - state.Sage.Value;
-                state.SensorExpiresIn = expiresIn > 0 ? expiresIn : 0;
-            }
+        // Calculate sensor expiration time (typical sensor life is 10-14 days, using 10 days = 240 hours)
+        if (state.Sage.HasValue)
+        {
+            const int sensorLifeHours = 240; // 10 days in hours
+            var expiresIn = sensorLifeHours - state.Sage.Value;
+            state.SensorExpiresIn = Math.Max(0, expiresIn);
+        }
 
-            // Extract battery level
+        // Extract battery level
+        if (
+            properties.TryGetValue("upbat", out var upbatObj)
+            && upbatObj is Dictionary<string, object> upbatDict
+        )
+        {
             if (
-                properties.TryGetValue("upbat", out var upbatObj)
-                && upbatObj is Dictionary<string, object> upbatDict
+                upbatDict.TryGetValue("level", out var batteryValue)
+                && int.TryParse(batteryValue?.ToString(), out var battery)
             )
             {
-                if (
-                    upbatDict.TryGetValue("level", out var batteryValue)
-                    && int.TryParse(batteryValue?.ToString(), out var battery)
-                )
-                {
-                    state.Battery = battery;
-                }
+                state.Battery = battery;
             }
+        }
 
-            return state;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error constructing summary state");
-            throw;
-        }
+        return state;
     }
 
     /// <inheritdoc />
@@ -506,35 +504,25 @@ public class SummaryService : ISummaryService
     }
 
     /// <summary>
-    /// The store entry read now (<see cref="IActiveProfileResolver.GetProfileNameAsync"/>), or the
-    /// <see cref="Nocturne.Core.Models.V4.TherapySettings.IsDefault"/> row's when that store has no entry.
-    /// Entries are assembled from their rows, not read out of the newest projected documents, which
-    /// Profile Switch snapshots can crowd out.
+    /// The version in force now of the store entry read (<see cref="IActiveProfileResolver.GetProfileNameAsync"/>), or
+    /// null when it is not stored: the entry of another profile is not the one the calculations read. Entries are
+    /// assembled from their rows, not read out of the newest projected documents, which Profile Switch
+    /// snapshots can crowd out.
     /// </summary>
     private async Task<ProfileData?> ResolveActiveProfileAsync(
         string profileName,
+        long currentTime,
         CancellationToken cancellationToken
     )
     {
-        var row = (
-            await _therapySettingsRepository.GetByProfileNameAsync(profileName, cancellationToken)
-        ).FirstOrDefault();
-        if (await EntryOfAsync(row, cancellationToken) is { } entry)
-            return entry;
-
-        var defaults = await _therapySettingsRepository.GetDefaultsAsync(cancellationToken);
-        return await EntryOfAsync(defaults.FirstOrDefault(), cancellationToken);
-    }
-
-    private async Task<ProfileData?> EntryOfAsync(
-        Nocturne.Core.Models.V4.TherapySettings? row,
-        CancellationToken cancellationToken
-    )
-    {
+        var row = await _versions.GetActiveAtAsync(
+            _therapySettingsRepository, profileName, currentTime.ToUtcDateTime(), cancellationToken);
         if (row is null)
             return null;
 
-        var document = await _profileProjection.GetProfileByIdAsync(row.Id.ToString(), cancellationToken);
+        // As stored: only a store is read, so the remote-control registration a read lays over the newest
+        // document, and the ranking of every document that finds it, are not needed.
+        var document = await _profileProjection.GetStoredProfileByIdAsync(row.Id.ToString(), cancellationToken);
         return document?.Store.GetValueOrDefault(row.ProfileName);
     }
 

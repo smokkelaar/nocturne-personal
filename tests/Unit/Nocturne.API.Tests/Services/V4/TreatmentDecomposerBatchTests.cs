@@ -7,6 +7,7 @@ using Nocturne.API.Services.V4;
 using Nocturne.API.Tests.TestDoubles;
 using Microsoft.EntityFrameworkCore;
 using Nocturne.API.Services.Treatments;
+using Nocturne.Core.Contracts.Events;
 using Nocturne.Core.Contracts.Repositories;
 using Nocturne.Core.Contracts.Infrastructure;
 using Nocturne.Core.Contracts.Devices;
@@ -53,6 +54,9 @@ public class TreatmentDecomposerBatchTests : IDisposable
 
         _bolusRepoMock = new Mock<IBolusRepository>();
         _carbRepoMock = new Mock<ICarbIntakeRepository>();
+        _carbRepoMock
+            .Setup(x => x.GetReplacedFoodLogsAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<string, ReplacedFoodLog>());
         _bgCheckRepoMock = new Mock<IBGCheckRepository>();
         _noteRepoMock = new Mock<INoteRepository>();
         _bolusCalcRepoMock = new Mock<IBolusCalculationRepository>();
@@ -100,8 +104,8 @@ public class TreatmentDecomposerBatchTests : IDisposable
 
         // StateSpanService returns a new StateSpan
         _stateSpanServiceMock
-            .Setup(x => x.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((StateSpan span, CancellationToken _) => span);
+            .Setup(x => x.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((StateSpan span, WriteOrigin _, CancellationToken _) => span);
 
         // UpdateAsync returns the input bolus (for linking pass)
         _bolusRepoMock
@@ -324,6 +328,7 @@ public class TreatmentDecomposerBatchTests : IDisposable
         _stateSpanServiceMock.Verify(
             x => x.UpsertStateSpanAsync(
                 It.Is<StateSpan>(s => s.Category == StateSpanCategory.TemporaryTarget),
+                It.IsAny<WriteOrigin>(),
                 It.IsAny<CancellationToken>()),
             Times.Once);
 
@@ -576,7 +581,7 @@ public class TreatmentDecomposerBatchTests : IDisposable
         result.CreatedRecords.OfType<V4Models.ProfileActivation>().Should().ContainSingle()
             .Which.LegacyId.Should().Be("ps-1");
         _stateSpanServiceMock.Verify(
-            x => x.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<CancellationToken>()),
+            x => x.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()),
             Times.Never);
 
         _tempBasalRepoMock.Verify(
@@ -764,7 +769,7 @@ public class TreatmentDecomposerBatchTests : IDisposable
         decomposition.Rejected.Keys.Should().Equal(0);
         decomposition.StoredRecords.OfType<V4Models.DeviceEvent>().Select(e => e.LegacyId).Should().Equal("site");
         _stateSpanServiceMock.Verify(
-            s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<CancellationToken>()), Times.Never);
+            s => s.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     /// <summary>
@@ -796,6 +801,224 @@ public class TreatmentDecomposerBatchTests : IDisposable
     }
 
     /// <summary>
+    /// Carbs re-sent under a legacy id whose group holds no bolus under it are not the meal's half, so they are
+    /// stored under their own id rather than onto the group's carbs.
+    /// </summary>
+    [Fact]
+    public async Task DecomposeBatchAsync_CarbsResentUnderANoteWhoseGroupHoldsOtherCarbs_KeepTheirOwnId()
+    {
+        var group = Guid.CreateVersion7();
+        _noteRepoMock
+            .Setup(r => r.GetByLegacyIdsAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new V4Models.Note { Id = Guid.CreateVersion7(), LegacyId = "note-then-carbs", CorrelationId = group, Text = "a note" }]);
+        _carbRepoMock
+            .Setup(r => r.GetGroupCarbsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new StoredCarbIntake(
+                new V4Models.CarbIntake { Id = Guid.CreateVersion7(), LegacyId = "other-carbs", CorrelationId = group, Carbs = 40 },
+                Hidden: false)]);
+        var decomposition = new TreatmentDecomposition();
+
+        await _decomposer.DecomposeBatchAsync(
+        [
+            new Treatment { Id = "note-then-carbs", EventType = "Carb Correction", Carbs = 25, Mills = 1_790_000_000_000 },
+        ], WriteOrigin.Live, default, decomposition);
+
+        decomposition.StoredRecords.OfType<V4Models.CarbIntake>().Select(c => c.LegacyId).Should().Equal("note-then-carbs");
+    }
+
+    /// <summary>
+    /// A meal re-sent onto the carbs the caller's history clamp hides answers the half the repository wrote,
+    /// under the writer's legacy id, among the updated records. The repository's <c>Hidden</c> flag drives that
+    /// branch, not the clamp, so the run is unclamped.
+    /// </summary>
+    [Fact]
+    public async Task DecomposeBatchAsync_AMealResentOntoHiddenCarbs_AnswersTheWrittenHalfAsUpdated()
+    {
+        var group = Guid.CreateVersion7();
+        var hidden = new V4Models.CarbIntake { Id = Guid.CreateVersion7(), LegacyId = "meal-carbs", CorrelationId = group, Carbs = 40 };
+        _bolusRepoMock
+            .Setup(r => r.GetByLegacyIdsAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new V4Models.Bolus { Id = Guid.CreateVersion7(), LegacyId = "meal-insulin", CorrelationId = group, Insulin = 3 }]);
+        _carbRepoMock
+            .Setup(r => r.GetGroupCarbsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new StoredCarbIntake(hidden, Hidden: true)]);
+        _carbRepoMock
+            .Setup(r => r.UpdateMealHalvesAsync(
+                It.IsAny<IReadOnlyList<(Guid Id, V4Models.CarbIntake Sent)>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<(Guid Id, V4Models.CarbIntake Sent)> halves, WriteOrigin _, CancellationToken _) =>
+            {
+                var written = halves.Select(h => new V4Models.CarbIntake
+                {
+                    Id = h.Id,
+                    LegacyId = h.Sent.LegacyId,
+                    CorrelationId = group,
+                    Carbs = h.Sent.Carbs,
+                }).ToList();
+                return new BulkWrite<V4Models.CarbIntake>(written, 0) { Updated = written };
+            });
+        var decomposition = new TreatmentDecomposition();
+
+        await _decomposer.DecomposeBatchAsync(
+        [
+            new Treatment { Id = "meal-insulin", EventType = "Meal Bolus", Insulin = 3, Carbs = 45, Mills = 1_790_000_000_000 },
+        ], WriteOrigin.Live, default, decomposition);
+
+        decomposition.UpdatedRecords.OfType<V4Models.CarbIntake>()
+            .Select(c => (c.Id, c.LegacyId, c.Carbs))
+            .Should().Equal((hidden.Id, "meal-insulin", 45d));
+    }
+
+    public enum MealCarbsStored
+    {
+        /// <summary>Under an id of their own, before the window of the caller's clamp.</summary>
+        Hidden,
+
+        /// <summary>Under no legacy id, by the writer of the bolus.</summary>
+        Unkeyed,
+
+        UnkeyedOfAnotherWriter,
+    }
+
+    [Theory]
+    [InlineData(MealCarbsStored.Hidden)]
+    [InlineData(MealCarbsStored.Unkeyed)]
+    [InlineData(MealCarbsStored.UnkeyedOfAnotherWriter)]
+    public async Task DecomposeBatchAsync_AStoredMealsCarbsRefused_RejectsItsOwnTreatmentWhole(MealCarbsStored carbs)
+    {
+        var writes = StoredMeals(carbs, refusal: Refusal);
+        var decomposition = new TreatmentDecomposition();
+
+        await _decomposer.DecomposeBatchAsync(ResentMeals(), WriteOrigin.Live, default, decomposition);
+
+        decomposition.Rejected.Keys.Should().Equal(1);
+        decomposition.StoredRecords.OfType<V4Models.Bolus>().Select(b => b.LegacyId).Should().Equal("meal-0", "meal-2");
+        decomposition.StoredRecords.OfType<V4Models.CarbIntake>().Select(c => c.CorrelationId)
+            .Should().Equal(decomposition.StoredRecords.OfType<V4Models.Bolus>().Select(b => b.CorrelationId));
+        decomposition.StoredRecords.OfType<V4Models.CarbIntake>().Select(c => c.LegacyId)
+            .Should().Equal(carbs == MealCarbsStored.UnkeyedOfAnotherWriter ? [null, null] : ["meal-0", "meal-2"]);
+        decomposition.Of(1).StoredRecords.Should().BeEmpty();
+        string[] expected = carbs != MealCarbsStored.Unkeyed ? ["meal-0,meal-1,meal-2", "meal-0", "meal-1", "meal-2"] : ["meal-0", "meal-1", "meal-2"];
+        writes.Should().Equal(expected);
+    }
+
+    [Theory]
+    [InlineData(MealCarbsStored.Hidden)]
+    [InlineData(MealCarbsStored.Unkeyed)]
+    [InlineData(MealCarbsStored.UnkeyedOfAnotherWriter)]
+    public async Task DecomposeBatchAsync_StoredMealsCarbsAccepted_AreWrittenWithNoFurtherWrite(MealCarbsStored carbs)
+    {
+        var writes = StoredMeals(carbs, refusal: null);
+        var decomposition = new TreatmentDecomposition();
+
+        await _decomposer.DecomposeBatchAsync(ResentMeals(), WriteOrigin.Live, default, decomposition);
+
+        decomposition.Rejected.Should().BeEmpty();
+        string[] expected = carbs != MealCarbsStored.Unkeyed ? ["meal-0,meal-1,meal-2"] : ["meal-0", "meal-1", "meal-2"];
+        writes.Should().Equal(expected);
+    }
+
+    [Theory]
+    [InlineData(MealCarbsStored.Hidden)]
+    [InlineData(MealCarbsStored.Unkeyed)]
+    [InlineData(MealCarbsStored.UnkeyedOfAnotherWriter)]
+    public async Task DecomposeBatchAsync_AStoreFailureOnAStoredMealsCarbs_StopsTheBatch(MealCarbsStored carbs)
+    {
+        StoredMeals(carbs, refusal: () => new DbUpdateException(
+            "deadlock", new PostgresException("deadlock detected", "ERROR", "ERROR", PostgresErrorCodes.DeadlockDetected)));
+        var decomposition = new TreatmentDecomposition();
+
+        var act = () => _decomposer.DecomposeBatchAsync(ResentMeals(), WriteOrigin.Live, default, decomposition);
+
+        await act.Should().ThrowAsync<DbUpdateException>();
+        decomposition.Rejected.Should().BeEmpty();
+        decomposition.StoredRecords.OfType<V4Models.Bolus>().Should().BeEmpty();
+    }
+
+    private static List<Treatment> ResentMeals() =>
+        [.. Enumerable.Range(0, 3).Select(i => new Treatment
+        {
+            Id = $"meal-{i}", EventType = "Meal Bolus", Insulin = 3, Carbs = 45, Mills = 1_790_000_000_000 + i * 3_600_000L,
+        })];
+
+    /// <summary>
+    /// Stores <see cref="ResentMeals"/> with their carbs as <paramref name="carbs"/> says, and fails a
+    /// write by row id of the carbs of <c>meal-1</c> with <paramref name="refusal"/> when it is given.
+    /// </summary>
+    /// <returns>The meals of each such write, as it is made.</returns>
+    private List<string> StoredMeals(MealCarbsStored carbs, Func<DbUpdateException>? refusal)
+    {
+        var hidden = carbs == MealCarbsStored.Hidden;
+        Guid? writer = carbs == MealCarbsStored.UnkeyedOfAnotherWriter ? Guid.CreateVersion7() : null;
+        var groups = Enumerable.Range(0, 3).Select(_ => Guid.CreateVersion7()).ToList();
+        _bolusRepoMock
+            .Setup(r => r.GetByLegacyIdsAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([.. groups.Select((group, i) => new V4Models.Bolus
+            {
+                Id = Guid.CreateVersion7(), LegacyId = $"meal-{i}", CorrelationId = group, Insulin = 3,
+            })]);
+        _carbRepoMock
+            .Setup(r => r.GetGroupCarbsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([.. groups.Select((group, i) => new StoredCarbIntake(
+                new V4Models.CarbIntake
+                {
+                    Id = Guid.CreateVersion7(), LegacyId = hidden ? $"carbs-{i}" : null, CorrelationId = group, Carbs = 40,
+                },
+                hidden, writer))]);
+        _bolusRepoMock
+            .Setup(r => r.GetGroupBolusesAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([.. groups.Select((group, i) => new StoredGroupBolus(Guid.CreateVersion7(), group, $"meal-{i}", null, null))]);
+
+        var writes = new List<string>();
+        void Write(IEnumerable<V4Models.CarbIntake> meals)
+        {
+            var ids = meals.Select(m => $"meal-{groups.IndexOf(m.CorrelationId!.Value)}").ToList();
+            writes.Add(string.Join(",", ids));
+            if (refusal is not null && ids.Contains("meal-1"))
+                throw refusal();
+        }
+
+        _carbRepoMock
+            .Setup(r => r.UpdateMealHalvesAsync(
+                It.IsAny<IReadOnlyList<(Guid Id, V4Models.CarbIntake Sent)>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<(Guid Id, V4Models.CarbIntake Sent)> halves, WriteOrigin _, CancellationToken _) =>
+            {
+                List<V4Models.CarbIntake> sent = [.. halves.Select(h => h.Sent)];
+                Write(sent);
+                return new BulkWrite<V4Models.CarbIntake>(sent, 0) { Updated = sent };
+            });
+        _carbRepoMock
+            .Setup(r => r.UpdateAsync(
+                It.IsAny<Guid>(), It.IsAny<V4Models.CarbIntake>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid _, V4Models.CarbIntake meal, WriteOrigin _, CancellationToken _) =>
+            {
+                Write([meal]);
+                return meal;
+            });
+        return writes;
+    }
+
+    /// <summary>A re-sent treatment whose stored rows hold different correlation ids takes its bolus's.</summary>
+    [Fact]
+    public async Task DecomposeBatchAsync_AStoredGroupWhoseRowsHoldDifferentIds_GivesTheResendItsBolussId()
+    {
+        var bolusGroup = Guid.CreateVersion7();
+        _bolusRepoMock
+            .Setup(r => r.GetByLegacyIdsAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new V4Models.Bolus { Id = Guid.CreateVersion7(), LegacyId = "meal-forked", CorrelationId = bolusGroup, Insulin = 3 }]);
+        _carbRepoMock
+            .Setup(r => r.GetByLegacyIdsAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new V4Models.CarbIntake { Id = Guid.CreateVersion7(), LegacyId = "meal-forked", CorrelationId = Guid.CreateVersion7(), Carbs = 30 }]);
+        var decomposition = new TreatmentDecomposition();
+
+        await _decomposer.DecomposeBatchAsync(
+        [
+            new Treatment { Id = "meal-forked", EventType = "Meal Bolus", Insulin = 3, Carbs = 30, Mills = 1_790_000_000_000 },
+        ], WriteOrigin.Live, default, decomposition);
+
+        decomposition.Groups.Should().Equal(bolusGroup);
+    }
+
+    /// <summary>
     /// A span refused in the bulk write sends the spans one at a time; a failure that ends the batch
     /// part way through them keeps the spans written before it, so the batch stops at the treatment
     /// whose span failed.
@@ -804,8 +1027,8 @@ public class TreatmentDecomposerBatchTests : IDisposable
     public async Task DecomposeBatchAsync_AFailureWhileWritingSpansOneAtATime_KeepsTheSpansWrittenBeforeIt()
     {
         _stateSpanServiceMock
-            .Setup(s => s.UpsertStateSpansAsync(It.IsAny<IReadOnlyList<StateSpan>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((IReadOnlyList<StateSpan> spans, CancellationToken _) => spans switch
+            .Setup(s => s.UpsertStateSpansAsync(It.IsAny<IReadOnlyList<StateSpan>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<StateSpan> spans, WriteOrigin _, CancellationToken _) => spans switch
             {
                 [{ OriginalId: "target-1" } span] => (IReadOnlyList<StateSpanUpsert>)[new StateSpanUpsert(span, UpsertOutcome.Created)],
                 [{ OriginalId: "target-2" }] => throw new TimeoutException(),
@@ -932,10 +1155,11 @@ public class TreatmentDecomposerBatchTests : IDisposable
     [Fact]
     public async Task DecomposeBatchAsync_WritesNothingForAWriteBackEcho()
     {
+        using var pull = NightscoutPull.Begin();
         const string legacyId = "loop-sync-3a7c";
         _bolusRepoMock
             .Setup(x => x.GetHeldLegacyIdsAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new HashSet<string> { legacyId });
+            .ReturnsAsync(new HeldLegacyIds(new HashSet<string> { legacyId }, new HashSet<string>()));
         _bolusRepoMock
             .Setup(x => x.GetLegacyIdsWriteBackMaySendAsync(
                 It.IsAny<IReadOnlyCollection<string>>(), "nightscout-connector", It.IsAny<CancellationToken>()))
@@ -974,11 +1198,12 @@ public class TreatmentDecomposerBatchTests : IDisposable
     [InlineData(4.0, true)]
     public async Task DecomposeBatchAsync_WritesNothingForTheCopyWriteBackSentOrForAChangedSplitHalf(double insulin, bool split)
     {
+        using var pull = NightscoutPull.Begin();
         const string legacyId = "loop-sync-3a7c";
         var sent = PulledBolus("66f0a1b2c3d4e0f6a7b8c9d0", legacyId);
         _bolusRepoMock
             .Setup(x => x.GetHeldLegacyIdsAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new HashSet<string> { legacyId });
+            .ReturnsAsync(new HeldLegacyIds(new HashSet<string> { legacyId }, new HashSet<string>()));
         _bolusRepoMock
             .Setup(x => x.GetLegacyIdsWriteBackMaySendAsync(
                 It.IsAny<IReadOnlyCollection<string>>(), "nightscout-connector", It.IsAny<CancellationToken>()))
@@ -1009,12 +1234,13 @@ public class TreatmentDecomposerBatchTests : IDisposable
     [InlineData(4.0, true, false)]
     public async Task DecomposeBatchAsync_ReadsEachDocumentOfASendUnderWayAsAnEcho(double insulin, bool sendingSplit, bool applied)
     {
+        using var pull = NightscoutPull.Begin();
         const string legacyId = "loop-sync-3a7c";
         var sent = PulledBolus("66f0a1b2c3d4e0f6a7b8c9d0", legacyId);
         var sending = PulledBolus("66f0a1b2c3d4e0f6a7b8c9d0", legacyId, 3.0);
         _bolusRepoMock
             .Setup(x => x.GetHeldLegacyIdsAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new HashSet<string> { legacyId });
+            .ReturnsAsync(new HeldLegacyIds(new HashSet<string> { legacyId }, new HashSet<string>()));
         _bolusRepoMock
             .Setup(x => x.GetLegacyIdsWriteBackMaySendAsync(
                 It.IsAny<IReadOnlyCollection<string>>(), "nightscout-connector", It.IsAny<CancellationToken>()))
@@ -1043,11 +1269,12 @@ public class TreatmentDecomposerBatchTests : IDisposable
     [Fact]
     public async Task DecomposeBatchAsync_AppliesAnUpstreamEdit_WhenOnlyATombstoneHoldsAnOlderFingerprint()
     {
+        using var pull = NightscoutPull.Begin();
         const string legacyId = "loop-sync-3a7c";
         var sent = PulledBolus("66f0a1b2c3d4e0f6a7b8c9d0", legacyId);
         _bolusRepoMock
             .Setup(x => x.GetHeldLegacyIdsAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new HashSet<string> { legacyId });
+            .ReturnsAsync(new HeldLegacyIds(new HashSet<string> { legacyId }, new HashSet<string>()));
         _bolusRepoMock
             .Setup(x => x.GetLegacyIdsWriteBackMaySendAsync(
                 It.IsAny<IReadOnlyCollection<string>>(), "nightscout-connector", It.IsAny<CancellationToken>()))
@@ -1067,54 +1294,89 @@ public class TreatmentDecomposerBatchTests : IDisposable
         await _decomposer.DecomposeBatchAsync([edited], WriteOrigin.Live);
 
         written.Should().ContainSingle().Which.Insulin.Should().Be(4.0);
-        _keys.Sent.Should().ContainSingle().Which.Should().BeEquivalentTo(
-            new WriteBackSentRecord(legacyId, null, [WriteBackFingerprint.Of(edited)]));
+        _keys.Applied.Should().ContainSingle().Which.Should().BeEquivalentTo(
+            new WriteBackSentRecord(legacyId, null, [WriteBackFingerprint.Of(edited)], RecordAccepted: true));
     }
 
-    /// <summary>The real keys, recording what is stamped as sent instead of writing it.</summary>
-    private sealed class SentRecordingKeys(IDecomposedTreatmentKeys keys) : IDecomposedTreatmentKeys
+    /// <summary>Recorded as applied, it would be taken for an echo on the next pull, and the new dose would never be stored.</summary>
+    [Fact]
+    public async Task DecomposeBatchAsync_AnUpstreamEditTheStoreRefuses_IsNotRecordedAsApplied()
     {
-        public List<WriteBackSentRecord> Sent { get; } = [];
+        using var pull = NightscoutPull.Begin();
+        string[] legacyIds = ["loop-sync-3a7c", "loop-sync-5b8d"];
+        _bolusRepoMock
+            .Setup(x => x.GetHeldLegacyIdsAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HeldLegacyIds(legacyIds.ToHashSet(), new HashSet<string>()));
+        _bolusRepoMock
+            .Setup(x => x.GetLegacyIdsWriteBackMaySendAsync(
+                It.IsAny<IReadOnlyCollection<string>>(), "nightscout-connector", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([.. legacyIds.Select(id => new WriteBackSendable(
+                id, "aaps", WriteBackFingerprint.Of(PulledBolus("66f0a1b2c3d4e0f6a7b8c9d0", id))))]);
+        RefuseWhere<V4Models.Bolus>(_bolusRepoMock, b => b.LegacyId == legacyIds[0]);
 
-        public Task RecordSentAsync(IReadOnlyList<WriteBackSentRecord> records, CancellationToken ct = default)
+        var result = await _decomposer.DecomposeBatchAsync(
+            [
+                PulledBolus("66f0a1b2c3d4e0f6a7b8c9d1", legacyIds[0], 3.0),
+                PulledBolus("66f0a1b2c3d4e0f6a7b8c9d2", legacyIds[1], 4.0),
+            ], WriteOrigin.Live);
+
+        result.Rejected.Keys.Should().Equal(0);
+        _keys.Applied.Select(a => a.LegacyId).Should().Equal(legacyIds[1]);
+    }
+
+    /// <summary>
+    /// A pump suspend that is an upstream edit of a record write-back sent opens its suspension span under the
+    /// record's owner, as the device event beside it is stored.
+    /// </summary>
+    [Fact]
+    public async Task DecomposeBatchAsync_AnUpstreamEditOfAPumpSuspend_OpensItsSpanUnderTheOwner()
+    {
+        using var pull = NightscoutPull.Begin();
+        const string legacyId = "suspend-sync-3a7c";
+        var sent = PulledSuspend("66f0a1b2c3d4e0f6a7b8c9d0", legacyId, "sent");
+        _deviceEventRepoMock
+            .Setup(x => x.GetHeldLegacyIdsAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new HeldLegacyIds(new HashSet<string> { legacyId }, new HashSet<string>()));
+        _deviceEventRepoMock
+            .Setup(x => x.GetLegacyIdsWriteBackMaySendAsync(
+                It.IsAny<IReadOnlyCollection<string>>(), "nightscout-connector", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new WriteBackSendable(legacyId, "aaps", WriteBackFingerprint.Of(sent))]);
+        _deviceEventRepoMock
+            .Setup(x => x.GetKeyedTimelineAsync(
+                It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<IReadOnlyCollection<DeviceEventType>>(),
+                It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        List<StateSpan> spans = [];
+        _stateSpanServiceMock
+            .Setup(x => x.UpsertStateSpanAsync(It.IsAny<StateSpan>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .Callback((StateSpan span, WriteOrigin _, CancellationToken _) => spans.Add(span))
+            .ReturnsAsync((StateSpan span, WriteOrigin _, CancellationToken _) => span);
+
+        await _decomposer.DecomposeBatchAsync([PulledSuspend("66f0a1b2c3d4e0f6a7b8c9d1", legacyId, "edited")], WriteOrigin.Live);
+
+        spans.Should().ContainSingle().Which.Source.Should().Be("aaps");
+    }
+
+    private static Treatment PulledSuspend(string id, string identifier, string notes) => new()
+    {
+        Id = id,
+        UpstreamIdentifier = identifier,
+        EventType = "Pump Suspend",
+        Notes = notes,
+        Mills = 1700000000000,
+        DataSource = "nightscout-connector",
+    };
+
+    /// <summary>The real keys, recording what is stamped as an applied upstream edit instead of writing it.</summary>
+    private sealed class SentRecordingKeys(IDecomposedTreatmentKeys keys) : DelegatingDecomposedTreatmentKeys(keys)
+    {
+        public List<WriteBackSentRecord> Applied { get; } = [];
+
+        public override Task RecordAppliedAsync(IReadOnlyList<WriteBackSentRecord> records, CancellationToken ct = default)
         {
-            Sent.AddRange(records);
+            Applied.AddRange(records);
             return Task.CompletedTask;
         }
-
-        public Task RecordSendingAsync(IReadOnlyList<WriteBackSentRecord> records, CancellationToken ct = default)
-            => keys.RecordSendingAsync(records, ct);
-
-        public Task<IReadOnlySet<string>> GetSentUpstreamAsync(IReadOnlyCollection<string> legacyIds, CancellationToken ct = default)
-            => keys.GetSentUpstreamAsync(legacyIds, ct);
-
-        public Task<IReadOnlySet<Guid>> GetSentRowsAsync(IReadOnlyCollection<Guid> rowIds, CancellationToken ct = default)
-            => keys.GetSentRowsAsync(rowIds, ct);
-
-        public Task<HeldLegacyIds> GetHeldLegacyIdsAsync(IReadOnlyCollection<string> legacyIds, CancellationToken ct = default)
-            => keys.GetHeldLegacyIdsAsync(legacyIds, ct);
-
-        public Task<IReadOnlySet<string>> GetDeletedLegacyIdsAsync(IReadOnlyCollection<string> legacyIds, CancellationToken ct = default)
-            => keys.GetDeletedLegacyIdsAsync(legacyIds, ct);
-
-        public Task<IReadOnlyList<string>> GetLiveInvalidLegacyIdsAsync(CancellationToken ct = default)
-            => keys.GetLiveInvalidLegacyIdsAsync(ct);
-
-        public Task StoreDeletedAsync(
-            IReadOnlyCollection<V4Models.IV4Record> records, IReadOnlyCollection<StateSpan> spans, CancellationToken ct = default)
-            => keys.StoreDeletedAsync(records, spans, ct);
-
-        public Task<ClientIdRekey> RekeyClientIdsAsync(
-            string source, IReadOnlyList<ClientIdEquivalent> equivalents, CancellationToken ct = default)
-            => keys.RekeyClientIdsAsync(source, equivalents, ct);
-
-        public Task<IReadOnlyDictionary<string, IReadOnlyList<StoredFingerprint>>> GetFingerprintsFromSourceAsync(
-            string source, IReadOnlyCollection<string> legacyIds, CancellationToken ct = default)
-            => keys.GetFingerprintsFromSourceAsync(source, legacyIds, ct);
-
-        public Task StampUnfingerprintedAsync(
-            string source, IReadOnlyDictionary<string, string> fingerprints, CancellationToken ct = default)
-            => keys.StampUnfingerprintedAsync(source, fingerprints, ct);
     }
 
     private static readonly DateTime PulledAt = DateTimeOffset.FromUnixTimeMilliseconds(1700000000000).UtcDateTime;
@@ -1134,6 +1396,7 @@ public class TreatmentDecomposerBatchTests : IDisposable
     [Fact]
     public async Task DecomposeBatchAsync_UpdatesTheTreatmentAPulledHashNames_WhenWriteBackNeverSentIt()
     {
+        using var pull = NightscoutPull.Begin();
         const string legacyId = "syn-3a7c0e9f1b2d4c6e";
         var hash = MongoObjectId.Coerce(legacyId)!;
         _bolusRepoMock
@@ -1157,6 +1420,7 @@ public class TreatmentDecomposerBatchTests : IDisposable
     [Fact]
     public async Task DecomposeBatchAsync_WritesNothingForTheEchoOfATreatmentAPulledHashNames()
     {
+        using var pull = NightscoutPull.Begin();
         const string legacyId = "syn-3a7c0e9f1b2d4c6e";
         var hash = MongoObjectId.Coerce(legacyId)!;
         _bolusRepoMock
@@ -1189,6 +1453,7 @@ public class TreatmentDecomposerBatchTests : IDisposable
     [InlineData("0198c2a4-1f3b-7c2d-9e55-6a1b2c3d4e5f")]
     public async Task ResolveStoredIdentitiesAsync_PointsAPulledCopyNamingATreatmentByItsServedIdAtItsLegacyId(string servedId)
     {
+        using var pull = NightscoutPull.Begin();
         _carbRepoMock
             .Setup(x => x.ResolveKeyedOwnIdsAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((IReadOnlyCollection<string> ids, CancellationToken _) =>
@@ -1208,6 +1473,7 @@ public class TreatmentDecomposerBatchTests : IDisposable
     [Fact]
     public async Task ASync_LooksEachIdentityUpOnce_AndGivesARecordItsIdOnlyWhenPublishing()
     {
+        using var pull = NightscoutPull.Begin();
         const string wireId = "0198c2a41f3b7c2d9e556a1b";
         var adopted = 0;
         _bolusRepoMock

@@ -79,6 +79,9 @@ public class ShareReadSurfaceReachabilityTests
             ["Nocturne.API.Controllers.V4.Analytics.ChartDataController"] = Scope.GlucoseRead,
             ["Nocturne.API.Controllers.V4.Analytics.RetrospectiveController"] = Scope.GlucoseRead,
             ["Nocturne.API.Controllers.V4.Analytics.PredictionController"] = Scope.GlucoseRead,
+            // The status pills. Its gate is an OR too, and a share is served the properties
+            // WidgetSummaryReadScopeGuard.ShareView names.
+            ["Nocturne.API.Controllers.V4.Analytics.SummaryController"] = Scope.GlucoseRead,
             // Feeds the data quality report. Its rows are hidden from shares by RLS
             // (compression_low_suggestions has no ShareDataCategories entry), so the gate decides
             // error-vs-empty-list, not what a share can see.
@@ -109,6 +112,8 @@ public class ShareReadSurfaceReachabilityTests
         "TrackersController.GetActiveInstances",
         "TrackersController.GetInstanceHistory",
         "TrackersController.GetUpcomingInstances",
+        // The registry of data source names, which the chart dialogs of a share show.
+        "DataSourceLabelsController.GetDataSourceLabels",
     ];
 
     [Fact]
@@ -161,6 +166,8 @@ public class ShareReadSurfaceReachabilityTests
         {
             ["StatisticsController.GetMultiPeriodStatistics"] = Scope.GlucoseRead,
             ["StatisticsController.GetPunchCardData"] = Scope.GlucoseRead,
+            // DataExclusion spans are glucose data (StateSpanWriteScopeGuard), so their time needs the glucose scope.
+            ["StatisticsController.GetExcludedTime"] = Scope.GlucoseRead,
             // Basal delivery is wholly the treatment category, so none of these actions is broadened
             // to the OR its controller's mixed payloads need.
             ["ChartDataController.GetBasalSeries"] = Scope.TreatmentsRead,
@@ -223,7 +230,6 @@ public class ShareReadSurfaceReachabilityTests
             // The recycle bin exists to feed Restore; records the owner deleted are not part of
             // the share surface (see the remark on V4CrudControllerBase.ListDeleted).
             ["ListDeleted"] = "deleted-record enumeration is an editing surface",
-            ["GetPendingDeliveries"] = "the delivery adapters' queue, with other recipients' destinations",
             ["GetDeliveryPayload"] = "a delivery adapter's read of an alert it sends again in another form",
         };
 

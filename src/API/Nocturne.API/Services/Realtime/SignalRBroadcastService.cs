@@ -5,6 +5,7 @@ using Nocturne.API.Services.Monitoring;
 using Nocturne.Connectors.Core.Models;
 using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Models;
+using Nocturne.Core.Models.Authorization;
 using Nocturne.Core.Models.Alerts;
 using Nocturne.Core.Models.ClientDevices;
 using Nocturne.Core.Models.V4;
@@ -33,11 +34,6 @@ public interface ISignalRBroadcastService
     Task BroadcastDataUpdateAsync(object data);
 
     /// <summary>
-    /// Broadcast retro data update to specific client (replaces socket.io 'retroUpdate' event)
-    /// </summary>
-    Task BroadcastRetroUpdateAsync(string connectionId, object retroData);
-
-    /// <summary>
     /// Broadcast notification to alarm subscribers (replaces socket.io 'notification' event)
     /// </summary>
     Task BroadcastNotificationAsync(NotificationBase notification);
@@ -46,6 +42,13 @@ public interface ISignalRBroadcastService
     /// Broadcast announcement to alarm subscribers (replaces socket.io 'announcement' event)
     /// </summary>
     Task BroadcastAnnouncementAsync(NotificationBase announcement);
+
+    /// <summary>
+    /// Broadcast an announcement someone wrote as a treatment, to the alarm subscribers of
+    /// <see cref="RealtimeGroups.TreatmentAnnouncements"/>. Its own event, so the bridge can apply the same
+    /// limit to its Socket.IO <c>/alarm</c> clients, which hear it as Nightscout's <c>announcement</c>.
+    /// </summary>
+    Task BroadcastTreatmentAnnouncementAsync(NotificationBase announcement);
 
     /// <summary>
     /// Broadcast alarm to alarm subscribers (replaces socket.io 'alarm' event)
@@ -58,15 +61,17 @@ public interface ISignalRBroadcastService
     Task BroadcastUrgentAlarmAsync(NotificationBase urgentAlarm);
 
     /// <summary>
-    /// Broadcast clear alarm to alarm subscribers (replaces socket.io 'clear_alarm' event)
+    /// Broadcast clear alarm to alarm subscribers (replaces socket.io 'clear_alarm' event). One that reaches
+    /// only the <see cref="AlarmClearReach.WebOverlay"/> is an event of its own, <c>overlay_clear_alarm</c>,
+    /// which the bridge relays to the web app alone.
     /// </summary>
-    Task BroadcastClearAlarmAsync(NotificationBase clearAlarm);
+    Task BroadcastClearAlarmAsync(NotificationBase clearAlarm, AlarmClearReach reach);
 
     /// <summary>
     /// Broadcast an alert engine alarm or all-clear to alarm subscribers, as one of the
-    /// <see cref="Alerts.EngineAlarmEvents"/>.
+    /// engine alarm events of <see cref="HubEvent"/>.
     /// </summary>
-    Task BroadcastEngineAlarmAsync(string eventName, NotificationBase notify);
+    Task BroadcastEngineAlarmAsync(HubEvent hubEvent, NotificationBase notify);
 
     // Storage events
     /// <summary>
@@ -102,14 +107,19 @@ public interface ISignalRBroadcastService
     Task BroadcastConfigChangeAsync(ConfigurationChangeEvent change);
 
     /// <summary>
-    /// Broadcast notification created event to a specific user
+    /// Broadcast notification created event to a specific user. This and the other notification
+    /// broadcasts send the notification without its actions: one push reaches every connection of the
+    /// user, each with its own credential, and the bridge's copy reaches clients the hub cannot see, so
+    /// none can be served the actions only its credential can run. A client reads them from the
+    /// notification list, which serves each credential its own (<see cref="Notifications.NotificationActionAccess"/>).
     /// </summary>
     /// <param name="userId">The user ID to broadcast to</param>
     /// <param name="notification">The notification that was created</param>
     Task BroadcastNotificationCreatedAsync(string userId, InAppNotificationDto notification);
 
     /// <summary>
-    /// Broadcast notification archived event to a specific user
+    /// Broadcast notification archived event to a specific user, without its actions
+    /// (<see cref="BroadcastNotificationCreatedAsync"/>)
     /// </summary>
     /// <param name="userId">The user ID to broadcast to</param>
     /// <param name="notification">The notification that was archived</param>
@@ -117,7 +127,8 @@ public interface ISignalRBroadcastService
     Task BroadcastNotificationArchivedAsync(string userId, InAppNotificationDto notification, NotificationArchiveReason archiveReason);
 
     /// <summary>
-    /// Broadcast notification updated event to a specific user
+    /// Broadcast notification updated event to a specific user, without its actions
+    /// (<see cref="BroadcastNotificationCreatedAsync"/>)
     /// </summary>
     /// <param name="userId">The user ID to broadcast to</param>
     /// <param name="notification">The notification that was updated</param>
@@ -128,9 +139,9 @@ public interface ISignalRBroadcastService
     /// acknowledgements go through <see cref="BroadcastAlertResolvedAsync"/> and
     /// <see cref="BroadcastAlertAcknowledgedAsync"/>, which also reach Home Assistant.
     /// </summary>
-    /// <param name="eventName">The event name to broadcast</param>
+    /// <param name="hubEvent">The event to broadcast</param>
     /// <param name="payload">The event payload</param>
-    Task BroadcastAlertEventAsync(string eventName, object payload);
+    Task BroadcastAlertEventAsync(HubEvent hubEvent, object payload);
 
     /// <summary>
     /// Broadcast <c>alert_resolved</c> to the tenant's alert subscribers and Home Assistant instances.
@@ -165,9 +176,10 @@ public interface ISignalRBroadcastService
     Task BroadcastDeviceActionToSubjectAsync(Guid subjectId, DeviceActionIntent intent);
 
     /// <summary>
-    /// Mirror a non-alert in-app notification to the tenant's authenticated clients. A device
+    /// Mirror an in-app notification to the connections of the subject that owns it. A device
     /// surfaces it only if it owns the notification (matches <see cref="DeviceNotificationMirror.UserId"/>);
-    /// web clients ignore it. Alerts do NOT use this path (they go via device_action).
+    /// web clients ignore it. An alert that fires does NOT use this path (it goes via device_action). The notification
+    /// goes without its actions (<see cref="BroadcastNotificationCreatedAsync"/>).
     /// </summary>
     /// <param name="mirror">The user-tagged notification to mirror.</param>
     Task BroadcastDeviceNotificationAsync(DeviceNotificationMirror mirror);
@@ -293,7 +305,7 @@ public class SignalRBroadcastService : ISignalRBroadcastService
             );
             await _dataHubContext
                 .Clients.Group(group)
-                .SendCoreAsync("dataUpdate", new[] { data });
+                .SendEventAsync(HubEvent.DataUpdate, new[] { data });
             _logger.LogInformation("Data update broadcast completed successfully");
         }, "Error broadcasting data update");
 
@@ -305,19 +317,9 @@ public class SignalRBroadcastService : ISignalRBroadcastService
             var tenantId = GetTenantId();
             await _overviewHubContext
                 .Clients.Group(TenantAwareHub.FormatTenantGroup(tenantId, OverviewHub.GroupName))
-                .SendCoreAsync("overviewUpdate", new object[] { new { tenantId } });
+                .SendEventAsync(HubEvent.OverviewUpdate, new object[] { new { tenantId } });
         }, "Error broadcasting overview update");
     }
-
-    /// <inheritdoc />
-    public Task BroadcastRetroUpdateAsync(string connectionId, object retroData) =>
-        IsolatedAsync(async () =>
-        {
-            _logger.LogDebug("Broadcasting retro update to client {ConnectionId}", connectionId);
-            await _dataHubContext
-                .Clients.Client(connectionId)
-                .SendCoreAsync("retroUpdate", new[] { retroData });
-        }, "Error broadcasting retro update to client {ConnectionId}", connectionId);
 
     /// <inheritdoc />
     public Task BroadcastNotificationAsync(NotificationBase notification) =>
@@ -326,7 +328,7 @@ public class SignalRBroadcastService : ISignalRBroadcastService
             _logger.LogDebug("Broadcasting notification: {Title}", notification.Title);
             await _alarmHubContext
                 .Clients.Group(TenantGroup("alarm-subscribers"))
-                .SendCoreAsync("notification", new[] { notification });
+                .SendEventAsync(HubEvent.Notification, new[] { notification });
         }, "Error broadcasting notification");
 
     /// <inheritdoc />
@@ -336,8 +338,16 @@ public class SignalRBroadcastService : ISignalRBroadcastService
             _logger.LogDebug("Broadcasting announcement: {Title}", announcement.Title);
             await _alarmHubContext
                 .Clients.Group(TenantGroup("alarm-subscribers"))
-                .SendCoreAsync("announcement", new[] { announcement });
+                .SendEventAsync(HubEvent.Announcement, new[] { announcement });
         }, "Error broadcasting announcement");
+
+    /// <inheritdoc />
+    public Task BroadcastTreatmentAnnouncementAsync(NotificationBase announcement) =>
+        IsolatedAsync(
+            () => _alarmHubContext
+                .Clients.Group(TenantGroup(RealtimeGroups.TreatmentAnnouncements))
+                .SendEventAsync(HubEvent.TreatmentAnnouncement, new[] { announcement }),
+            "Error broadcasting treatment announcement");
 
     /// <inheritdoc />
     public Task BroadcastAlarmAsync(NotificationBase alarm) =>
@@ -346,7 +356,7 @@ public class SignalRBroadcastService : ISignalRBroadcastService
             _logger.LogDebug("Broadcasting alarm: {Title}", alarm.Title);
             await _alarmHubContext
                 .Clients.Group(TenantGroup("alarm-subscribers"))
-                .SendCoreAsync("alarm", new[] { alarm });
+                .SendEventAsync(HubEvent.Alarm, new[] { alarm });
         }, "Error broadcasting alarm");
 
     /// <inheritdoc />
@@ -356,33 +366,33 @@ public class SignalRBroadcastService : ISignalRBroadcastService
             _logger.LogDebug("Broadcasting urgent alarm: {Title}", urgentAlarm.Title);
             await _alarmHubContext
                 .Clients.Group(TenantGroup("alarm-subscribers"))
-                .SendCoreAsync("urgent_alarm", new[] { urgentAlarm });
+                .SendEventAsync(HubEvent.UrgentAlarm, new[] { urgentAlarm });
         }, "Error broadcasting urgent alarm");
 
     /// <inheritdoc />
-    public Task BroadcastClearAlarmAsync(NotificationBase clearAlarm) =>
+    public Task BroadcastClearAlarmAsync(NotificationBase clearAlarm, AlarmClearReach reach) =>
         IsolatedAsync(async () =>
         {
             _logger.LogDebug("Broadcasting clear alarm: {Title}", clearAlarm.Title);
             await _alarmHubContext
                 .Clients.Group(TenantGroup("alarm-subscribers"))
-                .SendCoreAsync("clear_alarm", new[] { clearAlarm });
+                .SendEventAsync(reach == AlarmClearReach.Every ? HubEvent.ClearAlarm : HubEvent.OverlayClearAlarm, new[] { clearAlarm });
         }, "Error broadcasting clear alarm");
 
     /// <inheritdoc />
-    public Task BroadcastEngineAlarmAsync(string eventName, NotificationBase notify) =>
+    public Task BroadcastEngineAlarmAsync(HubEvent hubEvent, NotificationBase notify) =>
         IsolatedAsync(
             () => _alarmHubContext
                 .Clients.Group(TenantGroup("alarm-subscribers"))
-                .SendCoreAsync(eventName, new[] { notify }),
-            "Error broadcasting {EventName}", eventName);
+                .SendEventAsync(hubEvent, new[] { notify }),
+            "Error broadcasting {EventName}", hubEvent);
 
     /// <inheritdoc />
     public Task BroadcastStorageCreateAsync(string collectionName, object data) =>
         IsolatedAsync(
             () => _dataHubContext
                 .Clients.Group(TenantGroup(collectionName))
-                .SendCoreAsync("create", new[] { WithWireDocument(data) }),
+                .SendEventAsync(HubEvent.Create, new[] { WithWireDocument(data) }),
             "Error broadcasting storage create event for collection {Collection}", collectionName);
 
     /// <inheritdoc />
@@ -395,7 +405,7 @@ public class SignalRBroadcastService : ISignalRBroadcastService
             );
             await _dataHubContext
                 .Clients.Group(TenantGroup(collectionName))
-                .SendCoreAsync("update", new[] { WithWireDocument(data) });
+                .SendEventAsync(HubEvent.Update, new[] { WithWireDocument(data) });
         }, "Error broadcasting storage update event for collection {Collection}", collectionName);
 
     /// <inheritdoc />
@@ -408,7 +418,7 @@ public class SignalRBroadcastService : ISignalRBroadcastService
             );
             await _dataHubContext
                 .Clients.Group(TenantGroup(collectionName))
-                .SendCoreAsync("delete", new[] { WithWireIdentifier(data) });
+                .SendEventAsync(HubEvent.Delete, new[] { WithWireIdentifier(data) });
         }, "Error broadcasting storage delete event for collection {Collection}", collectionName);
 
     /// <summary>
@@ -450,8 +460,8 @@ public class SignalRBroadcastService : ISignalRBroadcastService
             );
             var payload = new { action, instance = trackerInstance };
             await _dataHubContext
-                .Clients.Group(TenantGroup(RealtimeGroups.Authorized))
-                .SendCoreAsync("trackerUpdate", new[] { payload });
+                .Clients.Group(TenantGroup(RealtimeGroups.Trackers))
+                .SendEventAsync(HubEvent.TrackerUpdate, new[] { payload });
             _logger.LogDebug("Tracker update broadcast completed for action {Action}", action);
         }, "Error broadcasting tracker update event");
 
@@ -459,8 +469,8 @@ public class SignalRBroadcastService : ISignalRBroadcastService
     public Task BroadcastTrackerDefinitionUpdateAsync(Guid definitionId) =>
         IsolatedAsync(
             () => _dataHubContext
-                .Clients.Group(TenantGroup(RealtimeGroups.Authorized))
-                .SendCoreAsync("trackerDefinitionUpdate", new object[] { new { definitionId } }),
+                .Clients.Group(TenantGroup(RealtimeGroups.Trackers))
+                .SendEventAsync(HubEvent.TrackerDefinitionUpdate, new object[] { new { definitionId } }),
             "Error broadcasting tracker definition update event");
 
     /// <inheritdoc />
@@ -477,12 +487,12 @@ public class SignalRBroadcastService : ISignalRBroadcastService
             var connectorGroup = $"config:{change.ConnectorName.ToLowerInvariant()}";
             await _configHubContext
                 .Clients.Group(TenantGroup(connectorGroup))
-                .SendCoreAsync("configChanged", new[] { change });
+                .SendEventAsync(HubEvent.ConfigChanged, new[] { change });
 
             // Also broadcast to tenant-scoped "all" subscribers
             await _configHubContext
                 .Clients.Group(TenantGroup("config:all"))
-                .SendCoreAsync("configChanged", new[] { change });
+                .SendEventAsync(HubEvent.ConfigChanged, new[] { change });
 
             _logger.LogDebug("Config change broadcast completed for {ConnectorName}", change.ConnectorName);
         }, "Error broadcasting config change for {ConnectorName}", change.ConnectorName);
@@ -491,24 +501,26 @@ public class SignalRBroadcastService : ISignalRBroadcastService
     public Task BroadcastNotificationCreatedAsync(string userId, InAppNotificationDto notification) =>
         IsolatedAsync(async () =>
         {
+            var pushed = notification.WithoutActions();
             _logger.LogDebug(
                 "Broadcasting notification created to user {UserId}: {NotificationId}",
                 userId,
-                notification.Id
+                pushed.Id
             );
 
             // Broadcast to tenant-scoped user-specific group for multi-user scenarios
-            var userGroup = RealtimeGroups.ForSubject(userId);
+            var kind = NotificationReadScopes.KindOf(pushed.Type);
+            var userGroup = RealtimeGroups.ForNotifications(userId, kind);
             await _dataHubContext
                 .Clients.Group(TenantGroup(userGroup))
-                .SendCoreAsync("notificationCreated", new object[] { notification });
+                .SendEventAsync(HubEvent.NotificationCreated, new object[] { pushed });
 
             // The bridge's copy, naming the recipient. See RealtimeGroups.Relay.
             await _dataHubContext
                 .Clients.Group(TenantGroup(RealtimeGroups.Relay))
-                .SendCoreAsync(
-                    "notificationCreated",
-                    new object[] { notification, RealtimeGroups.NormalizeSubjectId(userId) });
+                .SendEventAsync(
+                    HubEvent.NotificationCreated,
+                    new object[] { pushed, RealtimeGroups.NormalizeSubjectId(userId), kind });
 
             _logger.LogDebug("Notification created broadcast completed for user {UserId}", userId);
         }, "Error broadcasting notification created to user {UserId}", userId);
@@ -517,27 +529,29 @@ public class SignalRBroadcastService : ISignalRBroadcastService
     public Task BroadcastNotificationArchivedAsync(string userId, InAppNotificationDto notification, NotificationArchiveReason archiveReason) =>
         IsolatedAsync(async () =>
         {
+            var pushed = notification.WithoutActions();
             _logger.LogDebug(
                 "Broadcasting notification archived to user {UserId}: {NotificationId}, reason: {Reason}",
                 userId,
-                notification.Id,
+                pushed.Id,
                 archiveReason
             );
 
-            var userGroup = RealtimeGroups.ForSubject(userId);
-            var payload = new { notification, archiveReason };
+            var kind = NotificationReadScopes.KindOf(pushed.Type);
+            var userGroup = RealtimeGroups.ForNotifications(userId, kind);
+            var payload = new { notification = pushed, archiveReason };
 
             // Broadcast to tenant-scoped user-specific group for multi-user scenarios
             await _dataHubContext
                 .Clients.Group(TenantGroup(userGroup))
-                .SendCoreAsync("notificationArchived", new object[] { payload });
+                .SendEventAsync(HubEvent.NotificationArchived, new object[] { payload });
 
             // The bridge's copy, naming the recipient. See RealtimeGroups.Relay.
             await _dataHubContext
                 .Clients.Group(TenantGroup(RealtimeGroups.Relay))
-                .SendCoreAsync(
-                    "notificationArchived",
-                    new object[] { payload, RealtimeGroups.NormalizeSubjectId(userId) });
+                .SendEventAsync(
+                    HubEvent.NotificationArchived,
+                    new object[] { payload, RealtimeGroups.NormalizeSubjectId(userId), kind });
 
             _logger.LogDebug("Notification archived broadcast completed for user {UserId}", userId);
         }, "Error broadcasting notification archived to user {UserId}", userId);
@@ -546,42 +560,44 @@ public class SignalRBroadcastService : ISignalRBroadcastService
     public Task BroadcastNotificationUpdatedAsync(string userId, InAppNotificationDto notification) =>
         IsolatedAsync(async () =>
         {
+            var pushed = notification.WithoutActions();
             _logger.LogDebug(
                 "Broadcasting notification updated to user {UserId}: {NotificationId}",
                 userId,
-                notification.Id
+                pushed.Id
             );
 
-            var userGroup = RealtimeGroups.ForSubject(userId);
+            var kind = NotificationReadScopes.KindOf(pushed.Type);
+            var userGroup = RealtimeGroups.ForNotifications(userId, kind);
 
             // Broadcast to tenant-scoped user-specific group for multi-user scenarios
             await _dataHubContext
                 .Clients.Group(TenantGroup(userGroup))
-                .SendCoreAsync("notificationUpdated", new object[] { notification });
+                .SendEventAsync(HubEvent.NotificationUpdated, new object[] { pushed });
 
             // The bridge's copy, naming the recipient. See RealtimeGroups.Relay.
             await _dataHubContext
                 .Clients.Group(TenantGroup(RealtimeGroups.Relay))
-                .SendCoreAsync(
-                    "notificationUpdated",
-                    new object[] { notification, RealtimeGroups.NormalizeSubjectId(userId) });
+                .SendEventAsync(
+                    HubEvent.NotificationUpdated,
+                    new object[] { pushed, RealtimeGroups.NormalizeSubjectId(userId), kind });
 
             _logger.LogDebug("Notification updated broadcast completed for user {UserId}", userId);
         }, "Error broadcasting notification updated to user {UserId}", userId);
 
     /// <inheritdoc />
-    public Task BroadcastAlertEventAsync(string eventName, object payload) =>
+    public Task BroadcastAlertEventAsync(HubEvent hubEvent, object payload) =>
         IsolatedAsync(async () =>
         {
-            _logger.LogDebug("Broadcasting alert event {EventName}", eventName);
+            _logger.LogDebug("Broadcasting alert event {EventName}", hubEvent);
             await _alertHubContext
                 .Clients.Group(TenantGroup("alert-subscribers"))
-                .SendCoreAsync(eventName, new[] { payload });
-        }, "Error broadcasting alert event {EventName}", eventName);
+                .SendEventAsync(hubEvent, new[] { payload });
+        }, "Error broadcasting alert event {EventName}", hubEvent);
 
     /// <inheritdoc />
     public Task BroadcastAlertResolvedAsync(AlertResolvedEvent resolved) =>
-        BroadcastAlertEventWithHomeAssistantAsync("alert_resolved", resolved);
+        BroadcastAlertEventWithHomeAssistantAsync(HubEvent.AlertResolved, resolved);
 
     /// <inheritdoc />
     public Task BroadcastAlertResolvedToHomeAssistantAsync(
@@ -591,24 +607,24 @@ public class SignalRBroadcastService : ISignalRBroadcastService
             : IsolatedAsync(
                 () => _homeAssistantHubContext
                     .Clients.Groups([.. instances.Select(instance => TenantGroup($"ha:{instance}"))])
-                    .SendCoreAsync("alert_resolved", new object[] { resolved }),
+                    .SendEventAsync(HubEvent.AlertResolved, new object[] { resolved }),
                 "Error relaying alert_resolved to {Count} HA instances", instances.Count);
 
     /// <inheritdoc />
     public Task BroadcastAlertAcknowledgedAsync(AlertAcknowledgedEvent acknowledged) =>
-        BroadcastAlertEventWithHomeAssistantAsync("alert_acknowledged", acknowledged);
+        BroadcastAlertEventWithHomeAssistantAsync(HubEvent.AlertAcknowledged, acknowledged);
 
     // alert_dispatch does not come through here: an instance receives it once, on its ha:{instance}
     // group, from HomeAssistantProvider, which also records the delivery.
-    private async Task BroadcastAlertEventWithHomeAssistantAsync(string eventName, object payload)
+    private async Task BroadcastAlertEventWithHomeAssistantAsync(HubEvent hubEvent, object payload)
     {
-        await BroadcastAlertEventAsync(eventName, payload);
+        await BroadcastAlertEventAsync(hubEvent, payload);
 
         await IsolatedAsync(
             () => _homeAssistantHubContext
                 .Clients.Group(TenantGroup("ha-alerts"))
-                .SendCoreAsync(eventName, new[] { payload }),
-            "Error relaying alert event {EventName} to HA", eventName);
+                .SendEventAsync(hubEvent, new[] { payload }),
+            "Error relaying alert event {EventName} to HA", hubEvent);
     }
 
     /// <inheritdoc />
@@ -621,7 +637,7 @@ public class SignalRBroadcastService : ISignalRBroadcastService
 
             await _dataHubContext
                 .Clients.Group(TenantGroup(RealtimeGroups.Authorized))
-                .SendCoreAsync("device_action", new object[] { intent });
+                .SendEventAsync(HubEvent.DeviceAction, new object[] { intent });
         }, "Error broadcasting device_action for excursion {ExcursionId}", intent.ExcursionId);
 
     /// <inheritdoc />
@@ -629,7 +645,7 @@ public class SignalRBroadcastService : ISignalRBroadcastService
         IsolatedAsync(
             () => _dataHubContext
                 .Clients.Group(TenantGroup(RealtimeGroups.ForSubject(subjectId)))
-                .SendCoreAsync("device_action", new object[] { intent }),
+                .SendEventAsync(HubEvent.DeviceAction, new object[] { intent }),
             "Error sending device_action for excursion {ExcursionId} to subject {SubjectId}",
             intent.ExcursionId, subjectId);
 
@@ -637,6 +653,11 @@ public class SignalRBroadcastService : ISignalRBroadcastService
     public Task BroadcastDeviceNotificationAsync(DeviceNotificationMirror mirror) =>
         IsolatedAsync(async () =>
         {
+            var pushed = new DeviceNotificationMirror
+            {
+                UserId = mirror.UserId,
+                Notification = mirror.Notification.WithoutActions(),
+            };
             _logger.LogDebug(
                 "Broadcasting device_notification mirror for user {UserId}: {NotificationId}",
                 mirror.UserId, mirror.Notification.Id);
@@ -645,12 +666,12 @@ public class SignalRBroadcastService : ISignalRBroadcastService
             // than the tenant. A device is expected to filter to its owner, but relying on the
             // client to do so made the mirror readable by every other connection in the tenant.
             await _dataHubContext
-                .Clients.Group(TenantGroup(RealtimeGroups.ForSubject(mirror.UserId)))
-                .SendCoreAsync("device_notification", new object[] { mirror });
+                .Clients.Group(TenantGroup(RealtimeGroups.ForNotifications(mirror.UserId, NotificationReadScopes.KindOf(pushed.Notification.Type))))
+                .SendEventAsync(HubEvent.DeviceNotification, new object[] { pushed });
 
             await _dataHubContext
                 .Clients.Group(TenantGroup(RealtimeGroups.Relay))
-                .SendCoreAsync("device_notification", new object[] { mirror });
+                .SendEventAsync(HubEvent.DeviceNotification, new object[] { pushed });
         }, "Error broadcasting device_notification for user {UserId}", mirror.UserId);
 
     /// <inheritdoc />
@@ -660,7 +681,7 @@ public class SignalRBroadcastService : ISignalRBroadcastService
             _logger.LogDebug("Broadcasting glucose_reading to HA subscribers");
             await _homeAssistantHubContext
                 .Clients.Group(TenantGroup("ha-glucose"))
-                .SendCoreAsync("glucose_reading", new object[] { reading });
+                .SendEventAsync(HubEvent.GlucoseReading, new object[] { reading });
         }, "Error broadcasting glucose_reading to HA");
 
     /// <inheritdoc />
@@ -675,6 +696,6 @@ public class SignalRBroadcastService : ISignalRBroadcastService
 
             await _configHubContext
                 .Clients.Group(TenantGroup("config:all"))
-                .SendCoreAsync("syncProgress", [progress]);
+                .SendEventAsync(HubEvent.SyncProgress, [progress]);
         }, "Error broadcasting sync progress for {ConnectorId}", progress.ConnectorId);
 }

@@ -27,7 +27,7 @@ public sealed record ProfileSpanMetadata
     public const string UploadedTimeshiftKey = "uploadedTimeshift";
     public const string TimeshiftUnitKey = "timeshiftUnit";
     public const string ProfileJsonKey = "profileJson";
-    public const string DurationInMillisecondsKey = "durationInMilliseconds";
+    public const string DurationInMillisecondsKey = UploadedLength.ExactKey;
 
     /// <summary>
     /// The <c>eventType</c> a span was uploaded under, kept only when it is not "Profile Switch": an
@@ -125,11 +125,11 @@ public sealed record ProfileSpanMetadata
             ProfileJson = metadata.TryReadString(ProfileJsonKey),
             OriginalProfileName = originalProfileName,
             OriginalCustomizedName = metadata.TryReadString(OriginalCustomizedNameKey),
-            OriginalTimeshift = (long?)metadata.TryReadDecimal(OriginalTimeshiftKey),
-            OriginalPercentage = (int?)metadata.TryReadDecimal(OriginalPercentageKey),
-            OriginalDuration = (long?)metadata.TryReadDecimal(OriginalDurationKey),
-            OriginalEnd = (long?)metadata.TryReadDecimal(OriginalEndKey),
-            DurationInMilliseconds = (long?)metadata.TryReadDecimal(DurationInMillisecondsKey),
+            OriginalTimeshift = metadata.TryReadInt64(OriginalTimeshiftKey),
+            OriginalPercentage = metadata.TryReadInt32(OriginalPercentageKey),
+            OriginalDuration = metadata.TryReadInt64(OriginalDurationKey),
+            OriginalEnd = metadata.TryReadInt64(OriginalEndKey),
+            DurationInMilliseconds = metadata.TryReadInt64(DurationInMillisecondsKey),
             App = metadata.TryReadString(UploadedAppFields.AppKey),
         };
     }
@@ -148,8 +148,7 @@ public sealed record ProfileSpanMetadata
         double timeshift, string? enteredBy, string? app, string? originalProfileName)
     {
         var fromAaps = !string.IsNullOrEmpty(originalProfileName)
-            || enteredBy?.StartsWith("openaps://AndroidAPS", StringComparison.OrdinalIgnoreCase) == true
-            || string.Equals(app, "AAPS", StringComparison.OrdinalIgnoreCase);
+            || UploadedAppFields.IsAaps(app, enteredBy);
 
         return fromAaps || Math.Abs(timeshift) > 24
             ? ProfileTimeshiftUnit.Milliseconds

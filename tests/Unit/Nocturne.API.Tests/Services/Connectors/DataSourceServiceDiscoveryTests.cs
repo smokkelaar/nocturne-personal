@@ -1,14 +1,19 @@
+using Nocturne.API.Services;
+using Nocturne.API.Tests.TestDoubles;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using Nocturne.API.Services.Audit;
 using Nocturne.API.Services.Connectors;
 using Nocturne.API.Services.Demo;
+using Nocturne.API.Services.Profiles;
 using Nocturne.Connectors.Glooko.Configurations;
 using Nocturne.Core.Constants;
 using Nocturne.Core.Contracts.Audit;
 using Nocturne.Core.Contracts.Connectors;
+using Nocturne.Core.Contracts.V4;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models.Services;
 using Nocturne.Infrastructure.Data;
@@ -62,18 +67,23 @@ public class DataSourceServiceDiscoveryTests : IDisposable
     private NocturneDbContext NewContext() => _db.CreateContext(TenantId);
 
     private DataSourceService CreateService(NocturneDbContext context) => new(
-        new SourceOwnedDataRepository(context.AsFactory(), Mock.Of<IAuditContext>()),
-        new SourceOwnedDataRepository(context.AsFactory(), Mock.Of<IAuditContext>()),
-        new DemoDataPurgeRepository(context.AsFactory(), TimeProvider.System, Mock.Of<IServiceScopeFactory>()),
-        new ConnectorConfigurationRepository(context.AsFactory()),
+        new SourceOwnedDataRepository(context.AsFactory(), new AuditContext(), Mock.Of<IStatusOverrideKeeper>()),
+        new SourceOwnedDataRepository(context.AsFactory(), new AuditContext(), Mock.Of<IStatusOverrideKeeper>()),
+        new DemoDataPurgeRepository(context.AsFactory(), TimeProvider.System, Mock.Of<IServiceScopeFactory>(), Mock.Of<IStatusOverrideKeeper>()),
+        PurgingTreatments.Service,
+        new ConnectorConfigurationRepository(context.AsFactory(), time: TimeProvider.System),
         _sensorGlucose.Object,
         _meterGlucose.Object,
         _calibrations.Object,
-        Mock.Of<IAuditContext>(),
+        Mock.Of<ITherapySettingsRepository>(),
+        Mock.Of<IRemoteControlRegistrationPurge>(),
+        new AuditContext(),
         _connectorConfig.Object,
         Nocturne.API.Tests.Infrastructure.ProfileActivationTestDeps.Writer(context),
         [],
         [],
+        new TenantRunGuard(),
+        SettableTenantAccessor.Resolved(),
         TimeProvider.System,
         NullLogger<DataSourceService>.Instance);
 
@@ -287,6 +297,48 @@ public class DataSourceServiceDiscoveryTests : IDisposable
 
         sources.Should().ContainSingle(s => s.DeviceId == RigA)
             .Which.DeviceIdHandle.Should().Be(SourceHandle.DataSource);
+    }
+
+    [Fact]
+    public async Task Discovery_CountsTheSpansOfALongDeviceNameUnderThatDevice()
+    {
+        var device = RigA.PadRight(80, 'x');
+        SeedSnapshot(null, device, DateTime.UtcNow);
+        SeedStateSpan(device[..50], DateTime.UtcNow);
+
+        var sources = await DiscoverAsync();
+
+        sources.Should().ContainSingle().Which.DeviceId.Should().Be(device);
+    }
+
+    [Fact]
+    public async Task Discovery_CountsTheSpansOfALongDataSourceUnderIt()
+    {
+        var source = RigA.PadRight(80, 'x');
+        SeedBolus(source, null, DateTime.UtcNow);
+        SeedStateSpan(source[..50], DateTime.UtcNow);
+
+        var sources = await DiscoverAsync();
+
+        sources.Should().ContainSingle().Which.DeviceId.Should().Be(source);
+    }
+
+    [Fact]
+    public async Task Discovery_LeavesSpansToTheDeviceTheyNameWhole()
+    {
+        var device = RigA.PadRight(80, 'x');
+        SeedSnapshot(null, device, DateTime.UtcNow);
+        SeedSnapshot(null, device[..50], DateTime.UtcNow);
+        SeedBolus(null, device, DateTime.UtcNow);
+        SeedStateSpan(device[..50], DateTime.UtcNow);
+        SeedStateSpan(device[..50], DateTime.UtcNow.AddMinutes(-5));
+
+        var sources = await DiscoverAsync();
+
+        // Each snapshot is a bucket row of its own device.
+        sources.Should().HaveCount(2);
+        sources.Single(s => s.DeviceId == device[..50]).TotalEntries.Should().Be(3);
+        sources.Single(s => s.DeviceId == device).TotalEntries.Should().Be(2);
     }
 
     [Fact]

@@ -7,6 +7,7 @@
 
   import { RangeCalendar } from "#lib/components/ui/range-calendar/index.js";
   import { formatLocale, formatMediumDateRange } from "#lib/utils/formatting.js";
+  import { reportTimeZone, reportToday } from "#lib/reports/report-day.js";
   import { exceedsDaySpan, outsideDaySpan } from "#lib/utils/date-range.js";
   import { getV4ApiLimits } from "#lib/api/generated/metadatas.generated.remote.js";
   import * as Popover from "#lib/components/ui/popover/index.js";
@@ -16,18 +17,10 @@
   interface Props {
     showDaysPresets?: boolean;
     defaultDays?: number;
-    onDateChange?: (params: {
-      from?: string;
-      to?: string;
-      days?: number;
-    }) => void;
+    onDateChange?: (params: { from?: string; to?: string; days?: number }) => void;
   }
 
-  let {
-    showDaysPresets = true,
-    defaultDays = 7,
-    onDateChange,
-  }: Props = $props();
+  let { showDaysPresets = true, defaultDays = 7, onDateChange }: Props = $props();
 
   // URL search params using sveltekit-search-params
   const params = queryParameters({
@@ -51,6 +44,8 @@
       defaultValue: undefined,
     },
   });
+
+  const zone = $derived(reportTimeZone());
 
   const limits = getV4ApiLimits();
   const maxDays = $derived(limits.current?.maxDateSpanDays);
@@ -84,7 +79,7 @@
   function updateComponentStateFromURL() {
     if (params.days) {
       // Handle days parameter (shorthand for X days ago to today)
-      const endDate = today(getLocalTimeZone());
+      const endDate = today(zone);
       const startDate = endDate.subtract({ days: params.days - 1 });
 
       value = { start: startDate, end: endDate };
@@ -102,11 +97,7 @@
         const endDate = parseDate(params.to);
 
         // Only update if the dates are actually different
-        if (
-          !value ||
-          value.start?.compare(startDate) !== 0 ||
-          value.end?.compare(endDate) !== 0
-        ) {
+        if (!value || value.start?.compare(startDate) !== 0 || value.end?.compare(endDate) !== 0) {
           value = { start: startDate, end: endDate };
 
           // Call the callback for explicit date ranges
@@ -131,7 +122,7 @@
   }
 
   function setDayRange(daysCount: number) {
-    const endDate = today(getLocalTimeZone());
+    const endDate = today(zone);
     const startDate = endDate.subtract({ days: daysCount - 1 });
 
     value = { start: startDate, end: endDate };
@@ -175,15 +166,11 @@
   <Popover.Root bind:open>
     <Popover.Trigger>
       {#snippet child({ props }: { props: Record<string, unknown> })}
-        <Button
-          {...props}
-          variant="outline"
-          class="w-56 justify-between font-normal"
-        >
+        <Button {...props} variant="outline" class="w-56 justify-between font-normal">
           {value?.start && value?.end
             ? formatMediumDateRange(
                 value.start.toDate(getLocalTimeZone()),
-                value.end.toDate(getLocalTimeZone()),
+                value.end.toDate(getLocalTimeZone())
               )
             : "Select date"}
           <ChevronDownIcon />
@@ -195,6 +182,7 @@
         bind:value
         captionLayout="dropdown"
         locale={formatLocale()}
+        today={parseDate(reportToday())}
         onValueChange={handleCalendarChange}
         {isDateDisabled}
         {maxDays}
@@ -218,8 +206,7 @@
         <ToggleGroup.Item value={daysOption.toString()}>
           {daysOption}d
           <span class="sr-only">
-            <!-- eslint-disable-next-line count/no-count-guard -- one day is worded "today", not counted -->
-            , {daysOption === 1 ? "today" : `last ${daysText(daysOption)}`}
+            {#if daysOption === 1}, today{:else}, last {daysText(daysOption)}{/if}
           </span>
         </ToggleGroup.Item>
       {/each}

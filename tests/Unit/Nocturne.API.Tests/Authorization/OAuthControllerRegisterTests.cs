@@ -8,6 +8,7 @@ using Nocturne.API.Models.OAuth;
 using Nocturne.API.Services.Auth;
 using Nocturne.API.Services.Docs;
 using Nocturne.Core.Contracts.Auth;
+using Nocturne.Core.Models.Authorization;
 using Xunit;
 
 namespace Nocturne.API.Tests.Authorization;
@@ -98,13 +99,41 @@ public class OAuthControllerRegisterTests
 
         var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
         bad.Value.Should().BeOfType<OAuthError>()
-            .Which.Error.Should().Be("invalid_redirect_uri");
+            .Which.Error.Should().Be(OAuthErrorCode.InvalidRedirectUri);
         _clientService.Verify(
             s => s.RegisterClientAsync(
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(),
                 It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(), It.IsAny<string?>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
+    }
+
+    [Theory]
+    [InlineData(255, 255, true)]
+    [InlineData(256, 10, false)]
+    [InlineData(10, 256, false)]
+    public async Task Register_TakesNamesUpToTheLengthThatIsStored(int softwareId, int clientName, bool accepted)
+    {
+        _clientService
+            .Setup(s => s.RegisterClientAsync(
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(),
+                It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(), It.IsAny<string?>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OAuthClientInfo { ClientId = "generated-client-id" });
+        var request = new ClientRegistrationRequest
+        {
+            SoftwareId = new string('s', softwareId),
+            ClientName = new string('n', clientName),
+            Scope = "glucose.read",
+        };
+
+        var result = await CreateController().Register(request, _redirectUriValidator, CancellationToken.None);
+
+        if (accepted)
+            result.Should().BeOfType<OkObjectResult>();
+        else
+            result.Should().BeOfType<BadRequestObjectResult>().Which.Value.Should().BeOfType<OAuthError>()
+                .Which.Error.Should().Be(OAuthErrorCode.InvalidClientMetadata);
     }
 
     [Fact]
@@ -122,7 +151,7 @@ public class OAuthControllerRegisterTests
 
         var bad = result.Should().BeOfType<BadRequestObjectResult>().Subject;
         bad.Value.Should().BeOfType<OAuthError>()
-            .Which.Error.Should().Be("invalid_client_metadata");
+            .Which.Error.Should().Be(OAuthErrorCode.InvalidClientMetadata);
         _clientService.Verify(
             s => s.RegisterClientAsync(
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(),

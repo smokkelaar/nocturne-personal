@@ -20,13 +20,7 @@
       <Apple class="h-3.5 w-3.5 text-entry-carbs" />
       Carbs (g)
     </Label>
-    <Input
-      id="carbs"
-      type="number"
-      step="1"
-      min="0"
-      bind:value={form.carbs}
-    />
+    <Input id="carbs" type="number" step="1" min="0" bind:value={form.carbs} />
   </div>
 </div>
 
@@ -36,6 +30,7 @@
     <Input
       id="absorptionTime"
       type="number"
+      data-whole
       step="1"
       min="0"
       bind:value={form.absorptionTime}
@@ -44,12 +39,6 @@
   </div>
   <div class="space-y-2">
     <Label for="carbTime">Carb time (min)</Label>
-    <Input
-      id="carbTime"
-      type="number"
-      step="1"
-      bind:value={form.carbTime}
-      placeholder="—"
-    />
+    <Input id="carbTime" type="number" step="1" bind:value={form.carbTime} placeholder="—" />
   </div>
 </div>

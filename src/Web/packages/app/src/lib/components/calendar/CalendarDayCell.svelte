@@ -1,10 +1,16 @@
 <script lang="ts">
+  import BasalScheduleNote from "#lib/components/reports/BasalScheduleNote.svelte";
+  import SensorRangeNote from "#lib/components/reports/SensorRangeNote.svelte";
   import { cn } from "#lib/utils/index.js";
+  import type { AlertLevel } from "#lib/utils/severity-style.js";
   import * as Tooltip from "#lib/components/ui/tooltip/index.js";
   import * as Popover from "#lib/components/ui/popover/index.js";
   import { TrackerCategoryIcon } from "#lib/components/icons/index.js";
   import DayStackedBar from "#lib/components/calendar/DayStackedBar.svelte";
+  import { sparklineEntries } from "#lib/components/calendar/sparkline-entry.js";
   import DayGlucoseProfile from "#lib/components/calendar/DayGlucoseProfile.svelte";
+  import ChartSummary from "#lib/components/charts/ChartSummary.svelte";
+  import EyeOff from "@lucide/svelte/icons/eye-off";
   import TrackerPopoverContent from "#lib/components/calendar/TrackerPopoverContent.svelte";
   import { TrackerCategory } from "#lib/api/index.js";
   import type { TrackerInstanceDto, TrackerDefinitionDto, PunchCardDay } from "#lib/api/index.js";
@@ -17,10 +23,14 @@
     eventType: "start" | "due" | "completed";
     date: string;
   }
-  import { formatGlucoseValue, formatLocale } from "#lib/utils/formatting.js";
+  import { formatLocale, bgText, onePlacePercent, wholePercent } from "#lib/utils/formatting.js";
   import type { GlucoseUnits } from "#lib/utils/formatting.js";
-  import { formatCalendarDate, getCalendarDayNumber } from "#lib/components/calendar/calendar-date.js";
+  import {
+    formatCalendarDate,
+    getCalendarDayNumber,
+  } from "#lib/components/calendar/calendar-date.js";
 
+  import { reportToday } from "#lib/reports/report-day.js";
 
   let {
     day,
@@ -33,6 +43,7 @@
     openPopoverId = $bindable(),
     units,
     unitLabel,
+    glucoseCeiling,
     handleDayClick,
     getDefinition,
     getTrackerLevel,
@@ -50,32 +61,31 @@
     openPopoverId: string | null;
     units: GlucoseUnits;
     unitLabel: string;
+    /** The glucose ceiling every cell of the month's glucose view shares. */
+    glucoseCeiling?: number | null;
     handleDayClick: (day: PunchCardDay) => void;
-    getDefinition: (instance: TrackerInstanceDto, defs: TrackerDefinitionDto[]) => TrackerDefinitionDto | undefined;
-    getTrackerLevel: (instance: TrackerInstanceDto) => string;
-    getTrackerTone: (eventType: string, level: string) => string;
+    getDefinition: (
+      instance: TrackerInstanceDto,
+      defs: TrackerDefinitionDto[]
+    ) => TrackerDefinitionDto | undefined;
+    getTrackerLevel: (instance: TrackerInstanceDto) => AlertLevel;
+    getTrackerTone: (eventType: string, level: AlertLevel) => string;
     formatTrackerStartTime: (startedAt: string | undefined) => string | null;
-    openCompletionDialog: (instance: TrackerInstanceDto, def: TrackerDefinitionDto | undefined, date: string) => void;
+    openCompletionDialog: (
+      instance: TrackerInstanceDto,
+      def: TrackerDefinitionDto | undefined,
+      date: string
+    ) => void;
   } = $props();
 
-  // Helper for today check (can be simplified if passed as prop)
-  function isToday(date: string): boolean {
-    const now = new Date();
-    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-    return date === todayStr;
-  }
-
-  function getCellClasses(
-    day: CalendarSlot
-  ): string {
-    const base = "flex min-w-0 items-center justify-center rounded-md @md:rounded-lg border min-h-20 relative";
-    const isTodayCell = day && "date" in day && day.date !== undefined && isToday(day.date);
+  function getCellClasses(day: CalendarSlot): string {
+    const base =
+      "flex min-w-0 items-center justify-center rounded-md @md:rounded-lg border min-h-20 relative";
+    const isTodayCell = day && "date" in day && day.date === reportToday();
 
     return cn(
       base,
-      isTodayCell
-        ? "bg-primary/5 border-primary"
-        : "border-border/50 bg-background/50"
+      isTodayCell ? "bg-primary/5 border-primary" : "border-border/50 bg-background/50"
     );
   }
 
@@ -100,6 +110,8 @@
           ? { startMills: day.timestamp, endMills: day.endTimestamp }
           : undefined,
       totalReadings: day.totalReadings ?? 0,
+      lowCoverage: day.isLowCoverage ?? false,
+      coveragePercent: day.coveragePercent ?? 0,
       veryLowPercent: day.veryLowPercent ?? 0,
       lowPercent: day.lowPercent ?? 0,
       inRangePercent: day.inRangePercent ?? 0,
@@ -108,13 +120,40 @@
       totalCarbs: day.totalCarbs ?? 0,
       totalBolus: day.totalBolus ?? 0,
       totalBasal: day.totalBasal ?? 0,
+      basalScheduleMissingHours: day.basalScheduleMissingHours,
       averageGlucose: day.averageGlucose ?? 0,
-      entries: (day.entries ?? []).flatMap((e) =>
-        e.mills != null && e.mgdl != null ? [{ mills: e.mills, mgdl: e.mgdl }] : []
-      ),
+      outsideSensorRange: day.outsideSensorRange,
+      entries: sparklineEntries(day.entries),
     };
   });
+  const lowCoverageText = (percent: number) =>
+    `Not much data: the readings that statistics use cover ${wholePercent(Math.floor(percent))} of the day, so the figures for this day are less certain.`;
+  const excludedText = $derived(
+    "Statistics do not use the readings of this day. A person or the sensor marked them as not accurate."
+  );
+
+  const dateLabel = $derived(
+    stats
+      ? formatCalendarDate(stats.date, formatLocale(), {
+          weekday: "long",
+          month: "short",
+          day: "numeric",
+        })
+      : ""
+  );
 </script>
+
+{#snippet lowCoverageNote(percent: number)}
+  <div class="text-xs text-muted-foreground" data-testid="low-coverage">
+    {lowCoverageText(percent)}
+  </div>
+{/snippet}
+
+{#snippet daySummary(figures: NonNullable<typeof stats>)}
+  <ChartSummary
+    text={`${dateLabel}: very high ${onePlacePercent(figures.veryHighPercent)}, high ${onePlacePercent(figures.highPercent)}, in range ${onePlacePercent(figures.inRangePercent)}, low ${onePlacePercent(figures.lowPercent)}, very low ${onePlacePercent(figures.veryLowPercent)} of readings. Average glucose ${bgText(figures.averageGlucose, units)} ${unitLabel}.${figures.lowCoverage ? ` ${lowCoverageText(figures.coveragePercent)}` : ""}`}
+  />
+{/snippet}
 
 {#snippet dayNumber(value: number | string | undefined, strong: boolean)}
   <span
@@ -134,8 +173,7 @@
     >
       {#each dayTrackerEvents as event (`${event.instance.id}-${event.eventType}`)}
         {@const def = getDefinition(event.instance, definitions)}
-        {@const level =
-          event.eventType === "due" ? getTrackerLevel(event.instance) : "none"}
+        {@const level = event.eventType === "due" ? getTrackerLevel(event.instance) : "none"}
         {@const category = def?.category ?? TrackerCategory.Consumable}
         {@const startTime = formatTrackerStartTime(event.instance.startedAt)}
         {@const popoverId = `${event.instance.id}-${event.eventType}-${event.date}`}
@@ -148,8 +186,10 @@
               <!-- eslint-disable-next-line no-restricted-syntax -- tracker dot is a popover trigger inside a calendar cell -->
               <button
                 {...props}
-                class="tracker-icon size-3.5 @md:size-4 rounded-full flex items-center justify-center hover:scale-125 transition-transform"
-                data-tone={getTrackerTone(event.eventType, level)}
+                class="size-3.5 @md:size-4 rounded-full flex items-center justify-center hover:scale-125 transition-transform {getTrackerTone(
+                  event.eventType,
+                  level
+                )}"
                 title={event.instance.definitionName}
               >
                 <TrackerCategoryIcon {category} class="size-2.5 @md:size-3" />
@@ -175,6 +215,7 @@
 <div class={getCellClasses(day)}>
   {#if stats && stats.totalReadings > 0}
     {@render dayNumber(getCalendarDayNumber(stats.date), true)}
+    {@render daySummary(stats)}
     {@render trackerIcons()}
 
     <!-- Show chart based on view mode -->
@@ -189,72 +230,81 @@
                 dayTrackerEvents.length > 0 && "@max-md:pb-5"
               )}
             >
-              <DayStackedBar
-                veryLowPercent={stats.veryLowPercent}
-                lowPercent={stats.lowPercent}
-                inRangePercent={stats.inRangePercent}
-                highPercent={stats.highPercent}
-                veryHighPercent={stats.veryHighPercent}
-                onclick={() => handleDayClick(stats.source)}
-              />
+              <!-- Only the bar washes out: the in-range figure over it keeps its contrast. -->
+              <div
+                class={cn("h-full w-full", stats.lowCoverage && "opacity-40 saturate-50")}
+                data-low-coverage={stats.lowCoverage || undefined}
+              >
+                <DayStackedBar
+                  veryLowPercent={stats.veryLowPercent}
+                  lowPercent={stats.lowPercent}
+                  inRangePercent={stats.inRangePercent}
+                  highPercent={stats.highPercent}
+                  veryHighPercent={stats.veryHighPercent}
+                  date={dateLabel}
+                  onclick={() => handleDayClick(stats.source)}
+                />
+              </div>
               {#if showTirPercent}
                 <span
                   data-testid="tir-percent"
                   class="pointer-events-none absolute inset-x-0 top-1/2 mx-auto w-fit -translate-y-1/2 rounded bg-background/80 px-1 text-xs font-semibold text-foreground tabular-nums"
                 >
-                  {Math.round(stats.inRangePercent)}%
+                  {wholePercent(stats.inRangePercent)}
                 </span>
               {/if}
             </div>
           {:else}
-            <div {...props} class="absolute inset-0">
+            <div
+              {...props}
+              class={cn("absolute inset-0", stats.lowCoverage && "opacity-40 saturate-50")}
+              data-low-coverage={stats.lowCoverage || undefined}
+            >
               <DayGlucoseProfile
                 entries={stats.entries}
                 day={stats.day}
+                date={dateLabel}
+                ceiling={glucoseCeiling}
                 onclick={() => handleDayClick(stats.source)}
               />
             </div>
           {/if}
         {/snippet}
       </Tooltip.Trigger>
-      <Tooltip.Content
-        variant="popover"
-        side="top"
-      >
+      <Tooltip.Content variant="popover" side="top">
         <div class="space-y-1.5">
           <div class="font-medium text-sm">
-            {formatCalendarDate(stats.date, formatLocale(), {
-              weekday: "long",
-              month: "short",
-              day: "numeric",
-            })}
+            {dateLabel}
           </div>
+          {#if stats.lowCoverage}
+            {@render lowCoverageNote(stats.coveragePercent)}
+          {/if}
           <div class="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
             <div class="flex items-center gap-1.5">
               <span class="w-2 h-2 rounded-full bg-glucose-very-high"></span>
               <span class="text-muted-foreground">Very high:</span>
             </div>
-            <span class="font-medium">{stats.veryHighPercent.toFixed(1)}%</span>
+            <span class="font-medium">{onePlacePercent(stats.veryHighPercent)}</span>
             <div class="flex items-center gap-1.5">
               <span class="w-2 h-2 rounded-full bg-glucose-high"></span>
               <span class="text-muted-foreground">High:</span>
             </div>
-            <span class="font-medium">{stats.highPercent.toFixed(1)}%</span>
+            <span class="font-medium">{onePlacePercent(stats.highPercent)}</span>
             <div class="flex items-center gap-1.5">
               <span class="w-2 h-2 rounded-full bg-glucose-in-range"></span>
               <span class="text-muted-foreground">In range:</span>
             </div>
-            <span class="font-medium">{stats.inRangePercent.toFixed(1)}%</span>
+            <span class="font-medium">{onePlacePercent(stats.inRangePercent)}</span>
             <div class="flex items-center gap-1.5">
               <span class="w-2 h-2 rounded-full bg-glucose-low"></span>
               <span class="text-muted-foreground">Low:</span>
             </div>
-            <span class="font-medium">{stats.lowPercent.toFixed(1)}%</span>
+            <span class="font-medium">{onePlacePercent(stats.lowPercent)}</span>
             <div class="flex items-center gap-1.5">
               <span class="w-2 h-2 rounded-full bg-glucose-very-low"></span>
               <span class="text-muted-foreground">Very low:</span>
             </div>
-            <span class="font-medium">{stats.veryLowPercent.toFixed(1)}%</span>
+            <span class="font-medium">{onePlacePercent(stats.veryLowPercent)}</span>
           </div>
           <div class="border-t pt-1.5 mt-1.5 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
             <span class="text-muted-foreground">Carbs:</span>
@@ -265,9 +315,12 @@
             <span class="font-medium">{stats.totalBasal.toFixed(1)}U</span>
             <span class="text-muted-foreground">Avg glucose:</span>
             <span class="font-medium">
-              {formatGlucoseValue(stats.averageGlucose, units)} {unitLabel}
+              {bgText(stats.averageGlucose, units)}
+              {unitLabel}
             </span>
           </div>
+          <BasalScheduleNote hours={stats.basalScheduleMissingHours} />
+          <SensorRangeNote share={stats.outsideSensorRange} />
           <div class="text-xs text-muted-foreground italic pt-1">
             Select to view full day report
           </div>
@@ -277,35 +330,50 @@
   {:else if day && "empty" in day}
     {@render dayNumber(day.dayNumber, false)}
     {@render trackerIcons()}
-    <div class="size-4 @md:size-6 rounded-full border-2 border-dashed border-muted-foreground/20"></div>
+    <div
+      class="size-4 @md:size-6 rounded-full border-2 border-dashed border-muted-foreground/20"
+    ></div>
+  {:else if stats?.source.hasOnlyExcludedReadings}
+    {@render dayNumber(getCalendarDayNumber(stats.date), true)}
+    {@render trackerIcons()}
+    <Tooltip.Root>
+      <Tooltip.Trigger>
+        {#snippet child({ props }: { props: Record<string, unknown> })}
+          <!-- eslint-disable-next-line no-restricted-syntax -- the whole calendar cell is the target -->
+          <button
+            {...props}
+            type="button"
+            class={cn(
+              "absolute inset-0 flex flex-col items-center justify-center gap-1 pt-4 text-muted-foreground",
+              dayTrackerEvents.length > 0 && "@max-md:pb-5"
+            )}
+            data-testid="excluded-day"
+            onclick={() => handleDayClick(stats.source)}
+          >
+            <EyeOff class="size-4 @md:size-5" aria-hidden="true" />
+            <span class="sr-only">{dateLabel}</span>
+            <span class="sr-only text-xs @md:not-sr-only">Not used</span>
+            <span class="sr-only">{excludedText}</span>
+          </button>
+        {/snippet}
+      </Tooltip.Trigger>
+      <Tooltip.Content variant="popover" side="top">
+        <div class="space-y-1.5">
+          <div class="font-medium text-sm">{dateLabel}</div>
+          <div class="max-w-xs text-xs text-muted-foreground">{excludedText}</div>
+          <div class="text-xs text-muted-foreground italic pt-1">
+            Select to view full day report
+          </div>
+        </div>
+      </Tooltip.Content>
+    </Tooltip.Root>
   {:else if stats}
     {@render dayNumber(getCalendarDayNumber(stats.date), false)}
     {@render trackerIcons()}
-    <div class="size-4 @md:size-6 rounded-full border-2 border-dashed border-muted-foreground/20"></div>
+    <div
+      class="size-4 @md:size-6 rounded-full border-2 border-dashed border-muted-foreground/20"
+    ></div>
   {:else}
     <!-- Empty cell (before/after month) -->
   {/if}
 </div>
-
-<style>
-  /* Tracker icon tone: the tracker's event type or notification urgency comes
-     in as data-tone and picks a colour from the theme's severity vars. */
-  .tracker-icon {
-    color: var(--muted-foreground);
-  }
-  .tracker-icon[data-tone="start"] {
-    color: var(--status-normal);
-  }
-  .tracker-icon[data-tone="info"] {
-    color: var(--severity-info);
-  }
-  .tracker-icon[data-tone="warn"] {
-    color: var(--severity-warn);
-  }
-  .tracker-icon[data-tone="hazard"] {
-    color: var(--severity-hazard);
-  }
-  .tracker-icon[data-tone="urgent"] {
-    color: var(--severity-urgent);
-  }
-</style>

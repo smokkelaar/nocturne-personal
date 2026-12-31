@@ -17,7 +17,7 @@ x-base-domain: &base-domain "nocturne.localhost:${E2E_WEB_PORT:-1631}"
 
 services:
   postgres:
-    image: postgres:17.6-alpine
+    image: postgres:17.12-alpine
     # Durability is pointless on a tmpfs data directory that dies with the container.
     command: >-
       postgres
@@ -80,6 +80,8 @@ services:
       DemoService__Enabled: "false"
       # Specs read v3 history the moment they write; production keeps the default commit margin.
       PostgreSql__HistoryCommitMarginMilliseconds: "0"
+      # Apply, as every instance does by default; migration-overlap.ts starts this checkout with Verify.
+      PostgreSql__StartupMigrations: ${E2E_STARTUP_MIGRATIONS:-Apply}
       NOCTURNE_ENABLE_DEV_ONLY_ENDPOINTS: "true"
       NOCTURNE_GOOGLE_HEALTH_MOCK: "true"
       NOCTURNE_EVERSENSE_MOCK: "true"
@@ -116,7 +118,7 @@ services:
         condition: service_healthy
       mocks:
         condition: service_healthy
-    mem_limit: 640m
+    mem_limit: 1g
     cpus: 2.0
     healthcheck:
       # The aspnet base image carries no curl or wget; bash's /dev/tcp does the probe.
@@ -166,6 +168,27 @@ services:
     ports:
       - "127.0.0.1:${E2E_WEB_TLS_PORT:-1635}:8443"
     depends_on:
+      web:
+        condition: service_healthy
+    mem_limit: 96m
+    cpus: 0.25
+
+  routes-caddy:
+    image: caddy:2-alpine
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        sed -e 's#127.0.0.1:5080#api:8080#g' -e 's#127.0.0.1:5173#web:5173#g' \
+          /routes.caddy > /tmp/routes.caddy
+        printf '%s\n' 'import /tmp/routes.caddy' ':8080 {' '  import nocturne_routes' '}' > /tmp/Caddyfile
+        exec caddy run --config /tmp/Caddyfile --adapter caddyfile
+    volumes:
+      - ../deploy/home-assistant/nocturne/rootfs/usr/share/nocturne/routes.caddy:/routes.caddy:ro
+    ports:
+      - "127.0.0.1:${E2E_ROUTES_CADDY_PORT:-1636}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
       web:
         condition: service_healthy
     mem_limit: 96m

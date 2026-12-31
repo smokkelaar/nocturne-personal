@@ -27,6 +27,10 @@ namespace Nocturne.API.Controllers.V4.Monitoring;
 /// URIs. An app may send 5 new keys to a tenant in a day; a repeat of a key it sent does not count.
 /// </para>
 /// <para>
+/// An app's notice is information only: it stays in the notification tray, with no banner, push or
+/// sound. An <c>urgency</c> other than <c>info</c> is refused with 400 <c>urgency_not_allowed</c>.
+/// </para>
+/// <para>
 /// The operator's counterpart is <see cref="PlatformAdmin.TenantNotificationsController"/>, and
 /// both send through <see cref="IExternalNotificationService"/>.
 /// </para>
@@ -75,7 +79,8 @@ public class ExternalNotificationsController(
     }
 
     /// <summary>
-    /// Withdraws the app's notice of <paramref name="key"/>: archives it for every member it reached.
+    /// Withdraws the app's notice of <paramref name="key"/>: archives it for every member it reached, or, for
+    /// an app a member who is no owner or administrator granted, for that member.
     /// The key stays used, so sending it again sends nothing.
     /// </summary>
     [HttpDelete("{key}")]
@@ -91,7 +96,8 @@ public class ExternalNotificationsController(
         if (resolved.Refusal is { } refusal)
             return this.ExternalNotificationProblem(refusal);
 
-        var outcome = await notifications.WithdrawAsync(resolved.Sender!, HttpContext.GetTenantContext()!, key, ct);
+        var outcome = await notifications.WithdrawAsync(
+            resolved.Sender!, HttpContext.GetTenantContext()!, key, HttpContext.GetAuthContext()!.SubjectId, ct);
         return outcome.Refusal is { } refused ? this.ExternalNotificationProblem(refused) : Ok(outcome.Result);
     }
 
@@ -123,8 +129,7 @@ public class ExternalNotificationsController(
 
         var name = new[] { client.DisplayName, client.ClientName, client.ClientId }
             .First(n => !string.IsNullOrWhiteSpace(n))!.Trim();
-        if (name.Length > MaxSenderNameLength)
-            name = name[..MaxSenderNameLength];
+        name = ColumnText.Fit(name, MaxSenderNameLength);
 
         return (
             ExternalNotificationSender.App(

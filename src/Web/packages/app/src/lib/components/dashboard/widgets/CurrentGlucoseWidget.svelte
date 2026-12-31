@@ -3,19 +3,26 @@
   import { dashboardExamples } from "../demo-context.js";
   import { trackUnwashedFill } from "../glucose-tile-wash-state.svelte.js";
   import { stillArtwork } from "#lib/watercolour-deferral.svelte.js";
-  import { GlucoseValueIndicator } from "#lib/components/shared/index.js";
+  import { GlucoseUnavailable, GlucoseValueIndicator } from "#lib/components/shared/index.js";
   import { getRealtimeStore } from "#lib/stores/realtime-store.svelte.js";
   import { glucoseUnits } from "#lib/stores/appearance-store.svelte.js";
-  import { displayedGlucose } from "#lib/stores/current-glucose-status.svelte.js";
-  import { STALE_THRESHOLD_MS } from "@nocturne/charts/core";
+  import {
+    displayedGlucose,
+    isCurrentReadingStale,
+  } from "#lib/stores/current-glucose-status.svelte.js";
+  import { serverTime } from "#lib/stores/server-clock.svelte.js";
   import { getGlucoseTileVariant } from "#lib/utils/glucose-status.js";
   import { getDirectionInfo } from "#lib/utils/direction-info.svelte.js";
+  import { shownDirection } from "@nocturne/ui/glucose";
+  import { glucoseReadingText } from "#lib/utils/glucose-reading-text.svelte.js";
+  import { shownGlucose } from "#lib/utils/shown-glucose.svelte.js";
+  import { IsMobile } from "#lib/hooks/is-mobile.svelte.js";
   import {
     formatGlucoseDelta,
-    formatGlucoseValue,
     getUnitLabel,
     relativeAge,
     time,
+    typedPercent,
   } from "#lib/utils/formatting.js";
   import { getCurrentBatteryStatus } from "#lib/api/generated/batteries.generated.remote.js";
   import { coachmark } from "@nocturne/coach";
@@ -37,16 +44,32 @@
   const glucose = displayedGlucose(realtimeStore);
   const tileVariant = $derived(getGlucoseTileVariant(glucose.status));
   const lastUpdated = $derived(realtimeStore.lastUpdated);
-  const now = $derived(examples?.now ?? realtimeStore.now);
+  const now = $derived(serverTime(realtimeStore.now));
 
   const isLoading = $derived(glucose.value === null && !realtimeStore.currentReadingLoaded);
-  const isStale = $derived(now - lastUpdated > STALE_THRESHOLD_MS);
-  const isDisconnected = $derived(examples ? !examples.connected : realtimeStore.connectionUnavailable);
-  const directionInfo = $derived(getDirectionInfo(glucose.direction));
-  const DirectionIcon = $derived(directionInfo.icon);
+  const isStale = $derived(isCurrentReadingStale(realtimeStore));
+  const isDisconnected = $derived(realtimeStore.connectionUnavailable);
+  const direction = $derived(shownDirection(glucose.direction, glucose.outsideSensorRange));
+  const directionInfo = $derived(direction === null ? null : getDirectionInfo(direction));
+  // The mobile header speaks the reading below this width, so the dashboard stays silent there.
+  const isMobile = new IsMobile();
+  const readingText = $derived(
+    glucoseReadingText(
+      glucose,
+      units,
+      realtimeStore.currentReadingLoaded && !isStale && !isDisconnected
+    )
+  );
+  const announcement = $derived(isMobile.current ? "" : readingText.announcement);
   // Over the flat range fill, so the tile reads the same until it arrives.
   const tileWash = stillArtwork(() => import("../GlucoseTileWash.svelte"));
-  trackUnwashedFill(() => ({ loading: isLoading, stale: isStale, disconnected: isDisconnected, variant: tileVariant, washed: tileWash.component !== null }));
+  trackUnwashedFill(() => ({
+    loading: isLoading,
+    stale: isStale,
+    disconnected: isDisconnected,
+    variant: tileVariant,
+    washed: tileWash.component !== null,
+  }));
 
   const batteryStatusPromise = examples
     ? Promise.resolve(examples.battery)
@@ -71,7 +94,8 @@
      describes a reading that is no longer current. -->
 {#snippet trend()}
   <span class="flex flex-col items-center gap-1">
-    {#if !isStale}
+    {#if !isStale && directionInfo}
+      {@const DirectionIcon = directionInfo.icon}
       <DirectionIcon
         class="size-5 @[9rem]:size-6 @[12rem]:size-8 @[16rem]:size-10"
         strokeWidth={2.5}
@@ -79,7 +103,9 @@
       />
       <span class="sr-only">{directionInfo.label}</span>
     {/if}
-    <span class="text-xs font-semibold @[9rem]:text-sm">{unitLabel}</span>
+    {#if !glucose.outsideSensorRange}
+      <span class="text-xs font-semibold @[9rem]:text-sm">{unitLabel}</span>
+    {/if}
   </span>
 {/snippet}
 
@@ -92,7 +118,7 @@
       </p>
     {:else}
       <p
-        class="flex items-center gap-1.5 text-sm whitespace-nowrap text-muted-foreground tabular-nums"
+        class="first-reading flex items-center gap-1.5 text-sm whitespace-nowrap text-muted-foreground tabular-nums"
         title={time(lastUpdated)}
       >
         {#if isStale}
@@ -111,10 +137,11 @@
      dropped when empty (a stale reading with no battery report), so no blank gap sits under the
      tile. -->
 {#snippet details(battery: Awaited<typeof batteryStatusPromise> | undefined)}
-  {@const uploader = battery?.min && Object.keys(battery.devices ?? {}).length > 0 ? battery : undefined}
+  {@const uploader =
+    battery?.min && Object.keys(battery.devices ?? {}).length > 0 ? battery : undefined}
   {#if isLoading || !isStale || uploader}
     <div class="flex min-h-5 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-      {#if glucose.value !== null && !isStale}
+      {#if glucose.value !== null && glucose.bgDelta !== null && !isStale}
         <p class="flex items-baseline gap-1.5 tabular-nums">
           <span class="font-medium">{formatGlucoseDelta(glucose.bgDelta, units)}</span>
           <span class="text-xs text-muted-foreground">{unitLabel}</span>
@@ -137,7 +164,7 @@
             <BatteryIcon class="size-3" aria-hidden="true" />
           {/if}
           <span class="sr-only">Uploader battery</span>
-          {uploader.min?.battery != null ? `${uploader.min.battery}%` : uploader.display}
+          {uploader.min?.battery != null ? typedPercent(uploader.min.battery) : uploader.display}
         </span>
       {/if}
     </div>
@@ -145,25 +172,32 @@
 {/snippet}
 
 <WidgetCard title="Current glucose" subtitleSnippet={lastReading}>
-  <div class="flex flex-col gap-3">
+  <div class="first-reading flex flex-col gap-3">
     <!-- The dashboard header hands this mark over while the widget carries the reading;
          see routes/(authenticated)/+page.svelte. -->
     <div
       data-testid="current-glucose-tile"
-      {@attach coachmark([
-        coachFor("quick-tour.current-bg"),
-        coachFor("share-tour.reading"),
-      ])}
+      {@attach coachmark([coachFor("quick-tour.current-bg"), coachFor("share-tour.reading")])}
     >
       {#if glucose.value === null && !isLoading}
-        <span class="sr-only">No glucose reading</span>
+        <GlucoseUnavailable
+          class="sr-only"
+          refused={glucose.readRefused}
+          failed={glucose.readFailed}
+          empty="No glucose reading"
+        />
       {/if}
       <GlucoseValueIndicator
-        displayValue={glucose.value === null ? "—" : formatGlucoseValue(glucose.value, units)}
+        displayValue={
+          glucose.value === null
+            ? "\u2014"
+            : shownGlucose(glucose.value, glucose.outsideSensorRange, units)
+        }
         variant={tileVariant}
         {isLoading}
         {isStale}
         {isDisconnected}
+        {announcement}
         size="xl"
         class="w-full"
         background={tileWash.component ? rangeWash : undefined}

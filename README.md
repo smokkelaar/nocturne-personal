@@ -42,7 +42,7 @@ Nocturne/
 - **High Performance** - Optimized queries with PostgreSQL
 - **Authentication** - JWT-based auth with API_SECRET support
 - **Real-time** - SignalR hubs for live data streaming
-- **Data Connectors** - Dexcom Share, Glooko, LibreLinkUp, MiniMed CareLink, MyFitnessPal, Nightscout, and MyLife
+- **Data Connectors** - Dexcom Share, Glooko (also for CamAPS FX and YpsoPump), LibreLinkUp, MiniMed CareLink, MyFitnessPal, Nightscout, and MyLife (ends 2026)
 - **PostgreSQL** - Modern relational database with EF Core migrations
 - **Observability** - OpenTelemetry (OTLP) export for metrics, traces, and logs
 - **Containerized** - Docker support for all services
@@ -54,9 +54,12 @@ Nocturne/
 - [.NET 11.0 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) or later
 - [Docker Desktop](https://www.docker.com/products/docker-desktop)
 - [Node.js 24+](https://nodejs.org/)
-- [pnpm 9+](https://pnpm.io/)
+- [pnpm 11](https://pnpm.io/)
 - Optional: [Rust](https://rustup.rs/), only to change the alert engine (`crates/`). Without it, the
   build downloads the engine library that main published for your checkout's `crates/`.
+
+On Debian or Ubuntu, `scripts/setup.sh` installs all of these but Docker and Rust, under
+`/opt/nocturne-dev`, and prints the two variables to export. The devcontainer runs it for you.
 
 Aspire orchestrates all services with a single command:
 
@@ -152,11 +155,11 @@ Both scripts are generated: edit their sources in `src/Aspire/Nocturne.Aspire.Ho
 
 Each [GitHub Release](https://github.com/nightscout/nocturne/releases) includes the bundle the script uses, or you can generate it locally.
 
-Download `docker-compose.yaml` and `.env.example` from the [latest release](https://github.com/nightscout/nocturne/releases).
+Download `docker-compose.yaml` and `default.env.example` from the [latest release](https://github.com/nightscout/nocturne/releases).
 
 ```bash
 # 1. Copy the env template and fill in your passwords and domain
-cp .env.example .env
+cp default.env.example .env
 
 # 2. Start Nocturne
 docker compose up -d
@@ -168,8 +171,7 @@ The bundled Caddy is the hop that decides which address Nocturne records in audi
 rate limits against, and by default that is whoever connected to it. Behind a CDN that is the CDN's
 edge, so every visitor sharing a point of presence shares one bucket. Set `TRUSTED_PROXIES` to the
 CDN's published ranges (Cloudflare's are at <https://www.cloudflare.com/ips/>) and Caddy will take
-the visitor's address from `CF-Connecting-IP`, or from the last entry of `X-Forwarded-For` that no
-declared proxy vouched for — but only from those ranges, so nobody else can claim to be someone
+the visitor's address from the last entry of `X-Forwarded-For` that no declared proxy vouched for — but only from those ranges, so nobody else can claim to be someone
 they aren't. This works for any CDN, not just Cloudflare. Leave it alone if no CDN is in front, and
 never set it empty: an empty value is a Caddy startup error, not a way to turn the feature off.
 
@@ -179,7 +181,7 @@ The production compose includes [Watchtower](https://github.com/nicholas-fedor/w
 
 A fresh install has no tenants, so the API answers every request with `503 {"error":"setup_required"}` until the first owner secures the instance. This is expected — it's the signal for the web UI to show the setup wizard. A local `aspire start` skips this step: it seeds a `dev` tenant (see [Quick Start with Aspire](#quick-start-with-aspire-development)).
 
-**In a browser (normal path).** Open your Nocturne site (the apex `https://<BASE_DOMAIN>/`). The setup wizard walks you through creating the first tenant and registering a passkey (or linking an OIDC provider). When it completes you're shown a set of recovery codes — save them. That's the whole setup.
+**In a browser (normal path).** Open your Nocturne site (the apex `https://<BASE_DOMAIN>/`). The setup wizard walks you through creating the first tenant and registering a passkey (or linking an OIDC provider). When it completes you're shown a set of recovery codes — save them. That's the whole setup. Do this as soon as the server is reachable: the first person who opens the site of a fresh install can create its owner account.
 
 **Headless / automated setup (no browser).** Trusted automation can stand up a tenant — create it, configure connectors, change settings, push data — before any human registers a passkey, using the `INSTANCE_KEY` from your `.env`. The instance key is the highest-trust service credential (cross-tenant platform admin), so treat it like a root password. Requests authenticate with two headers: `X-Instance-Key` carrying the **SHA-256 hex of `INSTANCE_KEY`**, and an `X-Instance-Service` marker naming the caller.
 
@@ -294,12 +296,6 @@ Both the API and web containers are instrumented with OpenTelemetry and export m
 Full setup guide: [Observability docs](src/Web/packages/portal/src/content/docs/observability.svx).
 
 ## Other stuff
-
-### License
-
-Nocturne is licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](https://www.gnu.org/licenses/agpl-3.0.html). Commercial licensing is available for organizations that need to use Nocturne without AGPL obligations — contact the maintainers for details.
-
-The client SDKs generated from its API (`sdk/`, published for TypeScript, C#, Python, Java, Kotlin, Swift and Rust) are licensed under the GNU Affero General Public License, version 3 or (at your option) any later version (AGPL-3.0-or-later). Each package ships the license text, which is also in [sdk/LICENSE](sdk/LICENSE).
 
 ### Disclaimer
 

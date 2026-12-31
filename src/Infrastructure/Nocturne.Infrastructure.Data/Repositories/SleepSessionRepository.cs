@@ -1,6 +1,7 @@
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Nocturne.Core.Contracts.Audit;
+using Nocturne.Core.Contracts.Events;
 using Nocturne.Core.Contracts.Repositories;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
@@ -8,6 +9,7 @@ using Nocturne.Core.Models.Connectors;
 using Nocturne.Infrastructure.Data.Entities;
 using Nocturne.Infrastructure.Data.Extensions;
 using Nocturne.Infrastructure.Data.Mappers;
+using Nocturne.Infrastructure.Data.Repositories.V4;
 using Nocturne.Infrastructure.Data.Services;
 
 namespace Nocturne.Infrastructure.Data.Repositories;
@@ -16,32 +18,65 @@ namespace Nocturne.Infrastructure.Data.Repositories;
 /// Repository for managing sleep sessions recorded by wearables or health platforms. Each call runs on
 /// its own context, or on the caller's <see cref="DbUnitOfWork"/> when constructed over one.
 /// </summary>
+/// <remarks>
+/// A committed write that stores, changes or deletes a session is announced
+/// (<see cref="IRecordChangePublisher"/>) as <see cref="SleepSession"/>, naming no record; one on a unit
+/// is announced by the unit's owner after its commit (<see cref="DbUnitOfWork.AnnounceAsync"/>). A
+/// re-import release is not: the sessions stay deleted.
+/// </remarks>
 public class SleepSessionRepository : ISleepSessionRepository
 {
     private readonly INocturneDbContextFactory? _contextFactory;
     private readonly DbUnitOfWork? _unit;
     private readonly TimeProvider _time;
+    private readonly IRecordChangePublisher? _changes;
 
-    public SleepSessionRepository(INocturneDbContextFactory contextFactory, TimeProvider? time = null)
+    public SleepSessionRepository(
+        INocturneDbContextFactory contextFactory, TimeProvider time, IRecordChangePublisher? changes = null)
     {
         _contextFactory = contextFactory;
-        _time = time ?? TimeProvider.System;
+        _time = time;
+        _changes = changes;
     }
 
-    internal SleepSessionRepository(DbUnitOfWork unit, TimeProvider? time = null)
+    internal SleepSessionRepository(DbUnitOfWork unit, TimeProvider time)
     {
         _unit = unit ?? throw new ArgumentNullException(nameof(unit));
-        _time = time ?? TimeProvider.System;
+        _time = time;
     }
 
     private ValueTask<DbContextLease> OpenAsync(CancellationToken ct) =>
         DbContextLease.OpenAsync(_unit, _contextFactory, ct);
 
+    private static async Task<int> AnnouncedAsync(DbContextLease lease, IRecordChangePublisher? changes, int written)
+    {
+        if (written > 0)
+            await lease.WroteAsync(changes, typeof(SleepSession));
+        return written;
+    }
+
     /// <inheritdoc />
     public async Task<IEnumerable<SleepSession>> GetSessionsAsync(
         DateTime? from = null, DateTime? to = null, SleepSessionType? type = null, SleepSource? source = null,
         int limit = 100, int offset = 0, bool descending = true, bool includeStages = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        from is not { } start || to is not { } end
+            ? await ReadSessionsAsync(from, to, type, source, limit, offset, descending, includeStages, cancellationToken)
+            : await HistoryReadWindow.BetweenChangesAsync(
+                this, ("sessions", type, source, limit, offset, descending, includeStages), [start, end],
+                async (first, last) =>
+                {
+                    await using var lease = await OpenAsync(cancellationToken);
+                    var sessions = await BuildFilteredQuery(lease.Context, first, last, type, source)
+                        .Select(e => new { e.StartTime, e.EndTime })
+                        .ToListAsync(cancellationToken);
+                    return [.. sessions.SelectMany(s => new[] { s.StartTime, s.EndTime })];
+                },
+                () => ReadSessionsAsync(start, end, type, source, limit, offset, descending, includeStages, cancellationToken));
+
+    private async Task<List<SleepSession>> ReadSessionsAsync(
+        DateTime? from, DateTime? to, SleepSessionType? type, SleepSource? source,
+        int limit, int offset, bool descending, bool includeStages, CancellationToken cancellationToken)
     {
         await using var lease = await OpenAsync(cancellationToken);
         var ctx = lease.Context;
@@ -52,7 +87,7 @@ public class SleepSessionRepository : ISleepSessionRepository
             ? query.OrderByDescending(e => e.StartTime)
             : query.OrderBy(e => e.StartTime);
         var entities = await query.Skip(offset).Take(limit).ToListAsync(cancellationToken);
-        return entities.Select(e => SleepSessionMapper.ToDomainModel(e, includeChildren: includeStages));
+        return [.. entities.Select(e => SleepSessionMapper.ToDomainModel(e, includeChildren: includeStages))];
     }
 
     /// <inheritdoc />
@@ -64,6 +99,15 @@ public class SleepSessionRepository : ISleepSessionRepository
         var ctx = lease.Context;
         var query = BuildFilteredQuery(ctx, from, to, type, source);
         return await query.CountAsync(cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<int> CountSessionsStartingInAsync(DateTime? from, DateTime? to, CancellationToken cancellationToken = default)
+    {
+        await using var lease = await OpenAsync(cancellationToken);
+        return await BuildFilteredQuery(lease.Context, null, null, null, null)
+            .InWindow(e => e.StartTime, from, to)
+            .CountAsync(cancellationToken);
     }
 
     /// <inheritdoc />
@@ -148,17 +192,18 @@ public class SleepSessionRepository : ISleepSessionRepository
     {
         await using var lease = await OpenAsync(cancellationToken);
         var ctx = lease.Context;
-        return await ctx.ExecuteInTransactionAsync(async token =>
+        var upserted = await ctx.ExecuteInTransactionAsync(async token =>
         {
             var entity = SleepSessionMapper.ToEntity(session, ctx.TenantId);
-            var sentCreatedAt = entity.CreatedAt;
+            var sent = (entity.CreatedAt, session.Source, session.OriginalId);
             var hidden = false;
 
             // Dedup by Source + OriginalId first: a re-sync of the same source record replaces
             // that row and keeps its primary key, so the session id (and any reference to it)
             // does not churn. Otherwise dedup by the primary key, which the mapper derives from
             // an incoming session Id, so an upsert carrying an existing session's Id (with a null
-            // or different OriginalId) replaces that row rather than inserting a duplicate key.
+            // or different OriginalId) replaces that row rather than inserting a duplicate key, and
+            // a live row keeps the source record it was stored under (StoredDataSourceExtensions).
             // Both lookups read soft-deleted rows: a user tombstone forbids re-creating the
             // session, and a system-swept one is replaced like a live row. The unique
             // (tenant, source, original_id) index counts soft-deleted rows, so inserting beside
@@ -177,6 +222,7 @@ public class SleepSessionRepository : ISleepSessionRepository
             }
 
             await LockIdAsync(ctx, entity.Id, token);
+            await WriteBackSentStamp.LockAsync(ctx, token);
             var existing = await WithSoftDeleted(ctx).FirstOrDefaultAsync(s => s.Id == entity.Id, token);
             if (existing is null && ctx.HistoryClamped)
             {
@@ -196,6 +242,18 @@ public class SleepSessionRepository : ISleepSessionRepository
             if (existing is not null)
             {
                 entity.CreatedAt = existing.CreatedAt;
+                if (existing.DeletedAt is null)
+                {
+                    entity.WriteBackSentFingerprint = existing.WriteBackSentFingerprint;
+                    entity.UpstreamFingerprint = existing.UpstreamFingerprint;
+                    // A session found by its uuid alone is one Nocturne sent, come back as a copy of itself.
+                    if (existing.OriginalId != entity.OriginalId
+                        || !StoredDataSourceExtensions.UpsertClaims(existing.DataSource, entity.DataSource))
+                        entity.DataSource = existing.DataSource;
+                }
+
+                if (existing.DeletedAt is null && !StoredDataSourceExtensions.UpsertClaims(existing.Source, entity.Source))
+                    (entity.Source, entity.OriginalId) = (existing.Source, existing.OriginalId);
                 ctx.SleepSessions.Remove(existing);
                 await SaveAsync(ctx, hidden, token);
             }
@@ -204,9 +262,11 @@ public class SleepSessionRepository : ISleepSessionRepository
             await ctx.SaveChangesAsync(token);
             var answer = SleepSessionMapper.ToDomainModel(entity, includeChildren: true);
             if (hidden)
-                answer.CreatedAt = sentCreatedAt;
+                (answer.CreatedAt, answer.Source, answer.OriginalId) = sent;
             return answer;
         }, ct: cancellationToken);
+        await lease.WroteAsync(_changes, typeof(SleepSession));
+        return upserted;
     }
 
     /// <summary>
@@ -247,7 +307,11 @@ public class SleepSessionRepository : ISleepSessionRepository
          && (await ctx.HeldKeysFromAsync<SleepSessionEntity>(RecreationBlockKind.OriginalId, [entity.OriginalId], entity.Source, ct)).Count > 0)
         || (await ctx.HeldKeysFromAsync<SleepSessionEntity>(RecreationBlockKind.Id, [entity.Id.ToString()], entity.Source, ct)).Count > 0;
 
-    /// <summary>The primary-key half of the sleep-session key lock, taken last.</summary>
+    /// <summary>
+    /// The primary-key half of the sleep-session key lock, taken after the source-record half. A writer that
+    /// re-inserts a session then takes <see cref="WriteBackSentStamp.LockAsync"/>, so the value write-back
+    /// stored it carries over is not one a stamp is about to replace.
+    /// </summary>
     private static Task LockIdAsync(NocturneDbContext ctx, Guid id, CancellationToken ct) =>
         ctx.LockForTransactionAsync(IdLockClass, $"{ctx.TenantId}|{id}", ct);
 
@@ -256,46 +320,30 @@ public class SleepSessionRepository : ISleepSessionRepository
     {
         await using var lease = await OpenAsync(cancellationToken);
         var ctx = lease.Context;
-        return await ctx.ExecuteInTransactionAsync<SleepSession?>(async token =>
+        var updated = await ctx.ExecuteInTransactionAsync<SleepSession?>(async token =>
         {
+            var stored = await ctx.SleepSessions.AsNoTracking()
+                .Where(s => s.Id == id)
+                .Select(s => new { s.Source, s.SourceApp, s.OriginalId })
+                .FirstOrDefaultAsync(token);
+            if (stored is null)
+                return null;
+
             var entity = SleepSessionMapper.ToEntity(session, ctx.TenantId);
             entity.Id = id;
+            (entity.Source, entity.SourceApp, entity.OriginalId) = (stored.Source, stored.SourceApp, stored.OriginalId);
             if (!string.IsNullOrEmpty(entity.OriginalId))
                 await LockSourceRecordAsync(ctx, entity, token);
             await LockIdAsync(ctx, id, token);
+            await WriteBackSentStamp.LockAsync(ctx, token);
             var existing = await ctx.SleepSessions.FirstOrDefaultAsync(s => s.Id == id, token);
 
             if (existing is null)
                 return null;
 
-            // The unique (tenant, source, original_id) index counts soft-deleted rows, so a move onto
-            // a key another row holds must settle that row first. A live row or a user tombstone keeps
-            // its key (see SoftDeleteDedupExtensions.WhereBlocksRecreation); a system sweep is replaced.
-            if (!string.IsNullOrEmpty(entity.OriginalId))
-            {
-                var holder = await WithSoftDeleted(ctx)
-                    .FirstOrDefaultAsync(
-                        s => s.Id != id && s.Source == entity.Source && s.OriginalId == entity.OriginalId, token);
-                if (holder is not null)
-                {
-                    if (ctx.BlocksRecreation(holder))
-                    {
-                        throw new RecreationBlockedException(
-                            "sleep session",
-                            $"original id '{holder.OriginalId}' from '{holder.Source}'"
-                            + (holder.DeletedAt is null ? string.Empty : ", which the user deleted"));
-                    }
-
-                    ctx.SleepSessions.Remove(holder);
-                }
-                else if (await IsBlockedAsync(ctx, entity, token))
-                {
-                    throw new RecreationBlockedException(
-                        "sleep session", $"original id '{entity.OriginalId}' from '{entity.Source}', which the user deleted");
-                }
-            }
-
             entity.CreatedAt = existing.CreatedAt;
+            entity.WriteBackSentFingerprint = existing.WriteBackSentFingerprint;
+            (entity.DataSource, entity.UpstreamFingerprint) = (existing.DataSource, existing.UpstreamFingerprint);
             ctx.SleepSessions.Remove(existing);
             await ctx.SaveChangesAsync(token);
 
@@ -303,6 +351,9 @@ public class SleepSessionRepository : ISleepSessionRepository
             await ctx.SaveChangesAsync(token);
             return SleepSessionMapper.ToDomainModel(entity, includeChildren: true);
         }, ct: cancellationToken);
+        if (updated is not null)
+            await lease.WroteAsync(_changes, typeof(SleepSession));
+        return updated;
     }
 
     /// <inheritdoc />
@@ -314,7 +365,7 @@ public class SleepSessionRepository : ISleepSessionRepository
     {
         await using var lease = await OpenAsync(cancellationToken);
         var ctx = lease.Context;
-        return await ctx.ExecuteInTransactionAsync(async token =>
+        var deleted = await ctx.ExecuteInTransactionAsync(async token =>
         {
             await LockIdAsync(ctx, id, token);
             var existing = await ctx.SleepSessions.FirstOrDefaultAsync(s => s.Id == id, token);
@@ -326,6 +377,9 @@ public class SleepSessionRepository : ISleepSessionRepository
             await ctx.SaveChangesAsync(token);
             return true;
         }, ct: cancellationToken);
+        if (deleted)
+            await lease.WroteAsync(_changes, typeof(SleepSession));
+        return deleted;
     }
 
     /// <inheritdoc />
@@ -334,8 +388,8 @@ public class SleepSessionRepository : ISleepSessionRepository
     {
         await using var lease = await OpenAsync(cancellationToken);
         var storedSource = source.ToString();
-        return await lease.Context.SleepSessions.PurgeAsync(
-            s => s.Source == storedSource && s.SourceApp == sourceApp, cancellationToken);
+        return await AnnouncedAsync(lease, _changes, await lease.Context.SleepSessions.PurgeAsync(
+            s => s.Source == storedSource && s.SourceApp == sourceApp, cancellationToken));
     }
 
     /// <inheritdoc />
@@ -360,13 +414,13 @@ public class SleepSessionRepository : ISleepSessionRepository
     {
         await using var lease = await OpenAsync(cancellationToken);
         var storedSource = source.ToString();
-        return await lease.Context.SleepSessions
+        return await AnnouncedAsync(lease, _changes, await lease.Context.SleepSessions
             .Where(s => s.Source == storedSource && s.SourceApp == sourceApp
                         && s.DeletedAt == null && ids.Contains(s.Id))
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(s => s.DeletedAt, deletedAt)
                 .SetProperty(s => EF.Property<bool>(s, NocturneDbContext.DeletedByUserProperty), false),
-                cancellationToken);
+                cancellationToken));
     }
 
     /// <inheritdoc />
@@ -375,7 +429,21 @@ public class SleepSessionRepository : ISleepSessionRepository
         CancellationToken cancellationToken = default)
     {
         await using var lease = await OpenAsync(cancellationToken);
-        var sessions = FromSourceApp(lease.Context, source, sourceApp).AsNoTracking();
+        return await DescribeAsync(FromSourceApp(lease.Context, source, sourceApp), since, last24Hours, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<SleepSessionStats?> DescribeDataSourceAsync(
+        string dataSource, DateTime? since, DateTime last24Hours, CancellationToken cancellationToken = default)
+    {
+        await using var lease = await OpenAsync(cancellationToken);
+        return await DescribeAsync(FromDataSource(lease.Context, dataSource), since, last24Hours, cancellationToken);
+    }
+
+    private static async Task<SleepSessionStats?> DescribeAsync(
+        IQueryable<SleepSessionEntity> sessions, DateTime? since, DateTime last24Hours, CancellationToken cancellationToken)
+    {
+        sessions = sessions.AsNoTracking();
         if (since is { } from)
             sessions = sessions.Where(s => s.StartTime >= from);
         return await sessions
@@ -395,8 +463,20 @@ public class SleepSessionRepository : ISleepSessionRepository
     {
         await using var lease = await OpenAsync(cancellationToken);
         var ctx = lease.Context;
-        return await ctx.AuditedSoftDeleteAsync(
-            FromSourceApp(ctx, source, sourceApp), auditContext, scope, ct: cancellationToken);
+        await ctx.ClaimHiddenDeletesAsync(FromSourceApp(ctx, source, sourceApp), auditContext, scope, cancellationToken);
+        return await AnnouncedAsync(lease, _changes, await ctx.AuditedSoftDeleteAsync(
+            FromSourceApp(ctx, source, sourceApp), auditContext, scope, ct: cancellationToken));
+    }
+
+    /// <inheritdoc />
+    public async Task<int> DeleteDataSourceAsync(
+        string dataSource, IAuditContext auditContext, string scope, CancellationToken cancellationToken = default)
+    {
+        await using var lease = await OpenAsync(cancellationToken);
+        var ctx = lease.Context;
+        await ctx.ClaimHiddenDeletesAsync(FromDataSource(ctx, dataSource), auditContext, scope, cancellationToken);
+        return await AnnouncedAsync(lease, _changes, await ctx.AuditedSoftDeleteAsync(
+            FromDataSource(ctx, dataSource), auditContext, scope, ct: cancellationToken));
     }
 
     /// <inheritdoc />
@@ -412,6 +492,23 @@ public class SleepSessionRepository : ISleepSessionRepository
         await ctx.ReleaseAsync<SleepSessionEntity>(RecordSelector.ForSource(source.ToString()), cancellationToken);
         return released;
     }
+
+    /// <inheritdoc />
+    public async Task<int> AllowDataSourceReimportAsync(
+        string dataSource, IAuditContext auditContext, string scope, CancellationToken cancellationToken = default)
+    {
+        await using var lease = await OpenAsync(cancellationToken);
+        var ctx = lease.Context;
+        var released = await ctx.AuditedAllowReimportAsync(
+            FromDataSource(ctx, dataSource), auditContext, scope, cancellationToken);
+        // A block does not keep the connector either: the release covers every session stored from an activity.
+        await ctx.ReleaseAsync<SleepSessionEntity>(
+            RecordSelector.ForSource(ActivityStateSpanMapper.StoredSleepSessionSource), cancellationToken);
+        return released;
+    }
+
+    private static IQueryable<SleepSessionEntity> FromDataSource(NocturneDbContext ctx, string dataSource) =>
+        ctx.SleepSessions.Where(s => s.DataSource == dataSource);
 
     private static IQueryable<SleepSessionEntity> FromSourceApp(
         NocturneDbContext ctx, SleepSource source, string sourceApp)

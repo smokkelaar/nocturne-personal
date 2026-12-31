@@ -81,22 +81,23 @@ public class LegacyFallbackServiceTests
             .ReturnsAsync((Guid id, CancellationToken _) => _instances.FirstOrDefault(i => i.Id == id));
         _lock.Setup(t => t.ExecuteAsync(
                 It.IsAny<Func<ITrackerRepository, DbUnitOfWork, CancellationToken, Task<It.IsAnyType>>>(),
-                It.IsAny<Func<ITrackerRepository, It.IsAnyType, CancellationToken, Task<bool>>?>(),
+                It.IsAny<Func<It.IsAnyType, bool>>(),
                 It.IsAny<CancellationToken>()))
             .Returns(new InvocationFunc(invocation => Invoke(
                 nameof(RunUnderConsumableLockAsync), invocation, invocation.Arguments[0]!, invocation.Arguments[2]!)));
         _trackers.Setup(t => t.ExecuteUnderDefinitionLockAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<Func<ITrackerRepository, CancellationToken, Task<It.IsAnyType>>>(),
-                It.IsAny<Func<ITrackerRepository, It.IsAnyType, CancellationToken, Task<bool>>?>(),
+                It.IsAny<Func<It.IsAnyType, bool>>(),
                 It.IsAny<CancellationToken>()))
             .Returns(new InvocationFunc(invocation => Invoke(
                 nameof(RunUnderDefinitionLockAsync), invocation, invocation.Arguments[1]!, invocation.Arguments[3]!)));
 
         _deviceEvents.Setup(r => r.GetLatestByEventTypesAsync(
-                It.IsAny<DeviceEventType[]>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((DeviceEventType[] types, Guid? _, CancellationToken _) => types
+                It.IsAny<DeviceEventType[]>(), It.IsAny<Guid?>(), It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((DeviceEventType[] types, Guid? _, DateTime? asOf, CancellationToken _) => types
                 .SelectMany(t => _events.GetValueOrDefault(t) ?? [])
+                .Where(e => asOf is null || e.Timestamp <= asOf)
                 .MaxBy(e => e.Timestamp));
         _deviceEvents.Setup(r => r.CountByEventTypesSinceAsync(
                 It.IsAny<DeviceEventType[]>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
@@ -160,6 +161,16 @@ public class LegacyFallbackServiceTests
         site.Kind.Should().Be(LegacyConsumableKind.Site);
         site.LatestEvent.Id.Should().Be(change.Id);
         site.Spec.Should().BeEquivalentTo(ConsumableTrackerSpecs.Generic(LegacyConsumableKind.Site));
+    }
+
+    [Fact]
+    public async Task AnEventDatedAhead_IsNotTheOneTheFallbackStartsAt()
+    {
+        var site = Event(DeviceEventType.SiteChange, Now.AddHours(-20));
+        Event(DeviceEventType.SiteChange, Now.AddHours(3));
+
+        (await _service.GetAsync(readDeviceAges: true)).Fallbacks.Should().ContainSingle()
+            .Which.LatestEvent.Id.Should().Be(site.Id);
     }
 
     [Fact]
@@ -282,7 +293,7 @@ public class LegacyFallbackServiceTests
         _trackers.Verify(t => t.ExecuteUnderDefinitionLockAsync(
             definition.Id,
             It.IsAny<Func<ITrackerRepository, CancellationToken, Task<TrackerSuccessionResult>>>(),
-            It.IsAny<Func<ITrackerRepository, TrackerSuccessionResult, CancellationToken, Task<bool>>?>(),
+            It.IsAny<Func<TrackerSuccessionResult, bool>>(),
             It.IsAny<CancellationToken>()), Times.Once);
         _broadcast.Verify(b => b.BroadcastTrackerDefinitionUpdateAsync(definition.Id), Times.Once);
 
@@ -383,33 +394,25 @@ public class LegacyFallbackServiceTests
     }
 
     [Fact]
-    public async Task ACommitThatReportedFailure_LandedWhenItsDefinitionAndRunExist()
+    public async Task ACommitThatReportedFailure_StandsUnjudgedOnlyWhenNothingWasCreated()
     {
         Event(DeviceEventType.SiteChange, Now.AddHours(-20));
-        Delegate? verify = null;
+        Delegate? stands = null;
         _lock.Setup(t => t.ExecuteAsync(
                 It.IsAny<Func<ITrackerRepository, DbUnitOfWork, CancellationToken, Task<It.IsAnyType>>>(),
-                It.IsAny<Func<ITrackerRepository, It.IsAnyType, CancellationToken, Task<bool>>?>(),
+                It.IsAny<Func<It.IsAnyType, bool>>(),
                 It.IsAny<CancellationToken>()))
             .Returns(new InvocationFunc(invocation =>
             {
-                verify = (Delegate)invocation.Arguments[1]!;
+                stands = (Delegate)invocation.Arguments[1]!;
                 return Invoke(nameof(RunUnderConsumableLockAsync), invocation, invocation.Arguments[0]!, invocation.Arguments[2]!);
             }));
         await _service.CreateTrackersAsync([LegacyConsumableKind.Site], UserId);
-        var check = (Func<ITrackerRepository, CreatedConsumableTracker?, CancellationToken, Task<bool>>)verify!;
+        var standsWithoutCheck = (Func<CreatedConsumableTracker?, bool>)stands!;
 
-        var definition = _definitions.Single();
-        var run = _instances.Single();
-        var spec = ConsumableTrackerSpecs.Generic(LegacyConsumableKind.Site);
-        var empty = new Mock<ITrackerRepository>().Object;
-
-        (await check(empty, null, default)).Should().BeTrue();
-        (await check(_trackers.Object, new(definition, spec, run, null), default)).Should().BeTrue();
-        (await check(_trackers.Object, new(definition, spec, null, null), default)).Should().BeTrue();
-        (await check(_trackers.Object, new(definition, spec, new TrackerInstance { Id = Guid.NewGuid(), Definition = definition }, null), default))
+        standsWithoutCheck(null).Should().BeTrue();
+        standsWithoutCheck(new(_definitions.Single(), ConsumableTrackerSpecs.Generic(LegacyConsumableKind.Site), null, null))
             .Should().BeFalse();
-        (await check(empty, new(definition, spec, null, null), default)).Should().BeFalse();
     }
 
     [Fact]

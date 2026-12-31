@@ -13,17 +13,11 @@ namespace Nocturne.Core.Contracts.Repositories;
 public interface ISleepSessionRepository
 {
     /// <summary>
-    /// Queries sleep sessions with optional filtering by time range, type, and source.
+    /// A page of the sleep sessions that end at or after <paramref name="from"/> and start at or before
+    /// <paramref name="to"/>, null for no bound, by start time, newest first when <paramref name="descending"/> is
+    /// <c>true</c>. A null <paramref name="type"/> or <paramref name="source"/> filters nothing.
+    /// <see cref="SleepSession.Stages"/> is populated only when <paramref name="includeStages"/> is <c>true</c>.
     /// </summary>
-    /// <param name="from">Optional start of the time range (inclusive).</param>
-    /// <param name="to">Optional end of the time range (inclusive).</param>
-    /// <param name="type">Optional <see cref="SleepSessionType"/> filter.</param>
-    /// <param name="source">Optional <see cref="SleepSource"/> filter.</param>
-    /// <param name="limit">Maximum number of records to return.</param>
-    /// <param name="offset">Number of records to skip for pagination.</param>
-    /// <param name="descending">When <c>true</c>, orders by start time descending.</param>
-    /// <param name="includeStages">When <c>true</c>, populates <see cref="SleepSession.Stages"/> on each record.</param>
-    /// <returns>A collection of matching <see cref="SleepSession"/> records.</returns>
     Task<IEnumerable<SleepSession>> GetSessionsAsync(
         DateTime? from = null,
         DateTime? to = null,
@@ -35,20 +29,16 @@ public interface ISleepSessionRepository
         bool includeStages = false,
         CancellationToken cancellationToken = default);
 
-    /// <summary>
-    /// Counts sleep sessions matching the specified filters.
-    /// </summary>
-    /// <param name="from">Optional start of the time range (inclusive).</param>
-    /// <param name="to">Optional end of the time range (inclusive).</param>
-    /// <param name="type">Optional <see cref="SleepSessionType"/> filter.</param>
-    /// <param name="source">Optional <see cref="SleepSource"/> filter.</param>
-    /// <returns>The total number of matching records.</returns>
+    /// <summary>Counts the sleep sessions <see cref="GetSessionsAsync"/> pages through for the same filters.</summary>
     Task<int> CountSessionsAsync(
         DateTime? from = null,
         DateTime? to = null,
         SleepSessionType? type = null,
         SleepSource? source = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>The number of sessions that start in <c>[from, to]</c>, a null bound being none.</summary>
+    Task<int> CountSessionsStartingInAsync(DateTime? from, DateTime? to, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Whether any session overlaps <c>[from, to)</c>: starts before <paramref name="to"/> and ends at or after
@@ -89,8 +79,6 @@ public interface ISleepSessionRepository
     /// <summary>
     /// Creates or updates a sleep session, matched by its identifier or original ID.
     /// </summary>
-    /// <param name="session">The <see cref="SleepSession"/> to upsert.</param>
-    /// <returns>The persisted <see cref="SleepSession"/>.</returns>
     /// <exception cref="V4.Repositories.RecreationBlockedException">
     /// The session matches one the user deleted, which a re-upload never brings back.
     /// </exception>
@@ -98,12 +86,14 @@ public interface ISleepSessionRepository
         SleepSession session,
         CancellationToken cancellationToken = default);
 
-    /// <param name="session">The updated <see cref="SleepSession"/> data.</param>
+    /// <param name="id">The session row id.</param>
+    /// <param name="session">
+    /// The updated <see cref="SleepSession"/> data. Its <see cref="SleepSession.Source"/>,
+    /// <see cref="SleepSession.SourceApp"/> and <see cref="SleepSession.OriginalId"/> are ignored: the
+    /// stored ones are kept, as a source-keyed reconcile finds the session by them.
+    /// </param>
+    /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The updated <see cref="SleepSession"/>, or <c>null</c> if not found.</returns>
-    /// <exception cref="V4.Repositories.RecreationBlockedException">
-    /// The update moves the session onto a source and original ID that another live session, or one
-    /// the user deleted, holds.
-    /// </exception>
     Task<SleepSession?> UpdateSessionAsync(
         Guid id,
         SleepSession session,
@@ -152,7 +142,8 @@ public interface ISleepSessionRepository
     /// <summary>
     /// Soft-deletes the live sessions <paramref name="sourceApp"/> recorded through
     /// <paramref name="source"/> for <paramref name="auditContext"/>, recording one summary row for
-    /// <paramref name="scope"/>. Returns the number deleted.
+    /// <paramref name="scope"/>. A session that a sync had deleted is then erased after the retention time too, and
+    /// may still be imported again. Returns the number of live sessions deleted.
     /// </summary>
     Task<int> DeleteSourceAppAsync(
         SleepSource source, string sourceApp, IAuditContext auditContext, string scope,
@@ -166,6 +157,18 @@ public interface ISleepSessionRepository
     Task<int> AllowSourceAppReimportAsync(
         SleepSource source, string sourceApp, IAuditContext auditContext, string scope,
         CancellationToken cancellationToken = default);
+
+    /// <summary><see cref="DescribeSourceAppAsync"/>, of the sessions the connector <paramref name="dataSource"/> stored.</summary>
+    Task<SleepSessionStats?> DescribeDataSourceAsync(
+        string dataSource, DateTime? since, DateTime last24Hours, CancellationToken cancellationToken = default);
+
+    /// <summary><see cref="DeleteSourceAppAsync"/>, of the sessions the connector <paramref name="dataSource"/> stored.</summary>
+    Task<int> DeleteDataSourceAsync(
+        string dataSource, IAuditContext auditContext, string scope, CancellationToken cancellationToken = default);
+
+    /// <summary><see cref="AllowSourceAppReimportAsync"/>, of the sessions the connector <paramref name="dataSource"/> stored.</summary>
+    Task<int> AllowDataSourceReimportAsync(
+        string dataSource, IAuditContext auditContext, string scope, CancellationToken cancellationToken = default);
 }
 
 /// <summary>How many sessions a source recorded, and over what span.</summary>

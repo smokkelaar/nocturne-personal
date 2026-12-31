@@ -20,9 +20,11 @@ import CalendarPage from "./CalendarPageHarness.test.svelte";
 
 describe("calendar error view", () => {
   it("has one top-level heading, and it names the failure", async () => {
-    render(CalendarPage, {});
+    await render(CalendarPage, {});
 
-    await expect.element(page.getByRole("heading", { level: 1, name: "Could not load the calendar" })).toBeVisible();
+    await expect
+      .element(page.getByRole("heading", { level: 1, name: "Could not load the calendar" }))
+      .toBeVisible();
     expect(page.getByRole("heading", { level: 1 }).elements()).toHaveLength(1);
   });
 });

@@ -24,26 +24,14 @@
     onDeleteComplete?: () => Promise<void>;
   }
 
-  let {
-    open = $bindable(false),
-    source,
-    windowDays,
-    onCancel,
-    onDeleteComplete,
-  }: Props = $props();
+  let { open = $bindable(false), source, windowDays, onCancel, onDeleteComplete }: Props = $props();
 
   const canManage = $derived(
-    canChangeTenantSettings(
-      page.data.effectivePermissions,
-      page.data.refusedAsDemoSubject
-    )
+    canChangeTenantSettings(page.data.effectivePermissions, page.data.refusedAsDemoSubject)
   );
 
   const canSetUp = $derived(
-    canSetUpConnectors(
-      page.data.effectivePermissions,
-      page.data.refusedAsDemoSubject
-    )
+    canSetUpConnectors(page.data.effectivePermissions, page.data.refusedAsDemoSubject)
   );
 
   let showDeleteConfirmDialog = $state(false);
@@ -88,9 +76,7 @@
         </div>
 
         <div class="space-y-2">
-          <p class="text-muted-foreground">
-            Records in the last {windowDays} days
-          </p>
+          <p class="text-muted-foreground">Records in the last {windowDays} days</p>
           {#if recordCounts.length > 0}
             <RecordTypeCounts counts={recordCounts} />
           {:else}
@@ -108,10 +94,7 @@
       <Dialog.Footer>
         <Button variant="outline" onclick={cancel}>Cancel</Button>
         {#if canManage && source.canDelete}
-          <Button
-            variant="outline-destructive"
-            onclick={() => (showDeleteConfirmDialog = true)}
-          >
+          <Button variant="outline-destructive" onclick={() => (showDeleteConfirmDialog = true)}>
             <Trash2 class="h-4 w-4" />
             Delete data...
           </Button>
@@ -132,10 +115,15 @@
       title: "Nothing left to delete",
       message: "This data source has no data left to delete.",
     }}
-    onDelete={(allowReimport) =>
-      deleteDataSourceDataRemote({ id: key, allowReimport })}
-    onDeleted={async () => {
-      open = false;
+    refusals={{
+      sync_running:
+        "A sync or a delete is in progress for this connector. Wait until it is complete, then try again.",
+      import_running:
+        "An import or a delete is in progress for this connector. Wait until it is complete, then try again.",
+    }}
+    onDelete={(allowReimport) => deleteDataSourceDataRemote({ id: key, allowReimport })}
+    onDeleted={async (stillShown) => {
+      if (stillShown) open = false;
       await onDeleteComplete?.();
     }}
   />

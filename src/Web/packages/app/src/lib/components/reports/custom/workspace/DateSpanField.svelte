@@ -8,6 +8,7 @@
   import { Button } from "#lib/components/ui/button/index.js";
   import * as Popover from "#lib/components/ui/popover/index.js";
   import { RangeCalendar } from "#lib/components/ui/range-calendar/index.js";
+  import { reportToday } from "#lib/reports/report-day.js";
   import { formatLocale } from "#lib/utils/formatting.js";
   import CalendarDays from "@lucide/svelte/icons/calendar-days";
   import { spanLabel } from "./clock.js";
@@ -34,9 +35,7 @@
   }: Props = $props();
 
   const range = $derived<DateRange | undefined>(
-    value
-      ? { start: parseDate(value.from), end: parseDate(value.to) }
-      : undefined
+    value ? { start: parseDate(value.from), end: parseDate(value.to) } : undefined
   );
 
   const text = spanLabel;
@@ -69,6 +68,7 @@
       value={range}
       captionLayout="dropdown"
       locale={formatLocale()}
+      today={parseDate(reportToday())}
       onValueChange={pick}
     />
   </Popover.Content>

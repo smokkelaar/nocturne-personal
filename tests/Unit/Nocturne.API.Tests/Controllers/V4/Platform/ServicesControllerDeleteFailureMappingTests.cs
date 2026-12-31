@@ -2,17 +2,14 @@ using Nocturne.API.Authorization;
 using FluentAssertions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using Moq;
 using Nocturne.API.Controllers.V4.Platform;
 using Nocturne.API.Extensions;
 using Nocturne.API.Tests.TestDoubles;
-using Nocturne.API.Multitenancy;
 using Nocturne.API.Services.Connectors;
 using Nocturne.Connectors.Oura.Configurations;
 using Nocturne.Core.Contracts.Connectors;
 using Nocturne.Core.Models.Services;
-using Nocturne.Tests.Shared.Infrastructure;
 using Xunit;
 
 namespace Nocturne.API.Tests.Controllers.V4.Platform;
@@ -38,9 +35,7 @@ public class ServicesControllerDeleteFailureMappingTests
             Mock.Of<IConnectionService>(),
             Mock.Of<IConnectorHealthService>(),
             Mock.Of<IConnectorSyncService>(),
-            Mock.Of<ILogger<ServicesController>>(),
-            new SettableTenantAccessor(),
-            Options.Create(new BaseDomainOptions()))
+            Mock.Of<ILogger<ServicesController>>())
         {
             ProblemDetailsFactory = new EchoingProblemDetailsFactory(),
         };
@@ -129,6 +124,25 @@ public class ServicesControllerDeleteFailureMappingTests
                 "A sync is running"));
 
         var response = await CreateController().DeleteConnectorData(connector, cancellationToken: CancellationToken.None);
+
+        var conflict = response.Result.Should().BeOfType<ObjectResult>().Subject;
+        conflict.StatusCode.Should().Be(409);
+        conflict.Value.Should().BeOfType<ProblemDetails>()
+            .Which.Extensions.Should().Contain(ProblemCodeExtensions.CodeExtension, code);
+    }
+
+    [Theory]
+    [InlineData(ConnectorId, "sync_running")]
+    [InlineData(OuraConnectorConfiguration.Name, "import_running")]
+    public async Task DeleteDataSourceData_SyncRunning_Returns409_WithACodeForWhatIsRunning(string connector, string code)
+    {
+        _ = typeof(OuraConnectorConfiguration);
+        _dataSourceService
+            .Setup(s => s.DeleteDataSourceDataAsync("ds-1", It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DataSourceDeleteResult.Failed(
+                connector, DataSourceDeleteError.SyncRunning, "A delete is running"));
+
+        var response = await CreateController().DeleteDataSourceData("ds-1", cancellationToken: CancellationToken.None);
 
         var conflict = response.Result.Should().BeOfType<ObjectResult>().Subject;
         conflict.StatusCode.Should().Be(409);

@@ -92,13 +92,49 @@ public class MetadataController : ControllerBase
     }
 
     /// <summary>
+    /// The values a chart or clock element setting may take, which the clock editor, the dashboard and
+    /// the appearance settings offer and the checks of a saved preference or clock face accept.
+    /// </summary>
+    [HttpGet("chart-options")]
+    [RemoteQuery]
+    [ApiExplorerSettings(IgnoreApi = false)]
+    [ProducesResponseType(typeof(ChartOptionsDto), 200)]
+    public ActionResult<ChartOptionsDto> GetChartOptions() => Ok(new ChartOptionsDto());
+
+    /// <summary>
+    /// Exists solely so NSwag generates the TypeScript enums of the chart's prediction display,
+    /// color and area modes, which the web reads instead of a served list.
+    /// </summary>
+    [HttpGet("chart-modes")]
+    [ApiExplorerSettings(IgnoreApi = false)]
+    [ProducesResponseType(typeof(ChartModesMetadata), 200)]
+    public ActionResult<ChartModesMetadata> GetChartModes() => Ok(new ChartModesMetadata());
+
+    /// <summary>
+    /// The energy unit of every region format, for a person who follows their region. Also carries the
+    /// constrained display preferences (units, formats, themes, palettes and regions), so NSwag generates
+    /// the TypeScript enums that the web reads instead of a list of its own.
+    /// </summary>
+    [HttpGet("display-preference-options")]
+    [ApiExplorerSettings(IgnoreApi = false)]
+    [ProducesResponseType(typeof(DisplayPreferenceOptionsMetadata), 200)]
+    public ActionResult<DisplayPreferenceOptionsMetadata> GetDisplayPreferenceOptions() =>
+        Ok(new DisplayPreferenceOptionsMetadata());
+
+    /// <summary>Exists solely for NSwag: see <see cref="AlarmVibrationPatternsMetadata"/>.</summary>
+    [HttpGet("alarm-vibration-patterns")]
+    [ApiExplorerSettings(IgnoreApi = false)]
+    [ProducesResponseType(typeof(AlarmVibrationPatternsMetadata), 200)]
+    public ActionResult<AlarmVibrationPatternsMetadata> GetAlarmVibrationPatterns() =>
+        Ok(new AlarmVibrationPatternsMetadata());
+
+    /// <summary>
     /// Get the alert condition tree shape. Exists solely so NSwag generates TypeScript
     /// interfaces for <see cref="ConditionNode"/> and every condition payload record
     /// — they're stored as opaque JSON on the rule entity and not otherwise reachable
     /// through a controller signature.
     /// </summary>
     [HttpGet("alert-condition-types")]
-    [RemoteQuery]
     [ApiExplorerSettings(IgnoreApi = false)]
     [ProducesResponseType(typeof(AlertConditionTypesMetadata), 200)]
     public ActionResult<AlertConditionTypesMetadata> GetAlertConditionTypes()
@@ -119,7 +155,6 @@ public class MetadataController : ControllerBase
     /// </summary>
     /// <returns>Auth error codes metadata</returns>
     [HttpGet("auth-error-codes")]
-    [RemoteQuery]
     [ApiExplorerSettings(IgnoreApi = false)]
     [ProducesResponseType(typeof(AuthErrorCodesMetadata), 200)]
     public ActionResult<AuthErrorCodesMetadata> GetAuthErrorCodes()
@@ -134,13 +169,36 @@ public class MetadataController : ControllerBase
     }
 
     /// <summary>
+    /// Exists solely so NSwag generates the enums an OAuth client compares with: the token endpoint's
+    /// error codes, its grant types and the token type hints.
+    /// </summary>
+    [HttpGet("oauth-vocabulary")]
+    [ApiExplorerSettings(IgnoreApi = false)]
+    [ProducesResponseType(typeof(OAuthVocabularyMetadata), 200)]
+    public ActionResult<OAuthVocabularyMetadata> GetOAuthVocabulary() => Ok(new OAuthVocabularyMetadata());
+
+    /// <summary>Exists solely so NSwag generates <see cref="HubEvent"/>, which every SignalR client listens by.</summary>
+    [HttpGet("hub-events")]
+    [ApiExplorerSettings(IgnoreApi = false)]
+    [ProducesResponseType(typeof(HubEventsMetadata), 200)]
+    public ActionResult<HubEventsMetadata> GetHubEvents() => Ok(new HubEventsMetadata());
+
+    /// <summary>
+    /// Exists solely so NSwag generates the TypeScript enums of the <c>reason</c> parameter, which the
+    /// login and setup pages compare it to.
+    /// </summary>
+    [HttpGet("sign-in-refusals")]
+    [ApiExplorerSettings(IgnoreApi = false)]
+    [ProducesResponseType(typeof(SignInRefusalsMetadata), 200)]
+    public ActionResult<SignInRefusalsMetadata> GetSignInRefusals() => Ok(new SignInRefusalsMetadata());
+
+    /// <summary>
     /// Get tracker realtime actions metadata
     /// This endpoint ensures NSwag generates TypeScript types for TrackerRealtimeAction, the
     /// <c>action</c> of every <c>trackerUpdate</c> event, which the web app validates against
     /// </summary>
     /// <returns>Tracker realtime actions metadata</returns>
     [HttpGet("tracker-realtime-actions")]
-    [RemoteQuery]
     [ApiExplorerSettings(IgnoreApi = false)]
     [ProducesResponseType(typeof(TrackerRealtimeActionsMetadata), 200)]
     public ActionResult<TrackerRealtimeActionsMetadata> GetTrackerRealtimeActions()
@@ -173,7 +231,6 @@ public class MetadataController : ControllerBase
     /// </summary>
     /// <returns>Sync phase metadata</returns>
     [HttpGet("sync-phases")]
-    [RemoteQuery]
     [ApiExplorerSettings(IgnoreApi = false)]
     [ProducesResponseType(typeof(SyncPhasesMetadata), 200)]
     public ActionResult<SyncPhasesMetadata> GetSyncPhases()
@@ -206,13 +263,21 @@ public class MetadataController : ControllerBase
     }
 
     /// <summary>
+    /// Get the bodies the API posts to the web app's chat routes. Exists so the generated client
+    /// carries <see cref="ChatAlertDispatch"/> and <see cref="ChatRelayNoticeDispatch"/>, which the chat bot parses.
+    /// </summary>
+    [HttpGet("chat-alert-dispatch")]
+    [ApiExplorerSettings(IgnoreApi = false)]
+    [ProducesResponseType(typeof(ChatAlertDispatchMetadata), 200)]
+    public ActionResult<ChatAlertDispatchMetadata> GetChatAlertDispatch() => Ok(new ChatAlertDispatchMetadata());
+
+    /// <summary>
     /// Get TOTP setup failure codes metadata
     /// This endpoint ensures NSwag generates TypeScript types for TotpSetupFailure, which the
     /// verify-setup endpoint returns as the <c>detail</c> of its 400 and the web app turns into copy
     /// </summary>
     /// <returns>TOTP setup failure codes metadata</returns>
     [HttpGet("totp-setup-failures")]
-    [RemoteQuery]
     [ApiExplorerSettings(IgnoreApi = false)]
     [ProducesResponseType(typeof(TotpSetupFailuresMetadata), 200)]
     public ActionResult<TotpSetupFailuresMetadata> GetTotpSetupFailures()
@@ -250,7 +315,6 @@ public class MetadataController : ControllerBase
     /// </summary>
     /// <returns>Permission atoms metadata</returns>
     [HttpGet("permission-atoms")]
-    [RemoteQuery]
     [ApiExplorerSettings(IgnoreApi = false)]
     [ProducesResponseType(typeof(PermissionAtomsMetadata), 200)]
     public ActionResult<PermissionAtomsMetadata> GetPermissionAtoms()
@@ -265,13 +329,13 @@ public class MetadataController : ControllerBase
     }
 
     /// <summary>
-    /// Get the notification label keys and in-app notification types metadata
-    /// This endpoint ensures NSwag generates TypeScript enums for NotificationLabel and
-    /// InAppNotificationType, which the web app's label map and notification components are checked against
+    /// Get the notification label keys, in-app notification types and built-in action ids
+    /// This endpoint ensures NSwag generates TypeScript enums for NotificationLabel,
+    /// InAppNotificationType and NotificationActionId, which the web app's label map and notification
+    /// components are checked against
     /// </summary>
     /// <returns>Notification labels metadata</returns>
     [HttpGet("notification-labels")]
-    [RemoteQuery]
     [ApiExplorerSettings(IgnoreApi = false)]
     [ProducesResponseType(typeof(NotificationLabelsMetadata), 200)]
     public ActionResult<NotificationLabelsMetadata> GetNotificationLabels()
@@ -281,7 +345,8 @@ public class MetadataController : ControllerBase
             {
                 AvailableLabels = Enum.GetValues<NotificationLabel>(),
                 Types = Enum.GetValues<InAppNotificationType>(),
-                Description = "Keys the backend files as a notification's title, subtitle or action label, and the type of every in-app notification",
+                ActionIds = Enum.GetValues<NotificationActionId>(),
+                Description = "Keys the backend files as a notification's title, subtitle or action label, the type of every in-app notification, and the id of every built-in action",
             }
         );
     }
@@ -357,6 +422,31 @@ public class AuthErrorCodesMetadata
     public string Description { get; set; } = string.Empty;
 }
 
+/// <summary>The names an OAuth client sends to the token endpoint and reads from its errors.</summary>
+public class OAuthVocabularyMetadata
+{
+    public OAuthErrorCode[] ErrorCodes { get; set; } = Enum.GetValues<OAuthErrorCode>();
+
+    public OAuthTokenGrantType[] GrantTypes { get; set; } = Enum.GetValues<OAuthTokenGrantType>();
+
+    public OAuthTokenTypeHint[] TokenTypeHints { get; set; } = Enum.GetValues<OAuthTokenTypeHint>();
+}
+
+/// <summary>The client method names the SignalR hubs send.</summary>
+public class HubEventsMetadata
+{
+    public HubEvent[] Events { get; set; } = Enum.GetValues<HubEvent>();
+}
+
+/// <summary>The names the <c>reason</c> parameter of a refused sign-in's redirect can hold.</summary>
+public class SignInRefusalsMetadata
+{
+    public SignInRefusal[] Refusals { get; set; } = Enum.GetValues<SignInRefusal>();
+
+    /// <summary>The names only setup's page is sent, beside <see cref="Refusals"/>.</summary>
+    public SetupSignInFailure[] SetupFailures { get; set; } = Enum.GetValues<SetupSignInFailure>();
+}
+
 /// <summary>
 /// The messages <see cref="Hubs.HomeAssistantHub"/> sends, one property per message, named for it.
 /// Each property is null in the response; it exists for its type.
@@ -390,6 +480,14 @@ public class HomeAssistantHubMessagesMetadata
     /// Description of the messages
     /// </summary>
     public string Description { get; set; } = string.Empty;
+}
+
+/// <summary>The bodies of an alert and a relay notice to the chat bot. Both are null in the response; they exist for their types.</summary>
+public class ChatAlertDispatchMetadata
+{
+    public ChatAlertDispatch? Dispatch { get; set; }
+
+    public ChatRelayNoticeDispatch? RelayNotice { get; set; }
 }
 
 /// <summary>
@@ -438,6 +536,11 @@ public class NotificationLabelsMetadata
     /// Every in-app notification type
     /// </summary>
     public InAppNotificationType[] Types { get; set; } = [];
+
+    /// <summary>
+    /// Every built-in notification action id
+    /// </summary>
+    public NotificationActionId[] ActionIds { get; set; } = [];
 
     /// <summary>
     /// Description of the notification labels

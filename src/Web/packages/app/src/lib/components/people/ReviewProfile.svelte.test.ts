@@ -12,11 +12,15 @@ function flat(value: number): number[] {
 }
 
 function zones(): string[] {
-  return [...document.querySelectorAll("[data-zone]")].map((zone) => zone.getAttribute("data-zone") ?? "");
+  return [...document.querySelectorAll("[data-zone]")].map(
+    (zone) => zone.getAttribute("data-zone") ?? ""
+  );
 }
 
 function classes(zone: string): string[] {
-  return [...document.querySelectorAll(`[data-zone="${zone}"] path`)].map((path) => path.getAttribute("class") ?? "");
+  return [...document.querySelectorAll(`[data-zone="${zone}"] path`)].map(
+    (path) => path.getAttribute("class") ?? ""
+  );
 }
 
 beforeEach(async () => {
@@ -33,7 +37,12 @@ afterEach(() => {
 
 describe("the compact glucose by hour", () => {
   it("draws each band and the median once in each glucose range, in that range's colour", async () => {
-    render(ReviewProfile, { profile: makeVariedProfile(), thresholds, limited: false, class: "h-8 w-40" });
+    await render(ReviewProfile, {
+      profile: makeVariedProfile(),
+      thresholds,
+      limited: false,
+      class: "h-8 w-40",
+    });
 
     const chart = page.getByTestId("review-profile");
     await expect.element(chart).toBeVisible();
@@ -49,7 +58,12 @@ describe("the compact glucose by hour", () => {
   });
 
   it("clips each range to its own height, so no two ranges draw over the same place", async () => {
-    render(ReviewProfile, { profile: makeVariedProfile(), thresholds, limited: false, class: "h-8 w-40" });
+    await render(ReviewProfile, {
+      profile: makeVariedProfile(),
+      thresholds,
+      limited: false,
+      class: "h-8 w-40",
+    });
     await expect.element(page.getByTestId("review-profile")).toBeVisible();
     await expect.poll(() => document.querySelectorAll("clipPath path").length).toBe(5);
 
@@ -64,7 +78,7 @@ describe("the compact glucose by hour", () => {
   });
 
   it("draws only the ranges the profile reaches", async () => {
-    render(ReviewProfile, {
+    await render(ReviewProfile, {
       profile: { p5: flat(90), p25: flat(100), p50: flat(120), p75: flat(140), p95: flat(170) },
       thresholds,
       limited: false,
@@ -76,7 +90,12 @@ describe("the compact glucose by hour", () => {
   });
 
   it("draws the profile with no range colour when the review states no edges", async () => {
-    render(ReviewProfile, { profile: makeVariedProfile(), thresholds: {}, limited: false, class: "h-8 w-40" });
+    await render(ReviewProfile, {
+      profile: makeVariedProfile(),
+      thresholds: {},
+      limited: false,
+      class: "h-8 w-40",
+    });
 
     await expect.element(page.getByTestId("review-profile")).toBeVisible();
     await expect.poll(zones).toEqual(["unknown"]);
@@ -84,7 +103,12 @@ describe("the compact glucose by hour", () => {
   });
 
   it("has no axis, no value and no percentile name, and marks each low hour", async () => {
-    render(ReviewProfile, { profile: makeVariedProfile(), thresholds, limited: false, class: "h-8 w-40" });
+    await render(ReviewProfile, {
+      profile: makeVariedProfile(),
+      thresholds,
+      limited: false,
+      class: "h-8 w-40",
+    });
 
     const chart = page.getByTestId("review-profile");
     await expect.element(chart).toBeVisible();
@@ -96,14 +120,18 @@ describe("the compact glucose by hour", () => {
   });
 
   it("draws nothing for a profile with no hour", async () => {
-    render(ReviewProfile, { profile: { p5: [], p25: [], p50: [], p75: [], p95: [] }, thresholds, limited: false });
+    await render(ReviewProfile, {
+      profile: { p5: [], p25: [], p50: [], p75: [], p95: [] },
+      thresholds,
+      limited: false,
+    });
 
     expect(page.getByTestId("review-profile").elements()).toHaveLength(0);
   });
 });
 
 describe("the full glucose by hour", () => {
-  function renderFull(limited = false) {
+  async function renderFull(limited = false) {
     return render(ReviewProfile, {
       profile: makeVariedProfile(),
       thresholds,
@@ -121,7 +149,7 @@ describe("the full glucose by hour", () => {
   }
 
   it("states the target range, each percentile and the hours of the day", async () => {
-    renderFull();
+    await renderFull();
 
     const chart = page.getByTestId("profile-chart");
     await expect.element(chart).toBeVisible();
@@ -135,7 +163,7 @@ describe("the full glucose by hour", () => {
   });
 
   it("keeps the percentile names apart where the bands end close together", async () => {
-    render(ReviewProfile, {
+    await render(ReviewProfile, {
       profile: { p5: flat(118), p25: flat(119), p50: flat(120), p75: flat(121), p95: flat(122) },
       thresholds,
       limited: false,
@@ -144,7 +172,9 @@ describe("the full glucose by hour", () => {
     });
 
     await expect.element(page.getByTestId("profile-chart")).toBeVisible();
-    await expect.poll(() => page.getByTestId("review-profile-percentile").elements().length).toBe(5);
+    await expect
+      .poll(() => page.getByTestId("review-profile-percentile").elements().length)
+      .toBe(5);
     const tops = page
       .getByTestId("review-profile-percentile")
       .elements()
@@ -156,7 +186,7 @@ describe("the full glucose by hour", () => {
 
   it("states its figures in mmol/L for a viewer who reads mmol/L", async () => {
     glucoseUnits.current = "mmol";
-    renderFull();
+    await renderFull();
 
     await expect.element(page.getByTestId("profile-chart")).toBeVisible();
     await expect.poll(() => texts("review-profile-edge")).toEqual(["3.9", "10.0"]);
@@ -165,7 +195,7 @@ describe("the full glucose by hour", () => {
   });
 
   it("states the figures of the hour under the pointer", async () => {
-    renderFull();
+    await renderFull();
     const chart = page.getByTestId("profile-chart");
     await expect.element(chart).toBeVisible();
 
@@ -175,7 +205,7 @@ describe("the full glucose by hour", () => {
   });
 
   it("states the figure the API gave under the pointer, not the one held at the edge of the span", async () => {
-    render(ReviewProfile, {
+    await render(ReviewProfile, {
       profile: { p5: flat(30), p25: flat(100), p50: flat(120), p75: flat(140), p95: flat(170) },
       thresholds,
       limited: false,
@@ -192,7 +222,7 @@ describe("the full glucose by hour", () => {
   });
 
   it("hatches the plot and says so when the sensor was worn too little", async () => {
-    renderFull(true);
+    await renderFull(true);
 
     const chart = page.getByTestId("profile-chart");
     await expect.element(chart).toBeVisible();
@@ -205,7 +235,7 @@ describe("the full glucose by hour", () => {
     document.documentElement.classList.add("dark");
     document.documentElement.style.colorScheme = "dark";
     document.body.classList.add("bg-background");
-    renderFull();
+    await renderFull();
 
     await expect.element(page.getByTestId("profile-chart")).toBeVisible();
     await expect.poll(zones).toHaveLength(5);

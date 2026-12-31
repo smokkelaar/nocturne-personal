@@ -9,6 +9,7 @@ using Nocturne.Core.Contracts.Repositories;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Authorization;
+using Nocturne.Core.Models.V4;
 using static Nocturne.API.Reports.Datasets.LaneDataset;
 using static Nocturne.API.Reports.ReportTime;
 
@@ -57,7 +58,7 @@ internal sealed class DeviceEventsDataset : LaneDataset<DeviceEventsParameters>
 
     protected override string LaneWords => "Sensor, Site and insulin, or Pump: the lane the event is drawn in.";
 
-    protected override string LabelWords => "The event: Site change, Sensor start, Pump suspend. An event Nocturne found from a gap in the data says so.";
+    protected override string LabelWords => "The event: Site change, Sensor start, Pump suspend. An event Nocturne found from a gap in the data, or estimated from a reservoir or battery level, says so.";
 
     protected override string Noun => "event";
 
@@ -83,20 +84,33 @@ internal sealed class DeviceEventsDataset : LaneDataset<DeviceEventsParameters>
         var events = await request.Services.GetRequiredService<IDeviceEventRepository>().GetOfTypesAsync(
             Utc(from), Utc(to), types, limit, cancellationToken);
         return new([.. events.Select(e => new Span(GroupWords(GroupOf(e.EventType)!.Value),
-            e.IsInferred ? $"{Words(e.EventType)} (found from a gap)" : Words(e.EventType), e.Mills, e.Mills, ChartColorMapper.FromDeviceEvent(e.EventType)))]);
+            e.IsInferred ? $"{Words(e.EventType)} ({InferredWords(e.EventType)})" : Words(e.EventType), e.Mills, e.Mills, ChartColorMapper.FromDeviceEvent(e.EventType)))]);
     }
 
-    /// <summary>The lane an event is drawn in, or null for one no lane draws.</summary>
-    internal static ReportDeviceEventGroup? GroupOf(DeviceEventType type) => type switch
+    /// <summary>What an inferred event of the type was found from.</summary>
+    internal static string InferredWords(DeviceEventType type) => type switch
     {
-        DeviceEventType.SensorStart or DeviceEventType.SensorChange or DeviceEventType.SensorStop
-            or DeviceEventType.TransmitterSensorInsert => ReportDeviceEventGroup.Sensor,
-        DeviceEventType.SiteChange or DeviceEventType.CannulaChange or DeviceEventType.PodChange or DeviceEventType.PodActivated
-            or DeviceEventType.PodDeactivated or DeviceEventType.InsulinChange or DeviceEventType.ReservoirChange or DeviceEventType.Rewind
-            or DeviceEventType.Priming or DeviceEventType.TubePriming or DeviceEventType.NeedlePriming => ReportDeviceEventGroup.Site,
-        DeviceEventType.PumpBatteryChange or DeviceEventType.PumpSuspend or DeviceEventType.PumpResume or DeviceEventType.DateChanged
-            or DeviceEventType.TimeChanged or DeviceEventType.BolusMaxChanged or DeviceEventType.BasalMaxChanged => ReportDeviceEventGroup.Pump,
-        _ => null,
+        DeviceEventType.ReservoirChange => "estimated from the reservoir level, at an approximate time",
+        DeviceEventType.PumpBatteryChange => "estimated from the battery level, at an approximate time",
+        _ => "found from a gap",
+    };
+
+    /// <summary>The lane an event is drawn in, or null for one no lane draws.</summary>
+    internal static ReportDeviceEventGroup? GroupOf(DeviceEventType type) => DeviceRenewals.KindOf(type) switch
+    {
+        LegacyConsumableKind.Sensor => ReportDeviceEventGroup.Sensor,
+        LegacyConsumableKind.Site or LegacyConsumableKind.Reservoir => ReportDeviceEventGroup.Site,
+        LegacyConsumableKind.PumpBattery => ReportDeviceEventGroup.Pump,
+        _ => type switch
+        {
+            DeviceEventType.SensorStop or DeviceEventType.TransmitterSensorInsert => ReportDeviceEventGroup.Sensor,
+            DeviceEventType.PodDeactivated or DeviceEventType.Rewind or DeviceEventType.Priming
+                or DeviceEventType.TubePriming or DeviceEventType.NeedlePriming => ReportDeviceEventGroup.Site,
+            DeviceEventType.PumpSuspend or DeviceEventType.PumpResume or DeviceEventType.DateChanged
+                or DeviceEventType.TimeChanged or DeviceEventType.BolusMaxChanged
+                or DeviceEventType.BasalMaxChanged => ReportDeviceEventGroup.Pump,
+            _ => null,
+        },
     };
 
     internal static string GroupWords(ReportDeviceEventGroup group) => group switch
@@ -131,7 +145,9 @@ internal sealed class DeviceEventsDataset : LaneDataset<DeviceEventsParameters>
         DeviceEventType.TimeChanged => "Pump time change",
         DeviceEventType.BolusMaxChanged => "Maximum bolus change",
         DeviceEventType.BasalMaxChanged => "Maximum basal change",
-        _ => type.ToString(),
+        DeviceEventType.ProfileSwitch => "Profile switch",
+        DeviceEventType.Unknown => "Unknown device event",
+        _ => throw new ArgumentOutOfRangeException(nameof(type), type, null),
     };
 }
 
@@ -223,8 +239,8 @@ internal sealed class SystemEventsDataset : LaneDataset<SystemEventsParameters>
             Facts = alarmRate is { } a && warningRate is { } w
                 ?
                 [
-                    new ReportFact("Alarms per day", ReportFacts.Number(a), null, $"{ReportFacts.Plural(alarms, "alarm")} in {ReportFacts.Number(days)} days", ["alarmsPerDay"]),
-                    new ReportFact("Warnings per day", ReportFacts.Number(w), null, $"{ReportFacts.Plural(warnings, "warning")} in {ReportFacts.Number(days)} days", ["warningsPerDay"]),
+                    ReportFacts.Figure("Alarms per day", a, note: ReportFacts.InDays(alarms, "alarm", days)).Of("alarmsPerDay"),
+                    ReportFacts.Figure("Warnings per day", w, note: ReportFacts.InDays(warnings, "warning", days)).Of("warningsPerDay"),
                 ]
                 : [],
             Sentence = sentence,
@@ -249,8 +265,7 @@ internal sealed class SystemEventsDataset : LaneDataset<SystemEventsParameters>
             SystemEventType.Warning => "Warning",
             _ => "Notice",
         };
-        return string.IsNullOrWhiteSpace(what) ? type
-            : what.Length > TreatmentsDataset.MaxDetailLength ? $"{type}: {what[..TreatmentsDataset.MaxDetailLength]}..." : $"{type}: {what}";
+        return string.IsNullOrWhiteSpace(what) ? type : $"{type}: {TreatmentsDataset.Cut(what)}";
     }
 
     internal static string CategoryWords(SystemEventCategory category) => category switch

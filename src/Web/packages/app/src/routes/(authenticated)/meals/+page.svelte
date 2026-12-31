@@ -1,32 +1,43 @@
 <script lang="ts">
   import { describeSubmitError } from "#lib/forms/submit-error.js";
   import { distinct, groupBy, toggled } from "#lib/utils/collections.js";
-  import { startOfDay, toDayString } from "#lib/utils/date-range.js";
+  import { endOfDay, startOfDay } from "#lib/utils/date-range.js";
+  import { reportDay, reportTimeZone } from "#lib/reports/report-day.js";
   import { formatLongDate } from "#lib/utils/formatting.js";
   import Calendar from "@lucide/svelte/icons/calendar";
   import type {
     MealEvent,
+    ConnectorFoodEntry,
     TreatmentFood,
     CarbIntakeFoodRequest,
     SuggestedMealMatch,
   } from "#lib/api/index.js";
-  import { getMeals, addCarbIntakeFood, deleteCarbIntakeFood } from "#lib/api/generated/nutritions.generated.remote.js";
-  import { getSuggestions as getMealMatchingSuggestions, acceptMatch, dismissMatch } from "#lib/api/generated/mealMatchings.generated.remote.js";
+  import {
+    getMeals,
+    addCarbIntakeFood,
+    deleteCarbIntakeFood,
+  } from "#lib/api/generated/nutritions.generated.remote.js";
+  import {
+    getSuggestions as getMealMatchingSuggestions,
+    getFoodsWithoutCarbs,
+    acceptMatch,
+    dismissMatch,
+  } from "#lib/api/generated/mealMatchings.generated.remote.js";
   import { toast } from "svelte-sonner";
   import { toastSaved, useToastSubmission } from "#lib/forms/index.js";
   import {
     TreatmentFoodSelectorDialog,
     TreatmentFoodEntryEditDialog,
   } from "#lib/components/treatments/index.js";
-  import { getMealNameForTime } from "#lib/constants/meal-times.js";
+  import { getMealNameForTime } from "#lib/constants/meal-time-labels.svelte.js";
   import { MealMatchReviewDialog } from "#lib/components/meal-matching/index.js";
   import { ConfirmDialog } from "#lib/components/ui/confirm-dialog/index.js";
   import MealsFilterBar from "#lib/components/meals/MealsFilterBar.svelte";
   import MealsTable from "#lib/components/meals/MealsTable.svelte";
+  import type { MealRow, MealsDay } from "#lib/components/meals/meal-rows.js";
   import MealBolusDialog from "#lib/components/meals/MealBolusDialog.svelte";
   import { coachmark } from "@nocturne/coach";
   import { coachFor } from "#lib/coach-marks/copy.svelte.js";
-  import { localDayStart, localDayEnd } from "#lib/utils/timezone.js";
   import { toIsoString } from "#lib/utils/api-date.js";
   import { Now } from "#lib/hooks/now.svelte.js";
 
@@ -69,9 +80,13 @@
   const unlink = useToastSubmission("Failed to unlink food");
   const addFood = useToastSubmission("Failed to add food");
 
+  const zone = $derived(reportTimeZone());
+  const dayStart = (day: string) => toIsoString(startOfDay(day, zone)) ?? undefined;
+  const dayEnd = (day: string) => toIsoString(endOfDay(day, zone)) ?? undefined;
+
   const queryParams = $derived({
-    from: dateRange.from ? (toIsoString(localDayStart(dateRange.from)) ?? undefined) : undefined,
-    to: dateRange.to ? (toIsoString(localDayEnd(dateRange.to)) ?? undefined) : undefined,
+    from: dateRange.from ? dayStart(dateRange.from) : undefined,
+    to: dateRange.to ? dayEnd(dateRange.to) : undefined,
     attributed: filterMode === "unattributed" ? false : undefined,
   });
 
@@ -79,24 +94,34 @@
   // every meal, and the picker replaces it as it mounts.
   const mealsQuery = $derived(dateRange.from ? getMeals(queryParams) : null);
   const meals = $derived<MealEvent[]>(mealsQuery?.current ?? []);
-  const bolusMeal = $derived(
-    meals.find((m) => m.carbIntakes?.[0]?.id === bolusMealCarbId) ?? null
-  );
+  const bolusMeal = $derived(meals.find((m) => m.carbIntakes?.[0]?.id === bolusMealCarbId) ?? null);
 
   // Query for suggested meal matches using the endpoint. `now` keeps the
-  // unfiltered default on today's date for a page left open past midnight, and
-  // uses the viewer's local date rather than UTC.
+  // unfiltered default on the patient's date for a page left open past midnight.
   const now = new Now();
   const suggestionsQueryParams = $derived({
-    from: toIsoString(localDayStart(dateRange.from ?? now.localDate)) ?? undefined,
-    to: toIsoString(localDayEnd(dateRange.to ?? now.localDate)) ?? undefined,
+    from: dayStart(dateRange.from ?? reportDay(new Date(now.current))),
+    to: dayEnd(dateRange.to ?? reportDay(new Date(now.current))),
   });
-  const suggestionsQuery = $derived(
-    getMealMatchingSuggestions(suggestionsQueryParams)
-  );
-  const suggestedMatches = $derived<SuggestedMealMatch[]>(
-    suggestionsQuery.current ?? []
-  );
+  const suggestionsQuery = $derived(getMealMatchingSuggestions(suggestionsQueryParams));
+  const suggestedMatches = $derived<SuggestedMealMatch[]>(suggestionsQuery.current ?? []);
+
+  const foodsQuery = $derived(dateRange.from ? getFoodsWithoutCarbs(suggestionsQueryParams) : null);
+  const foodsWithoutCarbs = $derived<ConnectorFoodEntry[]>(foodsQuery?.current ?? []);
+
+  // A food on its own has no carb intake to attribute, so the unattributed filter leaves it out.
+  const rows = $derived<MealRow[]>([
+    ...meals.map((meal) => ({
+      kind: "meal" as const,
+      meal,
+      mills: meal.carbIntakes?.[0]?.mills,
+    })),
+    ...(filterMode === "unattributed" ? [] : foodsWithoutCarbs).map((food) => ({
+      kind: "food" as const,
+      food,
+      mills: new Date(food.consumedAt ?? 0).getTime(),
+    })),
+  ]);
 
   // Loading state - check if data has arrived yet
   const isLoading = $derived(mealsQuery?.current === undefined);
@@ -110,32 +135,37 @@
   // Get unique food names for filter dropdown
   const uniqueFoods = $derived.by(() => {
     return distinct(
-      meals.flatMap((meal) => (meal.foods ?? []).map((food) => food.foodName || null))
+      rows.flatMap((row) => foodsOf(row).map((food) => food.foodName || null))
     ).sort();
   });
 
+  /** The foods of a row, by the names the search and the food filter look at. */
+  function foodsOf(row: MealRow): { foodName?: string; note?: string }[] {
+    return row.kind === "food"
+      ? [{ foodName: row.food.foodName, note: row.food.mealName }]
+      : (row.meal.foods ?? []);
+  }
 
-  // Helper to get meal label for sorting
-  function getMealSortLabel(meal: MealEvent): string {
+  // Helper to get the label of a row for sorting
+  function getSortLabel(row: MealRow): string {
+    if (row.kind === "food") return row.food.foodName || row.food.mealName || "Food entry";
+    const meal = row.meal;
     const foods = meal.foods ?? [];
     if (foods.length === 0) return "Meal";
     if (foods.length === 1 && foods[0].foodName) return foods[0].foodName;
-    return getMealNameForTime(
-      new Date(meal.carbIntakes?.[0]?.mills ?? Date.now())
-    );
+    return getMealNameForTime(new Date(meal.carbIntakes?.[0]?.mills ?? Date.now()), zone);
   }
 
-  // Filter and sort meals
-  const filteredAndSortedMeals = $derived.by(() => {
-    let filtered = meals;
+  // Filter and sort the rows
+  const shownRows = $derived.by(() => {
+    let filtered = rows;
 
     // Apply search filter
     if (searchQuery.trim()) {
       const query = searchQuery.toLowerCase();
-      filtered = filtered.filter((meal) => {
-        const searchable = [
-          ...(meal.foods?.map((f) => f.foodName ?? f.note) ?? []),
-        ]
+      filtered = filtered.filter((row) => {
+        const searchable = foodsOf(row)
+          .map((f) => f.foodName ?? f.note)
           .filter(Boolean)
           .join(" ")
           .toLowerCase();
@@ -145,32 +175,28 @@
 
     // Apply food name filter
     if (selectedFoods.length > 0) {
-      filtered = filtered.filter((meal) =>
-        meal.foods?.some(
-          (f) => f.foodName && selectedFoods.includes(f.foodName)
-        )
+      filtered = filtered.filter((row) =>
+        foodsOf(row).some((f) => f.foodName && selectedFoods.includes(f.foodName))
       );
     }
 
-    // Sort meals
+    const total = (row: MealRow, of: "totalCarbs" | "totalInsulin") =>
+      row.kind === "meal" ? (row.meal[of] ?? 0) : 0;
+
     const sorted = [...filtered].sort((a, b) => {
       let comparison = 0;
       switch (sortColumn) {
         case "time":
-          comparison =
-            (a.carbIntakes?.[0]?.mills ?? 0) - (b.carbIntakes?.[0]?.mills ?? 0);
+          comparison = (a.mills ?? 0) - (b.mills ?? 0);
           break;
         case "meal":
-          comparison = getMealSortLabel(a).localeCompare(getMealSortLabel(b));
+          comparison = getSortLabel(a).localeCompare(getSortLabel(b));
           break;
         case "carbs":
-          comparison =
-            (a.totalCarbs ?? 0) - (b.totalCarbs ?? 0);
+          comparison = total(a, "totalCarbs") - total(b, "totalCarbs");
           break;
         case "insulin":
-          comparison =
-            (a.totalInsulin ?? 0) -
-            (b.totalInsulin ?? 0);
+          comparison = total(a, "totalInsulin") - total(b, "totalInsulin");
           break;
       }
       return sortDirection === "asc" ? comparison : -comparison;
@@ -179,22 +205,15 @@
     return sorted;
   });
 
-  // Group meals by date for day separators
-  interface MealsByDay {
-    date: string;
-    displayDate: string;
-    meals: MealEvent[];
-  }
-
-  const mealsByDay = $derived.by((): MealsByDay[] => {
-    const grouped = groupBy(filteredAndSortedMeals, (meal) => {
-      const mills = meal.carbIntakes?.[0]?.mills;
-      return mills ? toDayString(mills) : null;
-    });
-    return [...grouped].map(([date, meals]) => ({
+  // Group the rows by date for day separators
+  const days = $derived.by((): MealsDay[] => {
+    const grouped = groupBy(shownRows, (row) =>
+      row.mills ? reportDay(new Date(row.mills)) : null
+    );
+    return [...grouped].map(([date, rows]) => ({
       date,
       displayDate: formatLongDate(startOfDay(date)),
-      meals,
+      rows,
     }));
   });
 
@@ -242,10 +261,7 @@
     showEditFoodEntryDialog = true;
   }
 
-  function getRemainingCarbsForEntry(
-    meal: MealEvent,
-    entryId: string | undefined
-  ): number {
+  function getRemainingCarbsForEntry(meal: MealEvent, entryId: string | undefined): number {
     const totalCarbs = meal.totalCarbs ?? 0;
     const otherAttributedCarbs =
       meal.foods
@@ -275,6 +291,7 @@
       showUnlinkConfirm = false;
       unlinkTarget = null;
       mealsQuery?.refresh();
+      foodsQuery?.refresh();
     });
   }
 
@@ -298,7 +315,6 @@
     });
   }
 
-
   // Suggested match handlers
   function openReviewDialog(match: SuggestedMealMatch) {
     reviewMatch = match;
@@ -309,8 +325,8 @@
   let matched = $state({ carbIntakeId: "", count: 0 });
 
   /**
-   * Under the unattributed filter the accepted meal leaves the list on the
-   * next refresh, taking its row's moment with it, so the toast confirms instead.
+   * Under the unattributed filter the accepted meal leaves the list on the next refresh, taking its
+   * row's moment with it, so the toast confirms instead.
    */
   function markMatched(carbIntakeId: string) {
     if (filterMode === "unattributed") toast.success("Meal match accepted");
@@ -324,9 +340,9 @@
       await acceptMatch({
         foodEntryId: match.foodEntryId!,
         carbIntakeId: match.carbIntakeId!,
-        carbs: match.carbs ?? 0,
+        carbs: match.carbs ?? null,
         timeOffsetMinutes: 0,
-      }).updates(getMealMatchingSuggestions, getMeals);
+      }).updates(getMealMatchingSuggestions, getFoodsWithoutCarbs, getMeals);
       markMatched(match.carbIntakeId!);
     } catch (err) {
       console.error("Failed to accept match:", err);
@@ -359,16 +375,12 @@
 
 <div class="container mx-auto space-y-6 px-4 py-6">
   <div class="space-y-2 text-center">
-    <div
-      class="flex items-center justify-center gap-2 text-sm text-muted-foreground"
-    >
+    <div class="flex items-center justify-center gap-2 text-sm text-muted-foreground">
       <Calendar class="h-4 w-4" />
       <span>Meals</span>
     </div>
     <h1 class="text-3xl font-bold">Meal attribution</h1>
-    <p class="text-muted-foreground">
-      Pair carb intakes with foods when you want more detail.
-    </p>
+    <p class="text-muted-foreground">Pair carb intakes with foods when you want more detail.</p>
   </div>
 
   <div>
@@ -382,19 +394,27 @@
     />
   </div>
 
-  <div {@attach coachmark({
-    ...coachFor("feature-intro.meals-matching"),
-    completeOn: { event: "click" },
-  })}>
+  {#if foodsQuery?.error}
+    <p class="text-sm text-muted-foreground" role="status">
+      This page cannot show foods with unknown carbs now. A carb total can be too low.
+    </p>
+  {/if}
+
+  <div
+    {@attach coachmark({
+      ...coachFor("feature-intro.meals-matching"),
+      completeOn: { event: "click" },
+    })}
+  >
     <MealsTable
-      {mealsByDay}
+      {days}
       {sortColumn}
       {sortDirection}
       {expandedRows}
       {collapsedDates}
       {isLoading}
-      filteredAndSortedMealsCount={filteredAndSortedMeals.length}
-      mealsCount={meals.length}
+      shownCount={shownRows.length}
+      rowCount={rows.length}
       {suggestionsByCarbIntake}
       onSort={toggleSort}
       onToggleRow={toggleRow}
@@ -420,9 +440,7 @@
   onSubmit={handleAddFoodSubmit}
   submitting={addFood.busy}
   totalCarbs={addFoodMeal?.totalCarbs ?? 0}
-  unspecifiedCarbs={addFoodMeal?.unspecifiedCarbs ??
-    addFoodMeal?.totalCarbs ??
-    0}
+  unspecifiedCarbs={addFoodMeal?.unspecifiedCarbs ?? addFoodMeal?.totalCarbs ?? 0}
 />
 
 <TreatmentFoodEntryEditDialog
@@ -437,9 +455,9 @@
   entry={editFoodEntry}
   carbIntakeId={editFoodEntryMeal?.carbIntakes?.[0]?.id}
   totalCarbs={editFoodEntryMeal?.totalCarbs ?? 0}
-  remainingCarbs={editFoodEntryMeal
-    ? getRemainingCarbsForEntry(editFoodEntryMeal, editFoodEntry?.id)
-    : 0}
+  remainingCarbs={
+    editFoodEntryMeal ? getRemainingCarbsForEntry(editFoodEntryMeal, editFoodEntry?.id) : 0
+  }
   onSave={handleFoodEntrySaved}
 />
 
@@ -465,7 +483,9 @@
 
 <ConfirmDialog
   bind:open={showUnlinkConfirm}
-  onOpenChange={(o) => { if (!o) unlinkTarget = null; }}
+  onOpenChange={(o) => {
+    if (!o) unlinkTarget = null;
+  }}
   title="Unlink food"
   confirmLabel={unlink.busy ? "Removing..." : "Remove"}
   destructive
@@ -473,6 +493,11 @@
   onConfirm={handleUnlinkFood}
 >
   {#snippet description()}
-    Remove "{unlinkTarget?.food.foodName ?? unlinkTarget?.food.note ?? 'this food'}" from this meal? The food will remain in your database.
+    {@const name = unlinkTarget?.food.foodName ?? unlinkTarget?.food.note}
+    {#if name}
+      Remove "{name}" from this meal? The food will remain in your database.
+    {:else}
+      Remove this food from this meal? The food will remain in your database.
+    {/if}
   {/snippet}
 </ConfirmDialog>

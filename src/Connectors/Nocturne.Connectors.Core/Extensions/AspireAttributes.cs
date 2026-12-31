@@ -107,6 +107,35 @@ public class ConnectorRegistrationAttribute(
     private string? _legacyIdPrefix;
 
     /// <summary>
+    ///     Data source ids this connector's records carried before <see cref="DataSourceId"/>. Stored
+    ///     rows and v4 clients may still send one. Only the manufacturer lookup
+    ///     (<see cref="Services.ConnectorMetadataService.ManufacturerOfDataSource"/>) resolves it to this
+    ///     connector; the registry's other data source lookups know only <see cref="DataSourceId"/>.
+    /// </summary>
+    public string[] LegacyDataSourceIds { get; set; } = [];
+
+    /// <summary>
+    ///     The manufacturer whose devices this connector reads, matched against
+    ///     <c>PatientDevice.Manufacturer</c> without case (e.g. "dexcom" matches "Dexcom"), or null for an aggregator or service that carries any
+    ///     manufacturer's data. Required so a new connector must classify itself.
+    /// </summary>
+    public required string? Manufacturer { get; init; }
+
+    /// <summary>
+    ///     Whether the connector copies records another server, service or export already holds
+    ///     (<see cref="Nocturne.Core.Constants.DataSources.RelayConnectors"/>). Required so a new
+    ///     connector must classify itself.
+    /// </summary>
+    public required bool Relay { get; init; }
+
+    /// <summary>
+    ///     Whether the connector relays the person's CGM readings while its other records are its own
+    ///     (<see cref="Nocturne.Core.Constants.DataSources.GlucoseOnlyRelayConnectors"/>). Never set with
+    ///     <see cref="Relay"/>, which already covers glucose.
+    /// </summary>
+    public bool RelaysGlucoseOnly { get; init; }
+
+    /// <summary>
     ///     Icon identifier for the connector in the UI (e.g., "libre", "dexcom", "glooko")
     /// </summary>
     public string Icon { get; } = icon;
@@ -164,6 +193,13 @@ public class ConnectorRegistrationAttribute(
     ///     the connector's state. A purge that allows re-import clears both slots of every connector.
     /// </summary>
     public ConnectorStateSlots KeptOutPurgeClears { get; set; } = ConnectorStateSlots.Resume;
+
+    /// <summary>
+    ///     Whether the source can give the answer the connector reads as refused credentials when the
+    ///     credentials are right, or is not known to give it for wrong ones. A <c>ConnectorSignInHold</c>
+    ///     then asks once more before it waits for the person.
+    /// </summary>
+    public bool RefusalIsUnproven { get; set; }
 
     /// <summary>
     ///     Supported data types for this connector.

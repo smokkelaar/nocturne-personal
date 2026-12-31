@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Nocturne.Core.Constants;
 
 namespace Nocturne.Core.Models;
 
@@ -159,8 +160,24 @@ public static class DirectionExtensions
     }
 
     /// <summary>
+    /// The arrow a CGM client draws for a rate of change in mg/dL per minute: double beyond
+    /// <see cref="GlucoseConstants.DoubleArrowMgdlPerMinute"/>, single beyond
+    /// <see cref="GlucoseConstants.SingleArrowMgdlPerMinute"/>, angled beyond
+    /// <see cref="GlucoseConstants.AngledArrowMgdlPerMinute"/>, flat within it, each edge strict and the same either way.
+    /// </summary>
+    public static Direction FromRate(decimal mgdlPerMinute) => mgdlPerMinute switch
+    {
+        > GlucoseConstants.DoubleArrowMgdlPerMinute => Direction.DoubleUp,
+        > GlucoseConstants.SingleArrowMgdlPerMinute => Direction.SingleUp,
+        > GlucoseConstants.AngledArrowMgdlPerMinute => Direction.FortyFiveUp,
+        >= -GlucoseConstants.AngledArrowMgdlPerMinute => Direction.Flat,
+        >= -GlucoseConstants.SingleArrowMgdlPerMinute => Direction.FortyFiveDown,
+        >= -GlucoseConstants.DoubleArrowMgdlPerMinute => Direction.SingleDown,
+        _ => Direction.DoubleDown,
+    };
+
+    /// <summary>
     /// Converts a <see cref="Direction"/> enum value to the Nightscout/Dexcom trend number (0-9).
-    /// Used by the pebble endpoint and other legacy integrations.
     /// </summary>
     /// <param name="direction">The glucose trend direction to convert</param>
     /// <returns>
@@ -211,13 +228,4 @@ public static class DirectionExtensions
         };
         return direction != Direction.NONE;
     }
-
-    /// <summary>
-    /// Parses a direction string to the corresponding Dexcom trend number (0-9).
-    /// Accepts both spellings via <see cref="TryParse"/>.
-    /// </summary>
-    /// <param name="direction">Direction string to parse; null or empty returns 8 (NotComputable)</param>
-    /// <returns>Dexcom trend number (0-9); returns 8 (NotComputable) for any unrecognized input</returns>
-    public static int ParseToTrendNumber(string? direction) =>
-        TryParse(direction, out var parsed) ? parsed.ToTrendNumber() : 8;
 }

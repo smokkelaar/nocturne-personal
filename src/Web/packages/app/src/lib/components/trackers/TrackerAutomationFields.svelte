@@ -27,8 +27,8 @@
   <div>
     <Label>Restart automatically on</Label>
     <p class="text-xs text-muted-foreground">
-      When your pump, loop or a connector reports one of these, the running
-      tracker is completed and a new one starts at that moment.
+      When your pump, loop or a connector reports one of these, the running tracker is completed and
+      a new one starts at that moment.
     </p>
   </div>
   <div class="grid grid-cols-1 gap-2 @sm:grid-cols-2">
@@ -38,7 +38,12 @@
           id="trigger-{eventType}"
           checked={draft.triggerEventTypes.includes(eventType)}
           onCheckedChange={(checked) =>
-            (draft.triggerEventTypes = toggled(draft.triggerEventTypes, eventType, checked === true))}
+            (draft.triggerEventTypes = toggled(
+              draft.triggerEventTypes,
+              eventType,
+              checked === true
+            ))
+          }
         />
         <Label for="trigger-{eventType}" variant="option" class="cursor-pointer">
           {getNightscoutEventTypeLabel(eventType)}
@@ -51,8 +56,8 @@
   <div>
     <Label>Stop automatically on</Label>
     <p class="text-xs text-muted-foreground">
-      When your pump, loop or a connector reports one of these, the running
-      tracker is completed. A new one does not start until a restart event.
+      When your pump, loop or a connector reports one of these, the running tracker is completed. A
+      new one does not start until a restart event.
     </p>
   </div>
   <div class="grid grid-cols-2 gap-2">
@@ -62,7 +67,8 @@
           id="end-{eventType}"
           checked={draft.endEventTypes.includes(eventType)}
           onCheckedChange={(checked) =>
-            (draft.endEventTypes = toggled(draft.endEventTypes, eventType, checked === true))}
+            (draft.endEventTypes = toggled(draft.endEventTypes, eventType, checked === true))
+          }
         />
         <Label for="end-{eventType}" variant="option" class="cursor-pointer">
           {getNightscoutEventTypeLabel(eventType)}
@@ -78,11 +84,11 @@
       <Input
         id="triggerNotesContains"
         bind:value={draft.triggerNotesContains}
-        placeholder="e.g., left"
+        placeholder="For example, left"
       />
       <p class="text-xs text-muted-foreground">
-        Use this to keep two trackers that listen for the same event apart,
-        such as a left and a right site.
+        Use this to keep two trackers that listen for the same event apart, such as a left and a
+        right site.
       </p>
     </div>
   {/if}

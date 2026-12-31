@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using OpenApi.Remote.Attributes;
+using Nocturne.API.Authorization;
 using Nocturne.API.Attributes;
 using Nocturne.API.Controllers.V4.Base;
 using Nocturne.API.Extensions;
@@ -144,15 +145,11 @@ public class FoodsController : ControllerBase, IWriteScopedController
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<Food>> CreateFood([FromBody] Food food, CancellationToken ct = default)
     {
-        try
-        {
-            var created = await _foodService.CreateNativeFoodAsync(food, ct);
-            return StatusCode(StatusCodes.Status201Created, created);
-        }
-        catch (FoodNameRequiredException ex)
-        {
-            return NameRequired(ex);
-        }
+        if (await RejectNullQuickPickItemAsync(food, ct) is { } rejected)
+            return rejected;
+
+        var created = await _foodService.CreateNativeFoodAsync(food, ct);
+        return StatusCode(StatusCodes.Status201Created, created);
     }
 
     /// <summary>
@@ -167,19 +164,19 @@ public class FoodsController : ControllerBase, IWriteScopedController
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<Food>> UpdateFood(string foodId, [FromBody] Food food, CancellationToken ct = default)
     {
-        try
-        {
-            var updated = await _foodService.UpdateFoodAsync(foodId, food, FoodWriteMode.Native, ct);
-            return updated is null ? NotFound() : Ok(updated);
-        }
-        catch (FoodNameRequiredException ex)
-        {
-            return NameRequired(ex);
-        }
+        if (await RejectNullQuickPickItemAsync(food, ct) is { } rejected)
+            return rejected;
+
+        var updated = await _foodService.UpdateFoodAsync(foodId, food, FoodWriteMode.Native, ct);
+        return updated is null ? NotFound() : Ok(updated);
     }
 
-    private ActionResult NameRequired(FoodNameRequiredException ex) =>
-        this.BadRequestProblem(ex.Message);
+    /// <summary>
+    /// Checked here and not in <see cref="Validators.V4.FoodValidator"/>: the v1 food update binds the same type,
+    /// and it stores a null item as sent.
+    /// </summary>
+    private async Task<ObjectResult?> RejectNullQuickPickItemAsync(Food food, CancellationToken ct) =>
+        food.Foods is { } items ? await this.ValidateEachAsync(items, "Quick pick item", ct) : null;
 
     #endregion
 
@@ -187,6 +184,7 @@ public class FoodsController : ControllerBase, IWriteScopedController
     /// Get current user's favorite foods.
     /// </summary>
     [HttpGet("favorites")]
+    [RequireScope(Scope.FoodRead)]
     [RemoteQuery]
     [Authorize]
     [ProducesResponseType(typeof(Food[]), StatusCodes.Status200OK)]
@@ -329,17 +327,21 @@ public class FoodsController : ControllerBase, IWriteScopedController
     /// Delete a food from the database, handling any meal attributions that reference it.
     /// </summary>
     /// <param name="foodId">The food ID to delete.</param>
-    /// <param name="attributionMode">How to handle existing attributions: "clear" (default) sets them to Other, "remove" deletes them.</param>
+    /// <param name="attributionMode">How to handle existing attributions: "clear" (default) sets them to Other, "remove" deletes them and needs treatments.readwrite.</param>
     [HttpDelete("{foodId}")]
     [RequireDeclaredWriteScope]
-    [RemoteCommand(Invalidates = ["GetFavorites", "GetRecentFoods"])]
     [Authorize]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult> DeleteFood(
         string foodId,
         [FromQuery] string attributionMode = "clear")
     {
+        if (attributionMode == "remove"
+            && !Scope.Satisfies(HttpContext.GetGrantedScopes(), Scope.TreatmentsReadWrite))
+            return this.ForbiddenForScope(Scope.TreatmentsReadWrite);
+
         var foodKey = await _foods.ResolveFoodKeyAsync(foodId, HttpContext.RequestAborted);
         if (foodKey is not { } key)
         {

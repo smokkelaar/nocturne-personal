@@ -4,13 +4,14 @@ import { page } from "vitest/browser";
 import SettingsSaveBarProbe from "./SettingsSaveBarProbe.test.svelte";
 
 const barBottom = () =>
-  page.getByText("You have unsaved changes").element().parentElement!.getBoundingClientRect().bottom;
+  page.getByText("You have unsaved changes").element().parentElement!.getBoundingClientRect()
+    .bottom;
 
 describe("settings layout", () => {
   afterEach(() => window.scrollTo(0, 0));
 
   it("keeps the connector save bar at the bottom of the viewport while the document scrolls", async () => {
-    render(SettingsSaveBarProbe);
+    await render(SettingsSaveBarProbe);
     await page.getByRole("textbox").first().fill("b");
     await expect.element(page.getByText("You have unsaved changes")).toBeVisible();
 

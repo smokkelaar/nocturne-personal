@@ -18,6 +18,17 @@ namespace Nocturne.API.Reports;
 /// which figures apply to which events, mark slots, parameter defaults) is referenced, not restated.
 /// </summary>
 /// <param name="Lenses">The lenses, in the order the workspace offers them: timeline, typical_day, event, daily, against.</param>
+/// <param name="Families">The lanes signals are drawn in, by family, with the height of each.</param>
+/// <param name="Sections">The sections of the signal catalogue, in the order it lists them.</param>
+/// <param name="Signals">The signals the workspace places; the catalogue lists the signals of a group in this order.</param>
+/// <param name="Cells">How each signal is drawn under each lens. A lens does not draw a signal it has no cell for.</param>
+/// <param name="AnchorGroups">The groups of <paramref name="Anchors"/>, in the order the workspace lists them.</param>
+/// <param name="Anchors">The kinds of event the event lens can be aligned on.</param>
+/// <param name="DayKinds">What a day filter can ask a day to have had.</param>
+/// <param name="DayGroupPresets">The ready-made ways to split the weekdays into groups.</param>
+/// <param name="LeaveOuts">What an analysis may leave out.</param>
+/// <param name="RangePresets">The report ranges the workspace offers.</param>
+/// <param name="DefaultReportHours">The range, in hours, the workspace uses where no report gives it one.</param>
 /// <param name="MaxRangeHours">
 /// The longest range any signal's data covers: the most a chart of signals draws. At most the longest range a report
 /// covers (<see cref="CustomReportCatalogue.MaxRangeHours"/>), which a dataset no signal draws may set.
@@ -34,6 +45,8 @@ namespace Nocturne.API.Reports;
 /// each slot holding its readings' mean, sum or last value, which the layer says ("mean per 30 minutes"): drawn raw, the
 /// series would keep one reading of each slot its point budget allows, and a range of weeks would show a field of spikes.
 /// </param>
+/// <param name="Events">How the event lens shows events.</param>
+/// <param name="Sources">The datasets that blocks of figures, tables and comparisons read.</param>
 public sealed record CustomReportWorkspace(
     [property: Required] IReadOnlyList<string> Lenses,
     [property: Required] IReadOnlyList<CustomReportWorkspaceFamily> Families,
@@ -69,7 +82,10 @@ public sealed record CustomReportWorkspaceSection([property: Required] string Id
 /// A signal: the lane family it is drawn in, the lane it is drawn in when not its family's, its theme color token,
 /// and where the catalogue lists it, independent of any lens.
 /// </summary>
+/// <param name="Id">The id its cells name it by (<see cref="CustomReportWorkspaceCell.Signal"/>).</param>
 /// <param name="Family">The family whose lane draws it: a chart's lanes and their heights (<see cref="CustomReportWorkspace.Families"/>).</param>
+/// <param name="Lane">The family whose lane it is drawn in instead of its own family's; null for its own.</param>
+/// <param name="Color">The theme color token it is drawn in.</param>
 /// <param name="Section">The catalogue section it is listed under (<see cref="CustomReportWorkspace.Sections"/>).</param>
 /// <param name="Group">Its group within the section.</param>
 /// <param name="Unit">The unit of its first cell that has one, as the cells write it (<c>glucose</c> for the display unit); null for none.</param>
@@ -91,6 +107,9 @@ public sealed record CustomReportWorkspaceSignal(
     [property: Required] IReadOnlyList<string> SearchKeys);
 
 /// <summary>How one signal is drawn under one lens.</summary>
+/// <param name="Lens">The lens (<see cref="CustomReportWorkspace.Lenses"/>).</param>
+/// <param name="Signal">The id of the signal (<see cref="CustomReportWorkspaceSignal.Id"/>).</param>
+/// <param name="Dataset">The name of the dataset it is drawn from.</param>
 /// <param name="Parameters">The dataset parameters the cell always sends, beside its name; null for none.</param>
 /// <param name="Field">The field a derived layer (smoothing, trend, combination, scatter, lag) reads; null where none may.</param>
 /// <param name="Unit">The unit of the cell's lead field as the catalogue's fields write it (<c>glucose</c> for the display unit); null for none.</param>
@@ -105,6 +124,7 @@ public sealed record CustomReportWorkspaceSignal(
 /// <param name="LeaveOut">The dataset takes the leave-out parameters (<see cref="CustomReportWorkspace.LeaveOuts"/>). Read off its parameter schema.</param>
 /// <param name="SpanKind">A kind of state span (also in <paramref name="Parameters"/>): a lane draws every placed kind in one layer.</param>
 /// <param name="Scopes">The read scopes the cell needs: its dataset's and its fields'.</param>
+/// <param name="Permitted">Whether the caller holds all of <paramref name="Scopes"/>.</param>
 /// <param name="MaxRangeHours">The longest range the cell's dataset covers.</param>
 public sealed record CustomReportWorkspaceCell(
     [property: Required] string Lens,
@@ -128,16 +148,21 @@ public sealed record CustomReportWorkspaceCell(
     [property: Required] double MaxRangeHours);
 
 /// <summary>One way a cell is drawn: the spec's mark, the word id the web offers it by, and its bindings.</summary>
+/// <param name="Mark">The spec's mark: line, area, points, bars, band, markers or spans.</param>
 /// <param name="Word">line, lines, area, points, bars, stacked, medianBand, band, range, percentiles, median, markers or spans.</param>
+/// <param name="Bindings">The fields the mark draws.</param>
 public sealed record CustomReportWorkspaceMark(
     [property: Required] string Mark,
     [property: Required] string Word,
     [property: Required] CustomReportLayerBindings Bindings);
 
 /// <summary>An event anchor as the workspace lists it.</summary>
+/// <param name="Id">The kind of event, as <see cref="EventAnchorKind"/> names it.</param>
+/// <param name="Group">The group it is listed in (<see cref="CustomReportWorkspace.AnchorGroups"/>).</param>
 /// <param name="MealNarrowing">Grams, foods and a food category narrow its groups: meals only, as the validator refuses them elsewhere.</param>
 /// <param name="Corroboration">Whether <c>requireCorroboration</c> changes which of its events are found.</param>
 /// <param name="Scopes">The read scopes its events need, as the scope guard requires them.</param>
+/// <param name="Permitted">Whether the caller holds all of <paramref name="Scopes"/>.</param>
 public sealed record CustomReportWorkspaceAnchor(
     [property: Required] string Id,
     [property: Required] string Group,
@@ -158,7 +183,10 @@ public sealed record CustomReportWorkspaceDayGroupPreset(
     [property: Required] IReadOnlyList<IReadOnlyList<string>> Groups);
 
 /// <summary>Something an analysis may leave out, by the dataset parameter that does it; its default is the parameter's schema default.</summary>
+/// <param name="Id">The id the workspace names it by.</param>
+/// <param name="Parameter">The name of the dataset parameter that leaves it out.</param>
 /// <param name="Scopes">The read scopes the parameter needs, as its schema's <c>x-scope</c> says.</param>
+/// <param name="Permitted">Whether the caller holds all of <paramref name="Scopes"/>.</param>
 public sealed record CustomReportWorkspaceLeaveOut(
     [property: Required] string Id,
     [property: Required] string Parameter,
@@ -174,7 +202,10 @@ public sealed record CustomReportWorkspaceRangePreset([property: Required] strin
 /// schema; which figure applies to which anchor is their <c>x-eventFigures</c>.
 /// </summary>
 /// <param name="Shows">Each show (curve, each, spread, when) and its dataset.</param>
+/// <param name="Outcomes">The figures of each event.</param>
+/// <param name="Along">The axes the points of single events can lie along.</param>
 /// <param name="NoLineAlong">The axes no line through the points is drawn along.</param>
+/// <param name="WhenAxes">The axes that show when events happen.</param>
 public sealed record CustomReportWorkspaceEvents(
     [property: Required] IReadOnlyList<CustomReportWorkspaceEventShow> Shows,
     [property: Required] IReadOnlyList<CustomReportWorkspaceOutcome> Outcomes,
@@ -185,6 +216,7 @@ public sealed record CustomReportWorkspaceEvents(
 public sealed record CustomReportWorkspaceEventShow([property: Required] string Id, [property: Required] string Dataset);
 
 /// <summary>A figure of each event.</summary>
+/// <param name="Id">The name of the figure, which is its field in the event datasets.</param>
 /// <param name="SpreadOnly">Drawn only as a spread: as each event it is an axis, not a point.</param>
 public sealed record CustomReportWorkspaceOutcome([property: Required] string Id, [property: Required] bool SpreadOnly);
 
@@ -299,6 +331,8 @@ internal static class ReportWorkspace
         new(Timeline, "heartRate", HeartRateParameters.Name, null, "bpm",
             [Line("time", "bpm"), new("band", "range", Bind("time", ["bpm"], ["bpmMin", "bpmMax"]))], TimeSmooth, true, Combine: true),
         new(Timeline, "steps", StepsParameters.Name, null, "steps", [Bars("time", "steps"), Line("time", "steps")], [], false),
+        new(Timeline, "fluid", FluidIntakeParameters.Name, null, "fluid", [Bars("time", "fluid"), Line("time", "fluid")], [], false),
+        new(Daily, "fluid", FluidDaysParameters.Name, null, "fluid", [Bars("day", "fluid"), Line("day", "fluid"), Points("day", "fluid")], DaySmooth, true),
         new(Timeline, "sleep", SleepParameters.Name, null, null, [Spans], [], false),
         Span("pumpModes", ReportSpanKind.PumpMode),
         Span("profiles", ReportSpanKind.Profile),
@@ -388,6 +422,8 @@ internal static class ReportWorkspace
         Measured("breathingInSleep", SleepBiometricsParameters.Name, "breathingRate"),
         new(Timeline, "labHbA1c", LabHbA1cParameters.Name, null, "hba1c", [Points("day", "hba1c"), Line("day", "hba1c")], [], false),
         new(Daily, "labHbA1c", LabHbA1cParameters.Name, null, "hba1c", [Points("day", "hba1c"), Line("day", "hba1c")], [], false),
+        new(Timeline, "eHbA1c", EHbA1cParameters.Name, null, "ehba1c", [Points("day", "ehba1c"), Line("day", "ehba1c")], [], false),
+        new(Daily, "eHbA1c", EHbA1cParameters.Name, null, "ehba1c", [Points("day", "ehba1c"), Line("day", "ehba1c")], [], false),
         Measured("weight", BodyWeightParameters.Name, "weight") with { Smooth = [] },
         Measured("bodyFat", BodyWeightParameters.Name, "bodyFat") with { Smooth = [] },
         Measured("leanMass", BodyWeightParameters.Name, "leanMass") with { Smooth = [] },
@@ -430,6 +466,7 @@ internal static class ReportWorkspace
         new("target", "Glucose", "glucose-tight-range", "glucose", "sensor", ["targetRange", "bg"], [ReportDataSources.SensorGlucose]),
         new("glucoseWide", "Glucose", "glucose-in-range", "glucose", "sensor", ["percentile", "bg", "cgm"], [ReportDataSources.SensorGlucose]),
         new("mean", "Glucose", "glucose-in-range", "glucose", "statistics", ["average", "bg"], [ReportDataSources.SensorGlucose]),
+        new("eHbA1c", "Glucose", "chart-4", "glucose", "statistics", ["a1c"], [ReportDataSources.SensorGlucose, ReportDataSources.MeterGlucose]),
         new("timeInRange", "Glucose", "glucose-tight-range", "glucose", "ranges", ["tir", "range"], [ReportDataSources.SensorGlucose]),
         new("timeBelow", "Glucose", "glucose-low", "glucose", "ranges", ["tbr", "low", "range"], [ReportDataSources.SensorGlucose]),
         new("timeAbove", "Glucose", "glucose-high", "glucose", "ranges", ["tar", "high", "range"], [ReportDataSources.SensorGlucose]),
@@ -452,6 +489,7 @@ internal static class ReportWorkspace
             [ReportDataSources.TempBasals, ReportDataSources.ProfileActivations, ReportDataSources.BasalInjections]),
         new("cob", "Food", "carbs-on-board", "food", "carbs", ["cob", "meal", "food"], [ReportDataSources.ApsSnapshots, ReportDataSources.Carbs]),
         new("carbs", "Food", "carbs", "food", "carbs", ["meal", "food"], [ReportDataSources.Carbs]),
+        new("fluid", "Food", "chart-5", "food", "fluids", ["water", "drink", "hydration"], [ReportDataSources.FluidIntake]),
         new("reservoir", "Devices", "insulin-basal", "pumpDevices", "pump", ["pump", "pod", "insulin"], [ReportDataSources.PumpSnapshots]),
         new("pumpBattery", "Devices", "pump-mode-boost", "pumpDevices", "pump", ["pump", "pod", "battery"], [ReportDataSources.PumpSnapshots]),
         new("uploaderBattery", "Devices", "pump-mode-sleep", "pumpDevices", "phone", ["phone", "battery"], [ReportDataSources.UploaderSnapshots]),
@@ -510,7 +548,7 @@ internal static class ReportWorkspace
     [
         ("glucose", ["sensor", "meter", "ranges", "statistics", "lab"]),
         ("insulin", ["onBoard", "bolus", "basal", "totals"]),
-        ("food", ["carbs"]),
+        ("food", ["carbs", "fluids"]),
         ("loop", ["corrections", "modes"]),
         ("pumpDevices", ["pump", "phone", "sensor", "consumables"]),
         ("sleep", ["sessions", "nightly", "body"]),
@@ -562,10 +600,10 @@ internal static class ReportWorkspace
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     /// <summary>The vocabulary for a caller holding <paramref name="granted"/>, resolved against <paramref name="registry"/>.</summary>
-    public static CustomReportWorkspace Build(IReportDatasetRegistry registry, IReadOnlySet<string> granted)
+    public static CustomReportWorkspace Build(IReportDatasetRegistry registry, IReadOnlySet<string> granted, bool a1cMmolMol = false)
     {
         bool Holds(IEnumerable<string> scopes) => scopes.All(s => Scope.Satisfies(granted, s));
-        var cells = Table.Select(c => Resolve(c, registry, Holds)).ToList();
+        var cells = Table.Select(c => Resolve(c, registry, Holds, a1cMmolMol)).ToList();
         var outcomesDataset = registry.Find(EventOutcomesParameters.Name)!;
         var occurrence = registry.Find(EventOccurrenceParameters.Name)!;
 
@@ -621,7 +659,7 @@ internal static class ReportWorkspace
                 [EventOutcomesDataset.WrappingAxis],
                 [.. occurrence.Fields.Where(f => !f.Companion && f.AxisKind is not null && !f.Name.StartsWith("events", StringComparison.Ordinal)).Select(f => f.Name)]),
             new CustomReportWorkspaceSources(
-                [GlucoseStatisticsParameters.Name, GlucoseDistributionParameters.Name, DeviceStatusParameters.Name, AidUseParameters.Name, SystemEventsParameters.Name, StepsParameters.Name, SleepParameters.Name,
+                [GlucoseStatisticsParameters.Name, GlucoseDistributionParameters.Name, DeviceStatusParameters.Name, AidUseParameters.Name, SystemEventsParameters.Name, StepsParameters.Name, FluidIntakeParameters.Name, SleepParameters.Name,
                  MeterGlucoseParameters.Name, AlertInstancesParameters.Name, CompressionLowsParameters.Name, HeartRateParameters.Name, MealHabitsParameters.Name],
                 [TreatmentsParameters.Name, DailySummaryParameters.Name, EventResponseParameters.Name, GlucoseSeriesParameters.Name,
                  BasalDeliveryParameters.Name, StateSpansParameters.Name, GlucoseDistributionByHourParameters.Name,
@@ -648,7 +686,7 @@ internal static class ReportWorkspace
     /// A cell with what the registry says of it: the scopes of its dataset, the fields it draws and the records it
     /// reads (<see cref="CellSpec.Scopes"/>: a kind of state span is withheld without its own), and its lead field's unit.
     /// </summary>
-    private static CustomReportWorkspaceCell Resolve(CellSpec c, IReportDatasetRegistry registry, Func<IEnumerable<string>, bool> holds)
+    private static CustomReportWorkspaceCell Resolve(CellSpec c, IReportDatasetRegistry registry, Func<IEnumerable<string>, bool> holds, bool a1cMmolMol)
     {
         var dataset = registry.Find(c.Dataset) ?? throw new InvalidOperationException($"The workspace names no dataset '{c.Dataset}'.");
         var fields = dataset.FieldsFor(ReportPanelKind.Chart);
@@ -658,7 +696,7 @@ internal static class ReportWorkspace
         var lead = c.Field ?? named.FirstOrDefault();
         var schema = ReportParametersSchema.For(dataset.ParametersType);
         bool Takes(string parameter) => schema.TryGetProperty("properties", out var taken) && taken.TryGetProperty(parameter, out _);
-        var unit = lead is null ? null : fields.FirstOrDefault(f => f.Name == lead)?.Unit;
+        var unit = lead is null ? null : ReportA1c.Shown(fields.FirstOrDefault(f => f.Name == lead)?.Unit, a1cMmolMol);
         return new CustomReportWorkspaceCell(
             c.Lens, c.Signal, c.Dataset,
             c.Parameters is null ? null : JsonSerializer.SerializeToElement(c.Parameters, Json),

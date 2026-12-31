@@ -109,6 +109,7 @@ public class HubAuthorizationFilterTests
         { typeof(DataHub), nameof(DataHub.Subscribe) },
         { typeof(AlertHub), nameof(AlertHub.Subscribe) },
         { typeof(AlertHub), nameof(AlertHub.Acknowledge) },
+        { typeof(AlertHub), nameof(AlertHub.AcknowledgeAll) },
         { typeof(AlarmHub), nameof(AlarmHub.Ack) },
         { typeof(AlarmHub), nameof(AlarmHub.CurrentAlarm) },
         { typeof(HomeAssistantHub), nameof(HomeAssistantHub.Subscribe) },
@@ -193,6 +194,17 @@ public class HubAuthorizationFilterTests
 
         await attempt.Should().ThrowAsync<HubException>()
             .Where(e => e.Message.Contains(Scope.GlucoseRead));
+    }
+
+    [Theory]
+    [InlineData(nameof(AlertHub.Acknowledge))]
+    [InlineData(nameof(AlertHub.AcknowledgeAll))]
+    public async Task Acknowledging_every_alert_refuses_a_credential_that_may_only_read_or_mute(string method)
+    {
+        var attempt = Attempt(typeof(AlertHub), method, Member(Scope.AlertsRead, Scope.DeviceNotify));
+
+        await attempt.Should().ThrowAsync<HubException>()
+            .Where(e => e.Message.Contains(Scope.AlertsReadWrite));
     }
 
     [Fact]
@@ -314,12 +326,12 @@ public class HubAuthorizationFilterTests
     [Fact]
     public void Every_hub_method_that_joins_a_tenant_wide_group_declares_it()
     {
-        var declared = HubMethods()
+        var declared = HubReflection.Methods()
             .Where(m => m.GetCustomAttribute<HubTenantGroupAttribute>() is not null)
             .Select(Describe)
             .ToList();
 
-        HubMethods().Where(JoinsAGroup).Select(Describe).Should().BeEquivalentTo(
+        HubReflection.Methods().Where(JoinsAGroup).Select(Describe).Should().BeEquivalentTo(
             [.. declared, $"{nameof(DataHub)}.{nameof(DataHub.Subscribe)}"],
             "a hub method that joins a tenant-wide group must declare [HubTenantGroup], and the "
             + "per-data-category groups DataHub.Subscribe joins are gated per category instead");
@@ -330,7 +342,7 @@ public class HubAuthorizationFilterTests
     {
         // The guarantee this filter exists for: a method added to a hub later is denied by default.
         // A method that opts out with [HubAuthenticationMethod] must be doing in-band authentication.
-        var entryPoints = HubMethods()
+        var entryPoints = HubReflection.Methods()
             .Where(m => m.GetCustomAttribute<HubAuthenticationMethodAttribute>() is not null)
             .Select(Describe)
             .ToList();
@@ -338,28 +350,6 @@ public class HubAuthorizationFilterTests
         entryPoints.Should().BeEquivalentTo(
             ["DataHub.Authorize", "AlarmHub.Subscribe", "OverviewHub.Authorize"]);
     }
-
-    /// <summary>
-    /// Every method a client can invoke on a hub: declared on the hub itself and not an override of a
-    /// <see cref="Hub"/> lifetime member.
-    /// </summary>
-    /// <remarks>
-    /// Every <see cref="Hub"/> is scanned, not only <see cref="TenantAwareHub"/> descendants: the
-    /// filter is added to <c>HubOptions</c> globally, so it gates every hub in the assembly and the
-    /// scan has to cover the same set or a hub outside that hierarchy is guarded but unexamined.
-    ///
-    /// The lifetime overrides (<c>OnConnectedAsync</c>, <c>OnDisconnectedAsync</c>) are excluded
-    /// because <see cref="IHubFilter.InvokeMethodAsync"/> never sees them — SignalR routes them through
-    /// <see cref="IHubFilter.OnConnectedAsync"/> and <see cref="IHubFilter.OnDisconnectedAsync"/>
-    /// instead — so an attribute declared on one would be inert. Neither of the tests below can say
-    /// anything about them.
-    /// </remarks>
-    private static IEnumerable<MethodInfo> HubMethods() =>
-        typeof(DataHub).Assembly.GetTypes()
-            .Where(t => t.IsAssignableTo(typeof(Hub)) && !t.IsAbstract)
-            .SelectMany(t => t.GetMethods(
-                BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
-            .Where(m => m.GetBaseDefinition().DeclaringType == m.DeclaringType);
 
     private static string Describe(MethodInfo method) => $"{method.DeclaringType!.Name}.{method.Name}";
 

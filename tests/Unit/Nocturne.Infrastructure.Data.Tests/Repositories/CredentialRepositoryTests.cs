@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Nocturne.Core.Contracts.Auth;
 using Nocturne.Core.Models.Authorization;
 using Nocturne.Infrastructure.Data.Entities;
@@ -93,7 +94,7 @@ public class CredentialRepositoryTests : IDisposable
             await db.SaveChangesAsync();
         }
         await Passkeys().CreateAsync(Passkey(holder, [8, 8]), CancellationToken.None);
-        var subjectRead = await new SubjectRepository(new TestNocturneDbContextFactory(_db.CreateContext()), AccountLinkRoutes.Off)
+        var subjectRead = await new SubjectRepository(new TestNocturneDbContextFactory(_db.CreateContext()), AccountLinkRoutes.Off, time: TimeProvider.System)
             .GetAsync(holder, CancellationToken.None);
 
         var stored = await Passkeys().FindByCredentialIdAsync([8, 8], CancellationToken.None);
@@ -120,6 +121,42 @@ public class CredentialRepositoryTests : IDisposable
         (await Passkeys().RemoveAsync(id, _stranger, CancellationToken.None)).Should().BeFalse();
         (await Passkeys().RemoveAsync(id, _holder, CancellationToken.None)).Should().BeTrue();
         (await Passkeys().CountAsync(_holder, CancellationToken.None)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task TheUseOfAPasskeyRemovedMeanwhileIsNotRecorded()
+    {
+        var id = await Passkeys().CreateAsync(Passkey(_holder, [1]), CancellationToken.None);
+        var racing = TestDbContextFactory.ForOptions(
+            new DbContextOptionsBuilder<NocturneDbContext>(_db.Options)
+                .AddInterceptors(new BeforeSave(() => Passkeys().RemoveAsync(id, _holder, CancellationToken.None)))
+                .Options,
+            _tenant);
+
+        (await new PasskeyCredentialRepository(racing).RecordUseAsync(id, 7, Now, CancellationToken.None)).Should().BeFalse();
+    }
+
+    private sealed class BeforeSave(Func<Task> act) : SaveChangesInterceptor
+    {
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            await act();
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task RemovingAPasskeyTakesOnlyThatOne_AndAMissingOneTakesNone()
+    {
+        var removed = await Passkeys().CreateAsync(Passkey(_holder, [1]), CancellationToken.None);
+        var kept = await Passkeys().CreateAsync(Passkey(_holder, [2]), CancellationToken.None);
+
+        (await Passkeys().RemoveAsync(Guid.CreateVersion7(), _holder, CancellationToken.None)).Should().BeFalse();
+        (await Passkeys().CountAsync(_holder, CancellationToken.None)).Should().Be(2);
+
+        (await Passkeys().RemoveAsync(removed, _holder, CancellationToken.None)).Should().BeTrue();
+        (await Passkeys().ListAsync(_holder, CancellationToken.None)).Select(p => p.Id).Should().Equal(kept);
     }
 
     [Fact]
@@ -181,8 +218,8 @@ public class CredentialRepositoryTests : IDisposable
             await db.Database.ExecuteSqlRawAsync("UPDATE totp_credentials SET secret_key = X'00' WHERE id = {0}", id);
         }
 
-        (await Totp().RemoveAsync(id, _stranger, CancellationToken.None)).Should().BeFalse();
-        (await Totp().RemoveAsync(id, _holder, CancellationToken.None)).Should().BeTrue();
+        (await Totp().RemoveAsync(id, _stranger, CancellationToken.None)).Should().BeNull();
+        (await Totp().RemoveAsync(id, _holder, CancellationToken.None)).Should().NotBeNull();
         (await Totp().CountAsync(_holder, CancellationToken.None)).Should().Be(0);
     }
 

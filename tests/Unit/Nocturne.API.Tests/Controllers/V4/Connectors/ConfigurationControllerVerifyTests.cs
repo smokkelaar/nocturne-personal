@@ -34,7 +34,7 @@ public class ConfigurationControllerVerifyTests
             .ReturnsAsync(JsonDocument.Parse("""{"properties":{"email":{"type":"string"}}}"""));
 
         return new ConfigurationController(
-            _configService.Object, NullLogger<ConfigurationController>.Instance);
+            _configService.Object, Mock.Of<IConnectorConfigurationGuard>(), NullLogger<ConfigurationController>.Instance);
     }
 
     private void SetUpBoundKeys(params string[] keys) =>
@@ -60,7 +60,7 @@ public class ConfigurationControllerVerifyTests
         var outcome = Assert.IsType<ConnectorCredentialVerificationResult>(okResult.Value);
         Assert.False(outcome.Supported);
         Assert.False(outcome.Success);
-        Assert.NotNull(outcome.Message);
+        Assert.Null(outcome.Reason);
     }
 
     [Fact]
@@ -130,7 +130,7 @@ public class ConfigurationControllerVerifyTests
                 """{"properties":{"maxRetryAttempts":{"type":"integer","minimum":0,"maximum":10}}}"""));
 
         var controller = new ConfigurationController(
-            _configService.Object, NullLogger<ConfigurationController>.Instance);
+            _configService.Object, Mock.Of<IConnectorConfigurationGuard>(), NullLogger<ConfigurationController>.Instance);
 
         var request = new VerifyConnectorCredentialsRequest
         {
@@ -197,7 +197,7 @@ public class ConfigurationControllerVerifyTests
     }
 
     [Fact]
-    public async Task VerifyCredentials_RequestTheVerifierCannotRun_IsABadRequest()
+    public async Task VerifyCredentials_RequestTheVerifierCannotRun_ReachesTheRefusalFilter()
     {
         var verifier = new Mock<IConnectorCredentialVerifier>();
         verifier.SetupGet(v => v.ConnectorId).Returns("glooko");
@@ -206,11 +206,9 @@ public class ConfigurationControllerVerifyTests
                 It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidVerificationRequestException("refused"));
 
-        var result = await BuildController().VerifyCredentials(
+        await Assert.ThrowsAsync<InvalidVerificationRequestException>(() => BuildController().VerifyCredentials(
             "glooko", new VerifyConnectorCredentialsRequest { StoredSecrets = ["password"] },
-            [verifier.Object], CancellationToken.None);
-
-        Assert.Equal("refused", result.Result.ShouldBeProblem(StatusCodes.Status400BadRequest).Detail);
+            [verifier.Object], CancellationToken.None));
     }
 
     [Fact]

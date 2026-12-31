@@ -2,11 +2,13 @@ using Nocturne.API.Authorization;
 using Nocturne.API.Reports;
 using Nocturne.API.Services.Analytics;
 using Nocturne.API.Services.Glucose;
+using Nocturne.API.Services.Monitoring;
 using Nocturne.Core.Contracts.Analytics;
 using Nocturne.Core.Contracts.Repositories;
 using Nocturne.Core.Contracts.Treatments;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
+using Nocturne.Core.Models.Alerts;
 using Nocturne.Core.Models.Authorization;
 using Nocturne.Core.Models.V4;
 using Nocturne.Core.Models.Widget;
@@ -34,6 +36,7 @@ public class ClockFaceChart
 /// </summary>
 public sealed class ClockFaceDataService(
     IIobCobReader iobCob,
+    CurrentBasalReader currentBasal,
     IChartDataService charts,
     ISensorGlucoseRepository glucose,
     IStatisticsService statistics,
@@ -43,13 +46,9 @@ public sealed class ClockFaceDataService(
     ILogger<ClockFaceDataService> logger,
     IPredictionService? predictions = null)
 {
-    private const long HourMs = 60 * 60 * 1000;
+    private const long MinuteMs = 60 * 1000;
 
-    /// <summary>Pumps step basal in hundredths of a unit per hour.</summary>
-    private const int BasalRateDigits = 2;
-
-    /// <summary>How far back the basal series is read to find the rate in force now.</summary>
-    private const int BasalLookbackHours = 6;
+    private const long HourMs = 60 * MinuteMs;
 
     /// <summary>Readings in a day at one every five minutes, with room for a faster sensor.</summary>
     private const int MaxSummaryReadings = 24 * 60;
@@ -66,7 +65,7 @@ public sealed class ClockFaceDataService(
 
         if (types.Contains("iob") || types.Contains("cob"))
         {
-            var reading = await iobCob.ReadTotalAsync(nowMills, live: true, ct);
+            var reading = await iobCob.ReadFreshTotalAsync(nowMills, ct);
             var onBoard = OnBoardFigures.Of(reading);
             if (types.Contains("iob"))
                 data.Iob = onBoard.Insulin;
@@ -74,20 +73,14 @@ public sealed class ClockFaceDataService(
                 data.Cob = onBoard.Carbs;
         }
 
-        if (types.Contains("basal"))
+        if (types.Contains("basal") && await currentBasal.ReadAsync(nowMills, ct) is { } basal)
         {
-            var series = await charts.GetBasalSeriesAsync(nowMills - BasalLookbackHours * HourMs, nowMills, ct);
-            if (series.Where(p => p.Timestamp <= nowMills).MaxBy(p => p.Timestamp) is { } current)
+            data.Basal = new ClockBasalDto
             {
-                data.Basal = new ClockBasalDto
-                {
-                    Rate = ScaledRounding.Round(current.Rate, BasalRateDigits),
-                    ScheduledRate = current.ScheduledRate is { } scheduled
-                        ? ScaledRounding.Round(scheduled, BasalRateDigits)
-                        : null,
-                    Origin = current.Origin,
-                };
-            }
+                Rate = basal.Rate,
+                ScheduledRate = basal.ScheduledRate,
+                Origin = basal.Origin,
+            };
         }
 
         var minutesAhead = elements.Where(e => e.Type == "forecast")
@@ -109,7 +102,6 @@ public sealed class ClockFaceDataService(
             data.Trackers =
             [
                 .. TrackerStatusCondenser.All(running, now.UtcDateTime)
-                    .Where(s => trackerElements.Any(e => Shows(e, s.Status)))
                     .Select(s => new ClockTrackerDto
                     {
                         DefinitionId = s.Status.DefinitionId,
@@ -117,7 +109,9 @@ public sealed class ClockFaceDataService(
                         Category = s.Status.Category,
                         Urgency = s.Status.Urgency,
                         HoursLeft = s.HoursLeft,
-                    }),
+                        ShownFrom = ShownFromByThreshold(trackerElements, s),
+                    })
+                    .Where(t => t.ShownFrom.Count > 0),
             ];
         }
 
@@ -152,30 +146,73 @@ public sealed class ClockFaceDataService(
         return new ClockFaceChart
         {
             Chart = Drawn(read, Any),
-            Predictions = Any(c => c.ShowPredictions) && await PredictAsync(ct) is { } forecast
-                ? ForecastAsDrawn(forecast)
-                : null,
+            Predictions = drawn.Where(c => c.ShowPredictions).ToList() is { Count: > 0 } forecasting
+                && await PredictAsync(ct) is { } forecast
+                    ? ForecastAsDrawn(forecast, forecasting, time.GetUtcNow())
+                    : null,
         };
     }
 
-    /// <summary>
-    /// Only what the forecast track draws, as <see cref="Drawn"/> does for the chart: the curves and
-    /// the time they start at. The loop's state behind them (IOB, COB, sensitivity, algorithm, the
-    /// reading it started from) is not drawn and stays at its default.
-    /// </summary>
-    private static GlucosePredictionResponse ForecastAsDrawn(GlucosePredictionResponse forecast) => new()
+    private static readonly ForecastCurve[] AllCurves =
+        [ForecastCurve.Default, ForecastCurve.Iob, ForecastCurve.Uam, ForecastCurve.Cob, ForecastCurve.Zt];
+
+    /// <summary>The curves each prediction display mode of the chart draws.</summary>
+    private static readonly Dictionary<string, ForecastCurve[]> CurvesByMode = new(StringComparer.Ordinal)
     {
-        Timestamp = forecast.Timestamp,
-        IntervalMinutes = forecast.IntervalMinutes,
-        Predictions = new PredictionCurves
-        {
-            Default = forecast.Predictions.Default,
-            IobOnly = forecast.Predictions.IobOnly,
-            Uam = forecast.Predictions.Uam,
-            Cob = forecast.Predictions.Cob,
-            ZeroTemp = forecast.Predictions.ZeroTemp,
-        },
+        ["cone"] = AllCurves,
+        ["lines"] = AllCurves,
+        ["main"] = [ForecastCurve.Default],
+        ["iob"] = [ForecastCurve.Iob],
+        ["zt"] = [ForecastCurve.Zt],
+        ["uam"] = [ForecastCurve.Uam],
+        ["cob"] = [ForecastCurve.Cob],
     };
+
+    private static ForecastCurve[] CurvesOf(string? mode) =>
+        CurvesByMode.TryGetValue(mode ?? new ClockChartConfig().PredictionDisplayMode, out var curves) ? curves : [];
+
+    /// <summary>
+    /// Only what the forecast track draws, as <see cref="Drawn"/> does for the chart: each curve a
+    /// chart's display mode draws, cut at the widest <see cref="ClockChartConfig.PredictionMinutes"/>
+    /// among the charts that draw it, counted from the minute the chart is drawn at, the time they
+    /// start at and whether they are an estimate. A point is kept when it falls at or before that moment, as the track keeps it. The
+    /// loop's state behind the curves (IOB, COB, sensitivity, algorithm, the reading it started from)
+    /// is not drawn and stays at its default.
+    /// </summary>
+    private static GlucosePredictionResponse ForecastAsDrawn(
+        GlucosePredictionResponse forecast, IReadOnlyList<ClockChartConfig> forecasting, DateTimeOffset now)
+    {
+        var interval = forecast.IntervalMinutes > 0 ? forecast.IntervalMinutes : 5;
+        var nowMinute = now.ToUnixTimeMilliseconds() / MinuteMs * MinuteMs;
+
+        List<double>? Cut(ForecastCurve curve, List<double>? values)
+        {
+            var drawing = forecasting.Where(c => CurvesOf(c.PredictionDisplayMode).Contains(curve)).ToList();
+            if (drawing.Count == 0)
+                return null;
+
+            var until = nowMinute + drawing.Max(c => (long)c.PredictionMinutes) * MinuteMs;
+            var points = (int)Math.Clamp(
+                Math.Floor((until - forecast.Timestamp.ToUnixTimeMilliseconds()) / (double)(interval * MinuteMs)) + 1,
+                0, int.MaxValue);
+            return values?.Take(points).ToList();
+        }
+
+        return new()
+        {
+            Timestamp = forecast.Timestamp,
+            IntervalMinutes = forecast.IntervalMinutes,
+            IsEstimate = forecast.IsEstimate,
+            Predictions = new PredictionCurves
+            {
+                Default = Cut(ForecastCurve.Default, forecast.Predictions.Default),
+                IobOnly = Cut(ForecastCurve.Iob, forecast.Predictions.IobOnly),
+                Uam = Cut(ForecastCurve.Uam, forecast.Predictions.Uam),
+                Cob = Cut(ForecastCurve.Cob, forecast.Predictions.Cob),
+                ZeroTemp = Cut(ForecastCurve.Zt, forecast.Predictions.ZeroTemp),
+            },
+        };
+    }
 
     /// <summary>
     /// Only the fields the clock's chart tracks draw, copied field by field: anyone holding the
@@ -187,7 +224,8 @@ public sealed class ClockFaceDataService(
         var drawn = new DashboardChartData
         {
             Thresholds = read.Thresholds,
-            GlucoseData = [.. read.GlucoseData.Select(p => new GlucosePointDto { Time = p.Time, Sgv = p.Sgv })],
+            GlucoseGapLimitMinutes = read.GlucoseGapLimitMinutes,
+            GlucoseData = [.. read.GlucoseData.Select(p => new GlucosePointDto { Time = p.Time, Sgv = p.Sgv, StartsRun = p.StartsRun })],
         };
 
         if (any(c => c.ShowBolus))
@@ -224,7 +262,7 @@ public sealed class ClockFaceDataService(
 
         if (any(c => c.ShowBasal))
         {
-            drawn.BasalSeries = read.BasalSeries;
+            drawn.BasalSeries = [.. read.BasalSeries.Select(BasalPointAsDrawn)];
             drawn.DefaultBasalRate = read.DefaultBasalRate;
             drawn.MaxBasalRate = read.MaxBasalRate;
             drawn.LastPumpSyncMills = read.LastPumpSyncMills;
@@ -237,7 +275,8 @@ public sealed class ClockFaceDataService(
             [
                 .. read.DeviceEventMarkers.Select(m => new DeviceEventMarkerDto
                 {
-                    Time = m.Time, EventType = m.EventType, Color = m.Color, IsInferred = m.IsInferred,
+                    Time = m.Time, EventType = m.EventType, Color = m.Color, Renewal = m.Renewal,
+                    IsInferred = m.IsInferred,
                 }),
             ];
         }
@@ -257,6 +296,27 @@ public sealed class ClockFaceDataService(
         return drawn;
     }
 
+    /// <summary>The point without the record of the bolus, which a clock that shows no bolus must not serve.</summary>
+    private static BasalPoint BasalPointAsDrawn(BasalPoint point) => point.Drawn is not { } drawn ? point : new()
+    {
+        Timestamp = point.Timestamp,
+        Rate = point.Rate,
+        ScheduledRate = point.ScheduledRate,
+        ExtendedBolusRate = point.ExtendedBolusRate,
+        IsMomentary = point.IsMomentary,
+        Origin = point.Origin,
+        FillColor = point.FillColor,
+        StrokeColor = point.StrokeColor,
+        Drawn = new()
+        {
+            Rate = drawn.Rate,
+            ExtendedBolusRate = drawn.ExtendedBolusRate,
+            Origin = drawn.Origin,
+            FillColor = drawn.FillColor,
+            StrokeColor = drawn.StrokeColor,
+        },
+    };
+
     /// <summary>The metadata keys the basal track reads a temp basal's rate from.</summary>
     private static readonly string[] TempBasalRateKeys = ["rate", "absolute", "percent"];
 
@@ -275,32 +335,35 @@ public sealed class ClockFaceDataService(
     };
 
     /// <summary>
-    /// The urgency a tracker element's visibility threshold asks for, as the editor offers it;
-    /// null for "always" and for a threshold it does not offer.
+    /// For each threshold a tracker element selecting <paramref name="tracker"/> has, when the tracker
+    /// starts showing at it (<see cref="TrackerSchedule.ShownFrom"/>); a threshold it never shows at has no entry.
     /// </summary>
-    private static readonly Dictionary<string, NotificationUrgency> ThresholdUrgency = new(StringComparer.Ordinal)
+    private static Dictionary<string, DateTime> ShownFromByThreshold(
+        IEnumerable<ClockElement> trackerElements, TrackerStatusCondenser.TrackerStatusNow tracker)
     {
-        ["info"] = NotificationUrgency.Info,
-        ["warn"] = NotificationUrgency.Warn,
-        ["hazard"] = NotificationUrgency.Hazard,
-        ["urgent"] = NotificationUrgency.Urgent,
-    };
+        var shown = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        foreach (var element in trackerElements.Where(e => Selects(e, tracker.Status)))
+        {
+            var key = element.VisibilityThreshold ?? string.Empty;
+            if (!shown.ContainsKey(key)
+                && TrackerSchedule.ShownFrom(tracker.Instance, DashboardVisibilities.Read(key)) is { } from)
+            {
+                shown[key] = from;
+            }
+        }
+
+        return shown;
+    }
 
     /// <summary>
-    /// Whether a tracker element shows a running tracker: the one it names, or one in its categories
-    /// (every category when it names none), at or above its visibility threshold.
+    /// Whether a tracker element reads a running tracker: the one it names, or one in its categories
+    /// (every category when it names none).
     /// </summary>
-    internal static bool Shows(ClockElement element, V4TrackerStatus tracker)
-    {
-        var chosen = element.Type == "tracker"
+    internal static bool Selects(ClockElement element, V4TrackerStatus tracker) =>
+        element.Type == "tracker"
             ? element.DefinitionId == tracker.DefinitionId
             : element.Categories is not { Count: > 0 } categories
               || categories.Contains(tracker.Category.ToString(), StringComparer.Ordinal);
-        return chosen
-            && (element.VisibilityThreshold is not { } threshold
-                || !ThresholdUrgency.TryGetValue(threshold, out var least)
-                || tracker.Urgency >= least);
-    }
 
     private static IEnumerable<ClockElement> Served(ClockFaceConfig config, IReadOnlySet<string> held) =>
         config.Rows.SelectMany(r => r.Elements).Where(e => ClockFaceReadScopes.Allows(held, e));
@@ -316,7 +379,9 @@ public sealed class ClockFaceDataService(
 
         try
         {
-            return await predictions.GetPredictionsAsync(profileId: null, asOf: null, ct);
+            var forecast = await predictions.GetPredictionsAsync(cancellationToken: ct);
+            await predictions.MarkEstimateAsync(forecast, ct);
+            return forecast;
         }
         catch (InvalidOperationException ex)
         {
@@ -338,7 +403,7 @@ public sealed class ClockFaceDataService(
         var minutesFromStart = Math.Max(0, (now - forecast.Timestamp).TotalMinutes) + minutesAhead;
         var index = (int)Math.Round(minutesFromStart / interval, MidpointRounding.AwayFromZero);
         return curve is not null && index < curve.Count
-            ? new ClockForecastDto { MinutesAhead = minutesAhead, Mgdl = curve[index] }
+            ? new ClockForecastDto { MinutesAhead = minutesAhead, Mgdl = curve[index], IsEstimate = forecast.IsEstimate }
             : null;
     }
 

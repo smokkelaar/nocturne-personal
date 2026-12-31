@@ -64,8 +64,6 @@ public enum ConnectorPropertyKey
     // MyLife-specific
     ServiceUrl,
     EnableMealCarbConsolidation,
-    EnableTempBasalConsolidation,
-    TempBasalConsolidationWindowMinutes,
     AppPlatform,
     AppVersion,
 
@@ -84,8 +82,10 @@ public enum ConnectorPropertyKey
     // Eversense-specific
     PatientUsername,
 
-    // CareLink-specific
     RefreshToken,
+    RefreshTokenUsername,
+
+    // CareLink-specific
     CountryCode,
     LanguageCode,
 
@@ -107,5 +107,8 @@ public enum ConnectorPropertyKey
     SyncHeartRate,
     SyncBodyWeight,
     SyncSleep,
+    SyncHydration,
+    NutritionAsCarbs,
+    NutritionToLoops,
 
 }

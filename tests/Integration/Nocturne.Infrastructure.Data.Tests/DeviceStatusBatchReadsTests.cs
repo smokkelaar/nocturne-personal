@@ -1,10 +1,15 @@
+using Nocturne.Core.Constants;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Nocturne.Core.Contracts.Audit;
 using Nocturne.Core.Contracts.Infrastructure;
 using Nocturne.Core.Contracts.V4;
+using Nocturne.Core.Contracts.V4.Repositories;
+using Nocturne.Core.Models;
 using Nocturne.Core.Models.Alerts;
+using Nocturne.Core.Models.Connectors;
 using Nocturne.Core.Models.V4;
+using Nocturne.Infrastructure.Data.Entities.V4;
 using Nocturne.Infrastructure.Data.Repositories.V4;
 using Nocturne.Infrastructure.Data.Services;
 using Nocturne.Infrastructure.Data.Tests.Rls;
@@ -46,6 +51,74 @@ public class DeviceStatusBatchReadsTests(RlsCompletenessFixture fx)
             ("watch", At(4)), ("watch", At(5)),
         ], "the phone takes its own two after the window, and every device's first two follow for the null device");
         watch.Should().HaveCount(5);
+    }
+
+    [Fact]
+    public async Task GetMarksAsync_ReadsTheMarksOfADeviceNameLongerThanItsColumn()
+    {
+        await using var store = await OpenAsync();
+        var device = "loop://long-".PadRight(300, 'x');
+        await SeedApsAsync(store.Aps, device, [1, 2]);
+
+        var marks = await store.Aps.GetMarksAsync([device], after: At(0), through: At(3), following: 1, excluded: []);
+
+        marks.Select(m => (m.Device, m.Timestamp)).Should().BeEquivalentTo(
+            [(device[..256], At(1)), (device[..256], At(2))]);
+    }
+
+    [Fact]
+    public async Task GetNextMarkAsync_ReadsTheDevicesFirstMarkBetweenTheTimesInOneStatement()
+    {
+        await using var store = await OpenAsync();
+        var aps = store.Aps;
+        var phone = await SeedApsAsync(aps, "phone", [1, 2, 3, 9]);
+        await SeedApsAsync(aps, "watch", [2]);
+        store.Recorder.Clear();
+
+        var next = await aps.GetNextMarkAsync("phone", At(1), before: null, leaving: null, excluded: []);
+        store.Recorder.Count("SELECT").Should().Be(1);
+
+        next!.Timestamp.Should().Be(At(2), "the start is not within the times");
+        (await aps.GetNextMarkAsync("phone", At(1), null, null, [phone[At(2)]]))!.Timestamp.Should().Be(At(3));
+        (await aps.GetNextMarkAsync("phone", At(3), At(9), null, [])).Should().BeNull("nor is the end");
+        (await aps.GetNextMarkAsync("phone", At(1), null, RecordSelector.ForSource("phone"), []))
+            .Should().BeNull("a source's selector names its device");
+        (await aps.GetNextMarkAsync("phone", At(1), null, RecordSelector.ForWriters([Guid.CreateVersion7()]), []))!
+            .Timestamp.Should().Be(At(2), "a row with no writer is not one of a writer's");
+        (await aps.GetNextMarkAsync(null, At(0), null, null, [])).Should().BeNull("no device is not every device");
+        (await aps.GetNextMarkAsync("pho", At(0), null, null, [])).Should().BeNull("a short source is a whole name");
+    }
+
+    [Fact]
+    public async Task GetNextMarkAsync_FindsADeviceWhoseNameASpanKeepsCut()
+    {
+        await using var store = await OpenAsync();
+        var device = "loop://long-".PadRight(80, 'x');
+        await SeedApsAsync(store.Aps, device, [2]);
+
+        var next = await store.Aps.GetNextMarkAsync(StateSpan.StoredSource(device), At(1), before: null, leaving: null, excluded: []);
+
+        next!.Device.Should().Be(device);
+    }
+
+    /// <summary>The cut is one character short, so it is also the start of names that are cut to another text.</summary>
+    [Fact]
+    public async Task GetNextMarkAsync_FindsADeviceWhoseNameIsCutBeforeASurrogatePair()
+    {
+        await using var store = await OpenAsync();
+        var start = "loop://pair-".PadRight(49, 'x');
+        var device = start + "\U0001F4F1 phone";
+        await SeedApsAsync(store.Aps, start + "yy", [2, 3]);
+        await SeedApsAsync(store.Aps, start + "zz", [4]);
+        await SeedApsAsync(store.Aps, device, [5]);
+
+        var source = StateSpan.StoredSource(device);
+        var next = await store.Aps.GetNextMarkAsync(source, At(1), before: null, leaving: null, excluded: []);
+        var before = await store.Aps.GetNextMarkAsync(source, At(1), before: At(5), leaving: null, excluded: []);
+
+        source.Should().Be(start);
+        next!.Device.Should().Be(device);
+        before.Should().BeNull("the other two names are cut to other sources");
     }
 
     [Fact]
@@ -98,6 +171,46 @@ public class DeviceStatusBatchReadsTests(RlsCompletenessFixture fx)
         store.Recorder.Count("SELECT").Should().Be(1);
     }
 
+    /// <summary>
+    /// A row stored before its device and the unmodelled rig keys were kept has neither, and its re-send, which now
+    /// carries both, must not become a second row.
+    /// </summary>
+    [Fact]
+    public async Task FindStoredAsync_MatchesARowStoredBeforeItsDeviceAndRigKeysWereKept()
+    {
+        await using var store = await OpenAsync();
+        var repository = new DeviceStatusExtrasRepository(store.Factory, new SystemAuditContext(), NullLogger<DeviceStatusExtrasRepository>.Instance);
+        await repository.BulkCreateAsync(
+            [Extras(At(1), new() { ["xdripjs"] = new { state = 6, stateString = (string?)null, voltagea = (double?)null, voltageb = (double?)null } })],
+            WriteOrigin.Live);
+        await repository.BulkCreateAsync([Rig(At(2), "rig-a", "A")], WriteOrigin.Live);
+
+        var found = await repository.FindStoredAsync(
+        [
+            Rig(At(1), "rig-a", "A"),
+            Rig(At(2), "rig-a", "A"),
+            Rig(At(2), "rig-b", "A"),
+            Rig(At(2), "rig-a", "B"),
+            Rig(At(1), "rig-a", "A", state: 7),
+        ]);
+
+        found.Select(f => f is not null).Should().Equal(true, true, false, false, false);
+
+        static DeviceStatusExtras Rig(DateTime at, string device, string txId, int state = 6)
+        {
+            var extras = Extras(at, new()
+            {
+                ["xdripjs"] = new XDripJsStatus
+                {
+                    State = state,
+                    ExtensionData = new() { ["txId"] = System.Text.Json.JsonSerializer.SerializeToElement(txId) },
+                },
+            });
+            extras.Device = device;
+            return extras;
+        }
+    }
+
     [Fact]
     public async Task GetNewestAsync_ReadsTheNewestSinceStoredByOfTheDeviceAndSourceOnly()
     {
@@ -130,6 +243,49 @@ public class DeviceStatusBatchReadsTests(RlsCompletenessFixture fx)
         notStoredYet.Should().BeNull("a row stored after the instant read was not there then");
     }
 
+    [Fact]
+    public async Task GetWindowAsync_AnswersEveryInstantOfTheWindowAsGetNewestAsyncDoes()
+    {
+        await using var store = await OpenAsync();
+        var reports = Reports(store);
+        var (lower, higher) = Ids();
+        var now = DateTime.UtcNow;
+        var longDevice = "CareLink ".PadRight(300, 'x');
+        await reports.BulkCreateAsync(
+        [
+            Report(now.AddMinutes(-9)),
+            Report(now.AddMinutes(-7), SensorState.Ok, id: lower),
+            Report(now.AddMinutes(-7), SensorState.Error, id: higher),
+            Report(now.AddMinutes(-5), state: null),
+            Report(now.AddMinutes(-4), dataSource: "nightscout"),
+            Report(now.AddMinutes(-3), device: "CareLink Guardian"),
+            Report(now.AddMinutes(-3), device: longDevice),
+        ], WriteOrigin.Live);
+        await reports.BulkCreateAsync([Report(now.AddMinutes(2), SensorState.Error)], WriteOrigin.Live);
+        await reports.BulkCreateAsync([Report(now.AddMinutes(1), SensorState.Ok)], WriteOrigin.Live);
+        var deleted = Report(now.AddMinutes(-1));
+        await reports.BulkCreateAsync([deleted], WriteOrigin.Live);
+        await reports.DeleteByCorrelationIdAsync(deleted.CorrelationId!.Value, WriteOrigin.Live);
+        var stored = (await reports.GetWindowAsync(now.AddMinutes(-30), Later)).Select(r => r.Report.CreatedAt).Order().ToList();
+        store.Recorder.Clear();
+
+        var window = await reports.GetWindowAsync(now.AddMinutes(-30), Later);
+
+        store.Recorder.Count("SELECT").Should().Be(1);
+        DateTime[] instants = [stored[0].AddMilliseconds(-1), .. stored, Later];
+        var found = 0;
+        foreach (var asOf in instants)
+            foreach (var since in new[] { -30, -8, -6, -2, 0 }.Select(m => now.AddMinutes(m)))
+                foreach (var (device, source) in new[] { (CareLinkDevice, CareLinkSource), (CareLinkDevice, "nightscout"), ("CareLink Guardian", CareLinkSource), (longDevice, CareLinkSource), ("other", "other") })
+                {
+                    var newest = await reports.GetNewestAsync(device, source, since, asOf);
+                    window.NewestOf(device, source, since, asOf).Should().BeEquivalentTo(newest, $"{device} {source} {since:O} {asOf:O}");
+                    found += newest is null ? 0 : 1;
+                }
+        window.NewestOf(longDevice, CareLinkSource, now.AddMinutes(-30), Later).Should().NotBeNull();
+        found.Should().BeGreaterThan(20);
+    }
+
     [Theory]
     [InlineData(SensorState.Error)]
     [InlineData(SensorState.Ok)]
@@ -143,6 +299,59 @@ public class DeviceStatusBatchReadsTests(RlsCompletenessFixture fx)
 
         newest!.Report.Timestamp.Should().Be(At(6));
         newest.Report.State.Should().BeNull("the older state does not stand in for a value outside the allowlist");
+    }
+
+    [Fact]
+    public async Task AReportThatStatesNoSensorStateDoesNotReplaceTheOlderState()
+    {
+        await using var store = await OpenAsync();
+        var reports = Reports(store);
+        await reports.BulkCreateAsync([Report(At(5), SensorState.Error), Readings(At(6), battery: 71)], WriteOrigin.Live);
+
+        var newest = await reports.GetNewestAsync(CareLinkDevice, CareLinkSource, At(0), Later);
+        var window = await reports.GetWindowAsync(At(0), Later);
+
+        newest!.Report.State.Should().Be(SensorState.Error);
+        window.Should().ContainSingle().Which.Report.State.Should().Be(SensorState.Error);
+    }
+
+    [Fact]
+    public async Task GetLastReadingsAsync_FindsEachReadingOnItsOwnAtAnyAge()
+    {
+        await using var store = await OpenAsync();
+        var reports = Reports(store);
+        await reports.BulkCreateAsync(
+        [
+            Readings(At(0), battery: 90, lifeLeft: 500),
+            Readings(At(5), lifeLeft: 400),
+            Readings(At(7), battery: 71, source: "nightscout"),
+            Readings(At(8), lifeLeft: 300),
+            Report(At(9), SensorState.Ok),
+        ], WriteOrigin.Live);
+        var deleted = Readings(At(10), battery: 1, lifeLeft: 1);
+        await reports.BulkCreateAsync([deleted], WriteOrigin.Live);
+        await reports.DeleteByCorrelationIdAsync(deleted.CorrelationId!.Value, WriteOrigin.Live);
+
+        var last = await reports.GetLastReadingsAsync();
+
+        last.TransmitterBatteryPercent.Should().Be(new SensorReading(71, At(7)));
+        last.SensorLifeLeftMinutes.Should().Be(new SensorReading(300, At(8)));
+    }
+
+    [Fact]
+    public async Task GetLastReadingsAsync_AReadingDatedAheadDoesNotOutrankANewerOne()
+    {
+        await using var store = await OpenAsync();
+        var reports = Reports(store);
+        var now = DateTime.UtcNow;
+        await reports.BulkCreateAsync([Readings(now.AddDays(2), battery: 90)], WriteOrigin.Live);
+        await reports.BulkCreateAsync([Readings(now.AddDays(1), battery: 71)], WriteOrigin.Live);
+
+        var last = await reports.GetLastReadingsAsync();
+
+        last.TransmitterBatteryPercent!.Value.Should().Be(71);
+        last.TransmitterBatteryPercent.ArrivedAt.Should().BeCloseTo(now, TimeSpan.FromMinutes(1), "it arrived when it was stored");
+        last.SensorLifeLeftMinutes.Should().BeNull();
     }
 
     [Fact]
@@ -265,7 +474,12 @@ public class DeviceStatusBatchReadsTests(RlsCompletenessFixture fx)
     {
         await using var store = await OpenAsync();
         var grant = Guid.NewGuid();
-        var actor = new GrantActor(grant);
+        var actor = new TestAuditActor
+        {
+            TokenId = grant,
+            AuthType = nameof(Nocturne.Core.Models.Authorization.AuthType.DirectGrant),
+            Endpoint = "POST /api/v1/devicestatus",
+        };
         store.Context.AttributedTo(actor);
         var reports = new SensorStateReportRepository(store.Factory, actor, NullLogger<SensorStateReportRepository>.Instance);
 
@@ -279,15 +493,15 @@ public class DeviceStatusBatchReadsTests(RlsCompletenessFixture fx)
     {
         await using var store = await OpenAsync();
         var spans = Spans(store.Factory);
-        await spans.BulkUpsertAsync([Span("tt", At(0), At(1), "by-uuid")]);
+        await spans.BulkUpsertAsync([Span("tt", At(0), At(1), "by-uuid")], WriteOrigin.Live);
         var uuid = (await store.Context.StateSpans.AsNoTracking().SingleAsync(s => s.LegacyId == "by-uuid")).Id.ToString();
-        await spans.BulkUpsertAsync([Span("tt", At(2), At(3), uuid)]);
+        await spans.BulkUpsertAsync([Span("tt", At(2), At(3), uuid)], WriteOrigin.Live);
 
         var written = await spans.UpdateStateSpansAsync([new StateSpan
         {
             Id = uuid, Category = StateSpanCategory.TemporaryTarget, State = "Custom",
             StartTimestamp = At(2), EndTimestamp = At(9), OriginalId = uuid,
-        }]);
+        }], WriteOrigin.Live);
 
         written.Should().ContainSingle().Which!.EndTimestamp.Should().Be(At(9));
         var rows = await store.Context.StateSpans.AsNoTracking().ToDictionaryAsync(s => s.LegacyId!);
@@ -307,7 +521,7 @@ public class DeviceStatusBatchReadsTests(RlsCompletenessFixture fx)
             Span("open", At(100), null, "open-later", "pump"),
             .. Enumerable.Range(0, 20).Select(i => Span($"later-{i}", At(30 + i), At(30 + i).AddSeconds(30), $"phone-later-{i}", "phone")),
             .. Enumerable.Range(0, 5).Select(i => Span($"other-{i}", At(60 + i), At(60 + i).AddSeconds(30), $"watch-later-{i}", "watch")),
-        ]);
+        ], WriteOrigin.Live);
         store.Recorder.Clear();
 
         var around = await spans.GetStateSpansAroundAsync(
@@ -328,7 +542,7 @@ public class DeviceStatusBatchReadsTests(RlsCompletenessFixture fx)
         [
             Span("a", At(30), At(31), "together-a", "phone"),
             Span("b", At(30), At(31), "together-b", "phone"),
-        ]);
+        ], WriteOrigin.Live);
         var lower = (await store.Context.StateSpans.AsNoTracking().ToListAsync())
             .MinBy(s => s.Id.ToString("D"), StringComparer.Ordinal)!.LegacyId;
 
@@ -336,6 +550,25 @@ public class DeviceStatusBatchReadsTests(RlsCompletenessFixture fx)
             StateSpanCategory.TemporaryTarget, from: At(10), through: At(20), followingSources: ["phone"], following: 1);
 
         around.Should().ContainSingle().Which.OriginalId.Should().Be(lower);
+    }
+
+    [Fact]
+    public async Task GetStateSpansAroundAsync_ReadsDuplicateFlaggedSpans()
+    {
+        await using var store = await OpenAsync();
+        var spans = Spans(store.Factory);
+        await spans.BulkUpsertAsync(
+        [
+            Span("overlapping", At(5), At(15), "hidden-overlapping", "phone"),
+            Span("later", At(30), At(31), "hidden-later", "phone"),
+        ], WriteOrigin.Live);
+        await store.Context.Database.ExecuteSqlAsync($"UPDATE state_spans SET is_duplicate = true");
+
+        var around = await spans.GetStateSpansAroundAsync(
+            StateSpanCategory.TemporaryTarget, from: At(10), through: At(20), followingSources: ["phone"], following: 1);
+
+        around.Select(s => s.OriginalId).Should().BeEquivalentTo(
+            ["hidden-overlapping", "hidden-later"], "a fold keys and covers by the spans the unique original-id index holds");
     }
 
     [Fact]
@@ -351,18 +584,18 @@ public class DeviceStatusBatchReadsTests(RlsCompletenessFixture fx)
             Span("starts-before-the-ends", At(5), At(10), "starts-before-the-ends"),
             Span("ends-elsewhere", At(12), At(15), "ends-elsewhere"),
             Span("ends-as-asked", At(16), At(20), "ends-as-asked"),
-        ]);
+        ], WriteOrigin.Live);
         await spans.BulkUpsertAsync(
         [
             new StateSpan
             {
                 Category = StateSpanCategory.PumpMode, State = "Suspended", StartTimestamp = At(1), OriginalId = "other-category",
             },
-        ]);
+        ], WriteOrigin.Live);
         store.Recorder.Clear();
 
         var read = await spans.GetStateSpansKeyedOrEndingAsync(
-            StateSpanCategory.TemporaryTarget, ["asked", "also-asked", "other-category", "missing"], [At(10), At(20)]);
+            StateSpanCategory.TemporaryTarget, ["asked", "also-asked", "other-category", "missing"], [At(10), At(20)], []);
 
         store.Recorder.Count("SELECT").Should().Be(1);
         read.Select(s => s.OriginalId).Should().BeEquivalentTo(
@@ -380,10 +613,10 @@ public class DeviceStatusBatchReadsTests(RlsCompletenessFixture fx)
         await using var store = await OpenAsync();
         var spans = Spans(store.Factory);
         await SeedAheadChainAsync(spans);
-        await spans.BulkUpsertAsync([Mode("ended-by-itself", "Suspended", At(110), At(120))]);
+        await spans.BulkUpsertAsync([Mode("ended-by-itself", "Suspended", At(110), At(120))], WriteOrigin.Live);
         store.Recorder.Clear();
 
-        var read = await spans.GetStateSpansKeyedOrEndingAsync(StateSpanCategory.PumpMode, [], [At(10), At(160)]);
+        var read = await spans.GetStateSpansKeyedOrEndingAsync(StateSpanCategory.PumpMode, [], [At(10), At(160)], []);
 
         store.Recorder.Count("SELECT").Should().Be(1);
         read.Select(s => s.OriginalId).Should().BeEquivalentTo(
@@ -391,22 +624,31 @@ public class DeviceStatusBatchReadsTests(RlsCompletenessFixture fx)
             "the real span starts before the first end, and the suspension ended itself");
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task GetStateSpansKeyedOrEndingAsync_StopsAtALinkNoReadSees(bool deleted)
+    [Fact]
+    public async Task GetStateSpansKeyedOrEndingAsync_StopsAtADeletedLink()
     {
         await using var store = await OpenAsync();
         var spans = Spans(store.Factory);
         await SeedAheadChainAsync(spans);
-        if (deleted)
-            await store.Context.Database.ExecuteSqlAsync($"UPDATE state_spans SET deleted_at = now() WHERE original_id = 'ahead-1'");
-        else
-            await store.Context.Database.ExecuteSqlAsync($"UPDATE state_spans SET is_duplicate = true WHERE original_id = 'ahead-1'");
+        await store.Context.Database.ExecuteSqlAsync($"UPDATE state_spans SET deleted_at = now() WHERE original_id = 'ahead-1'");
 
-        var read = await spans.GetStateSpansKeyedOrEndingAsync(StateSpanCategory.PumpMode, [], [At(10), At(160)]);
+        var read = await spans.GetStateSpansKeyedOrEndingAsync(StateSpanCategory.PumpMode, [], [At(10), At(160)], []);
 
         read.Select(s => s.OriginalId).Should().BeEquivalentTo(["ahead-2"], "the span before the dead link is reached only through it");
+    }
+
+    [Fact]
+    public async Task GetStateSpansKeyedOrEndingAsync_ReadsThroughADuplicateFlaggedLink()
+    {
+        await using var store = await OpenAsync();
+        var spans = Spans(store.Factory);
+        await SeedAheadChainAsync(spans);
+        await store.Context.Database.ExecuteSqlAsync($"UPDATE state_spans SET is_duplicate = true WHERE original_id = 'ahead-1'");
+
+        var read = await spans.GetStateSpansKeyedOrEndingAsync(StateSpanCategory.PumpMode, [], [At(10), At(160)], []);
+
+        read.Select(s => s.OriginalId).Should().BeEquivalentTo(
+            ["ahead-0", "ahead-1", "ahead-2"], "a duplicate-flagged span still holds its key and its place in the chain");
     }
 
     [Fact]
@@ -417,7 +659,7 @@ public class DeviceStatusBatchReadsTests(RlsCompletenessFixture fx)
         await SeedAheadChainAsync(spans);
         store.Recorder.Clear();
 
-        var read = await spans.GetStateSpansKeyedOrEndingAsync(StateSpanCategory.PumpMode, ["ahead-3"], [At(10)]);
+        var read = await spans.GetStateSpansKeyedOrEndingAsync(StateSpanCategory.PumpMode, ["ahead-3"], [At(10)], []);
 
         store.Recorder.Count("SELECT").Should().Be(1);
         read.Select(s => s.OriginalId).Should().BeEquivalentTo(["ahead-0", "ahead-1", "ahead-2", "ahead-3"]);
@@ -430,17 +672,193 @@ public class DeviceStatusBatchReadsTests(RlsCompletenessFixture fx)
         var spans = Spans(store.Factory);
         await SeedAheadChainAsync(spans);
 
-        var read = await spans.GetStateSpansKeyedOrEndingAsync(StateSpanCategory.PumpMode, ["ahead-3"], []);
+        var read = await spans.GetStateSpansKeyedOrEndingAsync(StateSpanCategory.PumpMode, ["ahead-3"], [], []);
 
         read.Select(s => s.OriginalId).Should().BeEquivalentTo(["ahead-3"], "a chain is bounded below by the first end asked");
     }
 
+    /// <summary>
+    /// Asked for the first suspension after a time, the read finds it past any number of other spans, ended or
+    /// open, stored in any case, and only the first after each time, in one statement. A hidden copy, a deleted
+    /// suspension and a span of another category in the state are not read.
+    /// </summary>
+    [Fact]
+    public async Task GetStateSpansKeyedOrEndingAsync_ReadsTheFirstSuspensionAfterEachTime_InOneStatement()
+    {
+        await using var store = await OpenAsync();
+        var spans = Spans(store.Factory);
+        for (var i = 0; i < 12; i++)
+            await spans.BulkUpsertAsync([Mode($"mode-{i}", i % 2 == 0 ? "Automatic" : "Manual", At(5 + 10 * i), At(15 + 10 * i))], WriteOrigin.Live);
+        await spans.BulkUpsertAsync(
+        [
+            Mode("before", "Suspended", At(-20), At(-10)),
+            Mode("hidden-copy", "Suspended", At(140), At(141)),
+            Mode("deleted", "Suspended", At(142), At(143)),
+            new StateSpan
+            {
+                Category = StateSpanCategory.TemporaryTarget,
+                State = "Suspended",
+                StartTimestamp = At(144),
+                EndTimestamp = At(145),
+                OriginalId = "other-category",
+            },
+            Mode("ended", "suspended", At(150), At(160)),
+            Mode("later", "Suspended", At(170), At(180)),
+            Mode("open", "Suspended", At(300)),
+        ], WriteOrigin.Live);
+        await store.Context.Database.ExecuteSqlAsync($"UPDATE state_spans SET is_duplicate = true WHERE original_id = 'hidden-copy'");
+        await store.Context.Database.ExecuteSqlAsync($"UPDATE state_spans SET deleted_at = now() WHERE original_id = 'deleted'");
+        store.Recorder.Clear();
+
+        var read = await spans.GetStateSpansKeyedOrEndingAsync(StateSpanCategory.PumpMode, [], [], [At(0), At(200)]);
+
+        store.Recorder.Count("SELECT").Should().Be(1);
+        read.Select(s => s.OriginalId).Should().BeEquivalentTo(["ended", "open"]);
+    }
+
+    /// <summary>
+    /// The first delivering snapshot after each time, strictly after it, other than a deleted one, one that does not say, those left
+    /// out and those stored after the instant read, in one statement whatever the number of times.
+    /// </summary>
+    [Fact]
+    public async Task GetFirstDeliveringAfterAsync_ReadsTheFirstDeliveringSnapshotAfterEachTime_InOneStatement()
+    {
+        await using var store = await OpenAsync();
+        var suspended = Snapshot(store, At(5), suspended: true);
+        var deleted = Snapshot(store, At(8), suspended: false);
+        var left = Snapshot(store, At(9), suspended: false);
+        var unset = Snapshot(store, At(7), suspended: null);
+        var first = Snapshot(store, At(10), suspended: false);
+        var storedLater = Snapshot(store, At(15), suspended: false);
+        var second = Snapshot(store, At(20), suspended: false);
+        store.Context.PumpSnapshots.AddRange(suspended, unset, deleted, left, first, storedLater, second);
+        await store.Context.SaveChangesAsync();
+        await store.Context.Database.ExecuteSqlAsync($"UPDATE pump_snapshots SET deleted_at = now() WHERE id = {deleted.Id}");
+        await store.Context.Database.ExecuteSqlAsync(
+            $"UPDATE pump_snapshots SET sys_created_at = now() + interval '1 hour' WHERE id = {storedLater.Id}");
+        store.Recorder.Clear();
+
+        var read = await Snapshots(store).GetFirstDeliveringAfterAsync(
+            [At(0), At(10), At(10), At(30)], [left.Id], storedBy: DateTime.UtcNow.AddMinutes(1));
+
+        store.Recorder.Count("SELECT").Should().Be(1);
+        read.Select(s => s.Id).Should().BeEquivalentTo([first.Id, second.Id]);
+    }
+
+    [Fact]
+    public async Task GetFirstDeliveringAfterAsync_OfSnapshotsDatedTogether_ReadsTheLowerId()
+    {
+        await using var store = await OpenAsync();
+        var (lower, higher) = Ids();
+        store.Context.PumpSnapshots.AddRange(
+            Snapshot(store, At(10), suspended: false, higher), Snapshot(store, At(10), suspended: false, lower));
+        await store.Context.SaveChangesAsync();
+
+        var read = await Snapshots(store).GetFirstDeliveringAfterAsync([At(0)], []);
+
+        read.Should().ContainSingle().Which.Id.Should().Be(lower);
+    }
+
+    /// <summary>
+    /// The first resume after each time, strictly after it, of the events the suspension fold reads, other
+    /// than a deleted one, those left out and those stored after the instant read, in one statement.
+    /// </summary>
+    [Fact]
+    public async Task GetFirstKeyedAfterAsync_ReadsTheFirstKeyedResumeAfterEachTime_InOneStatement()
+    {
+        await using var store = await OpenAsync();
+        var suspend = Event(store, At(5), DeviceEventType.PumpSuspend);
+        var mirrored = Event(store, At(6), DeviceEventType.PumpResume);
+        mirrored.DataSource = DataSources.NocturneRemoteConnector;
+        var noLegacyId = Event(store, At(7), DeviceEventType.PumpResume, legacyId: "");
+        var deleted = Event(store, At(8), DeviceEventType.PumpResume);
+        var left = Event(store, At(9), DeviceEventType.PumpResume);
+        var first = Event(store, At(10), DeviceEventType.PumpResume, correlated: false);
+        var storedLater = Event(store, At(15), DeviceEventType.PumpResume);
+        var second = Event(store, At(20), DeviceEventType.PumpResume);
+        store.Context.DeviceEvents.AddRange(suspend, mirrored, noLegacyId, deleted, left, first, storedLater, second);
+        await store.Context.SaveChangesAsync();
+        await store.Context.Database.ExecuteSqlAsync($"UPDATE device_events SET deleted_at = now() WHERE id = {deleted.Id}");
+        await store.Context.Database.ExecuteSqlAsync(
+            $"UPDATE device_events SET sys_created_at = now() + interval '1 hour' WHERE id = {storedLater.Id}");
+        store.Recorder.Clear();
+
+        var read = await Events(store).GetFirstKeyedAfterAsync(
+            DeviceEventType.PumpResume, [At(0), At(10), At(10), At(30)], [left.Id], storedBy: DateTime.UtcNow.AddMinutes(1));
+
+        store.Recorder.Count("SELECT").Should().Be(1);
+        read.Select(e => e.Id).Should().BeEquivalentTo([first.Id, second.Id]);
+    }
+
+    [Fact]
+    public async Task GetFirstKeyedAfterAsync_OfResumesDatedTogether_ReadsTheLowerId()
+    {
+        await using var store = await OpenAsync();
+        var (lower, higher) = Ids();
+        store.Context.DeviceEvents.AddRange(
+            Event(store, At(10), DeviceEventType.PumpResume, id: higher), Event(store, At(10), DeviceEventType.PumpResume, id: lower));
+        await store.Context.SaveChangesAsync();
+
+        var read = await Events(store).GetFirstKeyedAfterAsync(DeviceEventType.PumpResume, [At(0)], []);
+
+        read.Should().ContainSingle().Which.Id.Should().Be(lower);
+    }
+
+    /// <summary>
+    /// The ids each probe leaves out can be as many as a backfill's records, so a list long enough to hash has the
+    /// probe planned for its arrays, and a shorter one does not.
+    /// </summary>
+    [Theory]
+    [InlineData(9, 1)]
+    [InlineData(8, 0)]
+    public async Task TheFirstAfterReads_PlanALongListLeftOutForItsArrays(int leftOut, int planned)
+    {
+        await using var store = await OpenAsync();
+        Guid[] except = [.. Enumerable.Range(0, leftOut).Select(_ => Guid.CreateVersion7())];
+        store.Recorder.Clear();
+
+        await Snapshots(store).GetFirstDeliveringAfterAsync([At(0)], except);
+        await Events(store).GetFirstKeyedAfterAsync(DeviceEventType.PumpResume, [At(0)], except);
+
+        store.Recorder.Count("SET LOCAL plan_cache_mode").Should().Be(2 * planned);
+    }
+
+    private static PumpSnapshotEntity Snapshot(Store store, DateTime at, bool? suspended, Guid? id = null) => new()
+    {
+        Id = id ?? Guid.CreateVersion7(),
+        TenantId = store.Context.TenantId,
+        Timestamp = at,
+        Suspended = suspended,
+        UtcOffset = 0,
+    };
+
+    private static DeviceEventEntity Event(
+        Store store, DateTime at, DeviceEventType type, bool correlated = true, string? legacyId = null, Guid? id = null)
+    {
+        var eventId = id ?? Guid.CreateVersion7();
+        return new DeviceEventEntity
+        {
+            Id = eventId,
+            TenantId = store.Context.TenantId,
+            Timestamp = at,
+            EventType = type.ToString(),
+            LegacyId = legacyId ?? eventId.ToString("N"),
+            CorrelationId = correlated ? Guid.NewGuid() : null,
+        };
+    }
+
+    private static PumpSnapshotRepository Snapshots(Store store) =>
+        new(store.Factory, new SystemAuditContext(), NullLogger<PumpSnapshotRepository>.Instance);
+
+    private static DeviceEventRepository Events(Store store) =>
+        new(store.Factory, new Mock<IDuplicateLinker>().Object, new SystemAuditContext(), NullLogger<DeviceEventRepository>.Instance);
+
     /// <summary>A real Automatic span, then four spans dated ahead that the store ends each at the next one's start.</summary>
     private static async Task SeedAheadChainAsync(StateSpanRepository spans)
     {
-        await spans.BulkUpsertAsync([Mode("real", "Automatic", At(0))]);
+        await spans.BulkUpsertAsync([Mode("real", "Automatic", At(0))], WriteOrigin.Live);
         for (var i = 0; i < 4; i++)
-            await spans.BulkUpsertAsync([Mode($"ahead-{i}", i % 2 == 0 ? "Manual" : "Automatic", At(100 + 20 * i))]);
+            await spans.BulkUpsertAsync([Mode($"ahead-{i}", i % 2 == 0 ? "Manual" : "Automatic", At(100 + 20 * i))], WriteOrigin.Live);
     }
 
     private static StateSpan Mode(string originalId, string state, DateTime start, DateTime? end = null) => new()
@@ -488,6 +906,17 @@ public class DeviceStatusBatchReadsTests(RlsCompletenessFixture fx)
         Device = device,
     };
 
+    private static SensorStateReport Readings(
+        DateTime at, int? battery = null, int? lifeLeft = null, string source = CareLinkSource) => new()
+    {
+        CorrelationId = Guid.CreateVersion7(),
+        Timestamp = at,
+        TransmitterBatteryPercent = battery,
+        SensorLifeLeftMinutes = lifeLeft,
+        DataSource = source,
+        Device = CareLinkDevice,
+    };
+
     private static StateSpan Span(string name, DateTime start, DateTime? end, string originalId, string? source = null) => new()
     {
         Category = StateSpanCategory.TemporaryTarget,
@@ -520,21 +949,8 @@ public class DeviceStatusBatchReadsTests(RlsCompletenessFixture fx)
         await conn.PinTenantAsync(tenant);
 
         var recorder = new StatementRecorder();
-        var context = new NocturneDbContext(new DbContextOptionsBuilder<NocturneDbContext>()
-            .UseNpgsql(conn)
-            .AddInterceptors(recorder)
-            .Options) { TenantId = tenant };
+        var context = TestContexts.ContextOver(conn, tenant, recorder);
         return new Store(conn, context, recorder);
-    }
-
-    private sealed record GrantActor(Guid? TokenId) : IAuditContext
-    {
-        public Guid? SubjectId => null;
-        public string? SubjectName => null;
-        public string? AuthType => nameof(Nocturne.Core.Models.Authorization.AuthType.DirectGrant);
-        public string? IpAddress => null;
-        public string? TraceId => null;
-        public string? Endpoint => "POST /api/v1/devicestatus";
     }
 
     private sealed class Store(NpgsqlConnection connection, NocturneDbContext context, StatementRecorder recorder) : IAsyncDisposable

@@ -16,10 +16,12 @@ namespace Nocturne.Connectors.MyLife.Configurations;
     ConnectorCategory.Pump,
     "Connect to MyLife for pump data",
     "MyLife",
+    Manufacturer = "ypsomed", Relay = false,
     SupportsHistoricalSync = true,
     HistoryReachUnit = HistoryReachUnit.Months,
     HistoryReachAmount = ConnectorRunLimits.DefaultInitialSyncMonths,
     SupportsManualSync = true,
+    RefusalIsUnproven = true,
     DefaultActiveThresholdMinutes = 180,
     DefaultStaleThresholdMinutes = 360,
     SupportedDataTypes = [
@@ -56,12 +58,6 @@ public class MyLifeConnectorConfiguration : BaseConnectorConfiguration
 
     [ConnectorProperty(ConnectorPropertyKey.EnableMealCarbConsolidation, DefaultValue = "true")]
     public bool EnableMealCarbConsolidation { get; set; } = true;
-
-    [ConnectorProperty(ConnectorPropertyKey.EnableTempBasalConsolidation, DefaultValue = "true")]
-    public bool EnableTempBasalConsolidation { get; set; } = true;
-
-    [ConnectorProperty(ConnectorPropertyKey.TempBasalConsolidationWindowMinutes, DefaultValue = "5", MinValue = 1, MaxValue = 30)]
-    public int TempBasalConsolidationWindowMinutes { get; set; } = 5;
 
     [ConnectorProperty(ConnectorPropertyKey.AppPlatform, DefaultValue = "2")]
     public int AppPlatform { get; set; } = 2;

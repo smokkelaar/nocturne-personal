@@ -36,8 +36,20 @@ public class StatisticsTreatmentScopeIntegrationTests(ApiIntegrationTestFixture 
 
         Absent(lastDay, "treatmentSummary").Should().BeTrue();
         Absent(lastDay, "insulinDelivery").Should().BeTrue();
-        lastDay.GetProperty("treatmentCount").GetInt32().Should().Be(0);
+        lastDay.GetProperty("treatmentCount").ValueKind.Should().Be(JsonValueKind.Null);
         lastDay.GetProperty("entryCount").GetInt32().Should().BeGreaterThan(0);
+    }
+
+    [Fact]
+    public async Task The_root_page_shows_the_latest_entry_to_a_token_that_reads_glucose_alone()
+    {
+        await SeedGlucoseAndTreatmentsAsync();
+        using var glucose = await CreateTokenClientAsync(Scope.GlucoseRead);
+        using var food = await CreateTokenClientAsync(Scope.FoodRead);
+        ClearCaches();
+
+        Absent(await glucose.GetFromJsonAsync<JsonElement>("/"), "latest_entry").Should().BeFalse();
+        Absent(await food.GetFromJsonAsync<JsonElement>("/"), "latest_entry").Should().BeTrue();
     }
 
     [Fact]

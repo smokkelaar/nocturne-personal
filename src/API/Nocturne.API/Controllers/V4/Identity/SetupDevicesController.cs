@@ -5,7 +5,6 @@ using Microsoft.AspNetCore.Mvc;
 using OpenApi.Remote.Attributes;
 using Nocturne.API.Attributes;
 using Nocturne.API.Authorization;
-using Nocturne.API.Controllers.V4.Base;
 using Nocturne.API.Extensions;
 using Nocturne.API.Services.SetupHub;
 using Nocturne.Core.Constants;
@@ -55,7 +54,7 @@ public class SetupDevicesController(DeviceSetupService deviceSetup) : Controller
     [DenyDemoSubject]
     [HttpPost("confirm")]
     [RequireScope(true, Scope.FullAccess, Scope.DevicesReadWrite)]
-    [RemoteCommand(Invalidates = ["GetDeviceSetup", "GetInsulinActionTime"])]
+    [RemoteCommand(Invalidates = ["GetDeviceSetup", "GetInsulinActionTime", "Profile_GetProfileSummary"])]
     [ProducesResponseType(typeof(DeviceSetup), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -65,7 +64,7 @@ public class SetupDevicesController(DeviceSetupService deviceSetup) : Controller
     [DenyDemoSubject]
     [HttpPost("insulins")]
     [RequireScope(true, Scope.FullAccess, Scope.TherapyReadWrite)]
-    [RemoteCommand(Invalidates = ["GetDeviceSetup", "GetInsulinActionTime"])]
+    [RemoteCommand(Invalidates = ["GetDeviceSetup", "GetInsulinActionTime", "Profile_GetProfileSummary"])]
     [ProducesResponseType(typeof(DeviceSetup), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -76,7 +75,7 @@ public class SetupDevicesController(DeviceSetupService deviceSetup) : Controller
     [DenyDemoSubject]
     [HttpPut("no-insulin")]
     [RequireScope(true, Scope.FullAccess, Scope.TherapyReadWrite)]
-    [RemoteCommand(Invalidates = ["GetDeviceSetup", "GetInsulinActionTime"])]
+    [RemoteCommand(Invalidates = ["GetDeviceSetup", "GetInsulinActionTime", "Profile_GetProfileSummary"])]
     [ProducesResponseType(typeof(DeviceSetup), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
@@ -90,7 +89,7 @@ public class SetupDevicesController(DeviceSetupService deviceSetup) : Controller
     [DenyDemoSubject]
     [HttpPost("trackers")]
     [RequireScope(true, Scope.FullAccess, Scope.AlertsReadWrite)]
-    [RemoteCommand(Invalidates = ["GetDeviceSetup", "GetInsulinActionTime"])]
+    [RemoteCommand(Invalidates = ["GetDeviceSetup", "GetInsulinActionTime", "Profile_GetProfileSummary"])]
     [ProducesResponseType(typeof(DeviceSetup), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -101,7 +100,7 @@ public class SetupDevicesController(DeviceSetupService deviceSetup) : Controller
     [DenyDemoSubject]
     [HttpDelete("insulins/{formulationId}")]
     [RequireScope(true, Scope.FullAccess, Scope.TherapyReadWrite)]
-    [RemoteCommand(Invalidates = ["GetDeviceSetup", "GetInsulinActionTime"])]
+    [RemoteCommand(Invalidates = ["GetDeviceSetup", "GetInsulinActionTime", "Profile_GetProfileSummary"])]
     [ProducesResponseType(typeof(DeviceSetup), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
@@ -112,7 +111,7 @@ public class SetupDevicesController(DeviceSetupService deviceSetup) : Controller
     [DenyDemoSubject]
     [HttpDelete("trackers/{kind}")]
     [RequireScope(true, Scope.FullAccess, Scope.AlertsReadWrite)]
-    [RemoteCommand(Invalidates = ["GetDeviceSetup", "GetInsulinActionTime"])]
+    [RemoteCommand(Invalidates = ["GetDeviceSetup", "GetInsulinActionTime", "Profile_GetProfileSummary"])]
     [ProducesResponseType(typeof(DeviceSetup), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -122,19 +121,7 @@ public class SetupDevicesController(DeviceSetupService deviceSetup) : Controller
 
     private async Task<ActionResult<DeviceSetup>> Write(Func<Task> write, CancellationToken ct)
     {
-        try
-        {
-            await write();
-        }
-        catch (ArgumentException ex)
-        {
-            return this.BadRequestProblem(ex.Message);
-        }
-        catch (DeviceSetupConflictException ex)
-        {
-            return Problem(detail: ex.Message, statusCode: 409, title: "Conflict");
-        }
-
+        await write();
         return Ok(await deviceSetup.GetAsync(ct));
     }
 }

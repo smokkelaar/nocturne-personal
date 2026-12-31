@@ -18,13 +18,18 @@
   import ArrowRightLeft from "@lucide/svelte/icons/arrow-right-left";
   import ShieldCheck from "@lucide/svelte/icons/shield-check";
   import ShieldAlert from "@lucide/svelte/icons/shield-alert";
+  import ShieldOff from "@lucide/svelte/icons/shield-off";
   import Clock from "@lucide/svelte/icons/clock";
-  import BarChart3 from "@lucide/svelte/icons/chart-column";
   import { EmptyState } from "#lib/components/shared/index.js";
   import { databaseArtwork } from "#lib/watercolour-icons.js";
   import { resolve } from "$app/paths";
   import { getTransitionStatus } from "#lib/api/generated/nightscoutTransitions.generated.remote.js";
   import { plural } from "#lib/utils/plural.js";
+  import { DisconnectBlocker } from "#lib/api/index.js";
+  import {
+    writeBackPauseReason,
+    writeBackPauseRemedy,
+  } from "#lib/connectors/write-back-pause.svelte.js";
 
   const statusQuery = getTransitionStatus();
   const status = $derived(statusQuery.current ?? null);
@@ -35,6 +40,23 @@
       return formatMediumDateTime(new Date(ts));
     } catch {
       return "Unknown";
+    }
+  }
+
+  function blockerText(blocker: DisconnectBlocker): string {
+    switch (blocker) {
+      case DisconnectBlocker.ConnectorNotConfigured:
+        return "The Nightscout connector is off or is not set up correctly.";
+      case DisconnectBlocker.MigrationNotStarted:
+        return "Nocturne has not imported your history yet.";
+      case DisconnectBlocker.WriteBackUnhealthy:
+        return "The write-back connection is failing.";
+      case DisconnectBlocker.WriteBackNotEnabled:
+        return "Write-back is turned off.";
+      case DisconnectBlocker.WriteBackPaused:
+        return status?.writeBack?.pause
+          ? `Write-back is paused. ${writeBackPauseReason(status.writeBack.pause)} ${writeBackPauseRemedy()}`
+          : `Write-back is paused. ${writeBackPauseRemedy()}`;
     }
   }
 
@@ -58,22 +80,6 @@
       default:
         return "Not ready";
     }
-  });
-
-  const compatibilityBadgeVariant = $derived.by(() => {
-    const score = status?.compatibility?.compatibilityScore;
-    if (score == null) return "secondary" as const;
-    if (score >= 95) return "default" as const;
-    if (score >= 80) return "secondary" as const;
-    return "destructive" as const;
-  });
-
-  const compatibilityBadgeLabel = $derived.by(() => {
-    const score = status?.compatibility?.compatibilityScore;
-    if (score == null) return "No data";
-    if (score >= 95) return "High";
-    if (score >= 80) return "Medium";
-    return "Low";
   });
 </script>
 
@@ -103,14 +109,14 @@
             {/if}
           </Badge>
         </div>
-        <CardDescription>
-          The number of records from Nightscout, by data type.
-        </CardDescription>
+        <CardDescription>The number of records from Nightscout, by data type.</CardDescription>
       </CardHeader>
       <CardContent class="space-y-4">
         {#if Object.keys(status.migration?.recordCounts ?? {}).length > 0}
           <dl class="grid grid-cols-2 gap-x-6 gap-y-4 @sm:grid-cols-3">
-            {#each Object.entries(status.migration?.recordCounts ?? {}) as [dataType, count] (dataType)}
+            {#each
+              Object.entries(status.migration?.recordCounts ?? {}) as [dataType, count] (dataType)
+            }
               <div>
                 <dt class="text-sm text-muted-foreground capitalize">{dataType}</dt>
                 <dd class="text-xl font-semibold tabular-nums">{formatNumber(count)}</dd>
@@ -118,11 +124,7 @@
             {/each}
           </dl>
         {:else}
-          <EmptyState
-            art={databaseArtwork}
-            size="compact"
-            title="No migration data yet"
-          />
+          <EmptyState art={databaseArtwork} size="compact" title="No migration data yet" />
         {/if}
 
         <Separator />
@@ -137,9 +139,25 @@
     <Card>
       <CardHeader>
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <CardTitle>Write-back health (last 24 hours)</CardTitle>
-          <Badge variant={status.writeBack?.circuitBreakerOpen ? "destructive" : "default"}>
-            {#if status.writeBack?.circuitBreakerOpen}
+          <CardTitle>Write-back health</CardTitle>
+          <Badge
+            variant={
+              !status.writeBack?.enabled
+                ? "secondary"
+                : status.writeBack.circuitBreakerOpen
+                  ? "destructive"
+                  : status.writeBack.pause != null
+                    ? "warning"
+                    : "default"
+            }
+          >
+            {#if !status.writeBack?.enabled}
+              <ShieldOff class="h-3 w-3" />
+              Off
+            {:else if status.writeBack.circuitBreakerOpen}
+              <ShieldAlert class="h-3 w-3" />
+              Failing
+            {:else if status.writeBack.pause != null}
               <ShieldAlert class="h-3 w-3" />
               Paused
             {:else}
@@ -152,92 +170,12 @@
           The writes that Nocturne sends back to your Nightscout site.
         </CardDescription>
       </CardHeader>
-      <CardContent class="space-y-4">
-        <dl class="grid grid-cols-3 gap-x-6 gap-y-4">
-          <div>
-            <dt class="text-sm text-muted-foreground">Requests</dt>
-            <dd class="text-xl font-semibold tabular-nums">
-              {formatNumber(status.writeBack?.requestsLast24h)}
-            </dd>
-          </div>
-          <div>
-            <dt class="text-sm text-muted-foreground">Succeeded</dt>
-            <dd class="text-xl font-semibold tabular-nums text-success">
-              {formatNumber(status.writeBack?.successesLast24h)}
-            </dd>
-          </div>
-          <div>
-            <dt class="text-sm text-muted-foreground">Failed</dt>
-            <dd class="text-xl font-semibold tabular-nums text-destructive">
-              {formatNumber(status.writeBack?.failuresLast24h)}
-            </dd>
-          </div>
-        </dl>
-
-        <Separator />
-
-        <div class="flex items-center gap-2 text-sm text-muted-foreground">
-          <Clock class="h-4 w-4" />
-          <span>
-            Last successful write-back: {formatTimestamp(status.writeBack?.lastSuccessTime)}
-          </span>
-        </div>
-      </CardContent>
     </Card>
-
-    {#if status.compatibility}
-      <Card>
-        <CardHeader>
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle>API compatibility</CardTitle>
-            <Badge variant={compatibilityBadgeVariant}>
-              {#if compatibilityBadgeVariant === "default"}
-                <CheckCircle2 class="h-3 w-3" />
-              {:else if compatibilityBadgeVariant === "destructive"}
-                <AlertCircle class="h-3 w-3" />
-              {:else}
-                <BarChart3 class="h-3 w-3" />
-              {/if}
-              {compatibilityBadgeLabel}
-            </Badge>
-          </div>
-          <CardDescription>
-            Nocturne compares its API responses with the responses from your Nightscout site.
-          </CardDescription>
-        </CardHeader>
-        <CardContent class="space-y-4">
-          <dl class="grid grid-cols-3 gap-x-6 gap-y-4">
-            <div>
-              <dt class="text-sm text-muted-foreground">Score</dt>
-              <dd class="text-2xl font-semibold tabular-nums">
-                {status.compatibility.compatibilityScore != null
-                  ? `${status.compatibility.compatibilityScore.toFixed(1)}%`
-                  : "--"}
-              </dd>
-            </div>
-            <div>
-              <dt class="text-sm text-muted-foreground">Comparisons</dt>
-              <dd class="text-xl font-semibold tabular-nums">
-                {formatNumber(status.compatibility.totalComparisons)}
-              </dd>
-            </div>
-            <div>
-              <dt class="text-sm text-muted-foreground">Discrepancies</dt>
-              <dd class="text-xl font-semibold tabular-nums text-destructive">
-                {formatNumber(status.compatibility.discrepancies)}
-              </dd>
-            </div>
-          </dl>
-        </CardContent>
-      </Card>
-    {/if}
 
     <Card>
       <CardHeader>
         <CardTitle>Safe to disconnect</CardTitle>
-        <CardDescription>
-          Shows if you can safely stop using your Nightscout site.
-        </CardDescription>
+        <CardDescription>Shows if you can safely stop using your Nightscout site.</CardDescription>
       </CardHeader>
       <CardContent class="space-y-4">
         <div class="flex items-center gap-3">
@@ -252,7 +190,10 @@
             {recommendationLabel}
           </Badge>
 
-          {#if status.recommendation?.status === "almost-ready" && status.recommendation?.stabilityDaysRemaining != null}
+          {#if
+            status.recommendation?.status === "almost-ready" &&
+            status.recommendation?.stabilityDaysRemaining != null
+          }
             <span class="text-sm text-muted-foreground">
               {plural(status.recommendation.stabilityDaysRemaining, [
                 "# stability day remaining",
@@ -270,7 +211,7 @@
               {#each status.recommendation?.blockers ?? [] as blocker (blocker)}
                 <li class="flex items-start gap-2 text-sm text-muted-foreground">
                   <AlertCircle class="h-4 w-4 mt-0.5 shrink-0 text-destructive" />
-                  {blocker}
+                  {blockerText(blocker)}
                 </li>
               {/each}
             </ul>

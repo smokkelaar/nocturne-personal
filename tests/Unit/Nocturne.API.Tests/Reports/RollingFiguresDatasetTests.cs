@@ -8,6 +8,7 @@ using Nocturne.Core.Contracts.Health;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Authorization;
+using Nocturne.Core.Models.Identity;
 using Nocturne.Core.Models.V4;
 using Xunit;
 
@@ -43,7 +44,9 @@ public class RollingFiguresDatasetTests
             .Where(r => !InGap(r.At))
             .Select(r => new SensorGlucose
             {
-                Id = Guid.NewGuid(), Timestamp = r.At.UtcDateTime, Mgdl = 40 + r.Index * 37 % 260 + r.Index / 288 % 23 * 6,
+                Id = Guid.NewGuid(),
+                Timestamp = r.At.UtcDateTime,
+                Mgdl = 40 + r.Index * 37 % 260 + r.Index / 288 % 23 * 6,
             })
             .ToList();
     }
@@ -68,16 +71,22 @@ public class RollingFiguresDatasetTests
         var start = Now.AddDays(-HistoryDays).UtcDateTime;
         var boluses = Enumerable.Range(0, HistoryDays * 4).Select(i => new Bolus
         {
-            Id = Guid.NewGuid(), Timestamp = start.AddHours(6 * i).AddMinutes(13), Insulin = 1 + i % 7 * 0.5,
+            Id = Guid.NewGuid(),
+            Timestamp = start.AddHours(6 * i).AddMinutes(13),
+            Insulin = 1 + i % 7 * 0.5,
             Kind = i % 3 == 0 ? BolusKind.Algorithm : BolusKind.Manual,
         }).ToList();
         var carbs = Enumerable.Range(0, HistoryDays * 3).Select(i => new CarbIntake
         {
-            Id = Guid.NewGuid(), Timestamp = start.AddHours(8 * i).AddMinutes(41), Carbs = 10 + i % 5 * 10,
+            Id = Guid.NewGuid(),
+            Timestamp = start.AddHours(8 * i).AddMinutes(41),
+            Carbs = 10 + i % 5 * 10,
         }).ToList();
         var temps = Enumerable.Range(0, HistoryDays * 8).Select(i => new TempBasal
         {
-            Id = Guid.NewGuid(), StartTimestamp = start.AddHours(3 * i).AddMinutes(7), EndTimestamp = start.AddHours(3 * i).AddMinutes(37),
+            Id = Guid.NewGuid(),
+            StartTimestamp = start.AddHours(3 * i).AddMinutes(7),
+            EndTimestamp = start.AddHours(3 * i).AddMinutes(37),
             Rate = 0.5 + i % 4 * 0.25,
         }).ToList();
         harness.Boluses.Setup(b => b.GetAsync(It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), null, null, It.IsAny<int>(), It.IsAny<int>(),
@@ -212,6 +221,7 @@ public class RollingFiguresDatasetTests
             Dataset = statistics,
             Parameters = new GlucoseStatisticsParameters(),
             Field = statistics.FieldsFor(ReportPanelKind.StatTiles).Single(f => f.Name == field),
+            Glucose = FlagFactGlucose.None,
             Days = 14,
             Comparison = FlagComparison.AtLeast,
             Value = 50,
@@ -250,8 +260,8 @@ public class RollingFiguresDatasetTests
         harness.Carbs.Invocations.Should().ContainSingle();
         harness.Temps.Invocations.Should().ContainSingle();
         harness.Injections.Invocations.Should().ContainSingle();
-        harness.ScheduleReads.Should().Be(2, "the profile and its target range schedule, once");
-        log.Datasets.Should().BeEquivalentTo("glucose", "treatments", "profiles");
+        harness.ScheduleReads.Should().Be(RollingFiguresDataset.MaxSteps + 1, "the permanent profile at each window's end, and the stored target range schedule once");
+        log.Datasets.Should().BeEquivalentTo(new[] { "glucose", "treatments", "profiles", "target_group" }, "a run measures time in range at the person's target group, which it reads and records");
         var once = new ReportReadLog();
         var span = Request(services, new RollingFiguresParameters(), spanFrom, Now, log: once) with { Parameters = new GlucoseStatisticsParameters() };
         await new ReportRunCache().GlucoseAsync(span, CancellationToken.None);
@@ -372,8 +382,8 @@ public class RollingFiguresDatasetTests
         var asked = await dataset.RunAsync(
             Request(services, parameters, Now.AddDays(-14), Now, fields: [RollingFiguresDataset.TimeField, "timeInRangePercent", "gri"]), CancellationToken.None);
 
-        plain.Summary.Should().NotContain("Glycemic risk index");
-        asked.Summary.Should().Contain("Glycemic risk index ");
+        plain.Summary.Should().NotContain("Glycemia Risk Index");
+        asked.Summary.Should().Contain("Glycemia Risk Index ");
         asked.Summary.Should().NotContain(" ,").And.NotContain(" .", "a figure with no unit has no space after its value");
     }
 
@@ -497,7 +507,7 @@ public class RollingFiguresDatasetTests
             var end = DateTimeOffset.FromUnixTimeMilliseconds((long)row[RollingFiguresDataset.TimeField]!);
             row["timeInRangePercent"].Should().Be((await StatisticsAsync(services, end, 14, Scope.GlucoseRead))["timeInRangePercent"]);
         }
-        readLog.Datasets.Should().Equal("glucose");
+        readLog.Datasets.Should().BeEquivalentTo(new[] { "glucose", "target_group" }, "a run measures time in range at the person's target group, which it reads and records");
     }
 
     [Fact]
@@ -518,7 +528,7 @@ public class RollingFiguresDatasetTests
         result.Panels[0].Tracks.Single().Layers.Single().Rows.Should().NotBeEmpty();
         result.Panels[1].Rows.Should().NotBeEmpty();
         harness.VerifyNoInsulinRead();
-        readLog.Datasets.Should().Equal("glucose");
+        readLog.Datasets.Should().BeEquivalentTo(new[] { "glucose", "target_group" }, "a run measures time in range at the person's target group, which it reads and records");
         harness.GlucoseReads.Should().Be(2, "the chart and the table share one span read: 98 days, in two spans of at most 90");
     }
 
@@ -608,8 +618,8 @@ public class RollingFiguresDatasetTests
         { "\"windowDays\": 1.5", "windowDays", "Send a whole number." },
         { "\"every\": \"year\"", "every", "Send one of: day, week, month." },
         { "\"every\": 7", "every", "Send one of: day, week, month." },
-        { "\"source\": \"glucose_series\"", "source", "Send one of: glucose_statistics, aid_use, system_events, steps, sleep, meter_glucose, alert_instances, compression_lows, heart_rate, meal_habits." },
-        { "\"source\": 99", "source", "Send one of: glucose_statistics, aid_use, system_events, steps, sleep, meter_glucose, alert_instances, compression_lows, heart_rate, meal_habits." },
+        { "\"source\": \"glucose_series\"", "source", "Send one of: glucose_statistics, aid_use, system_events, steps, sleep, meter_glucose, alert_instances, compression_lows, heart_rate, meal_habits, fluid_intake." },
+        { "\"source\": 99", "source", "Send one of: glucose_statistics, aid_use, system_events, steps, sleep, meter_glucose, alert_instances, compression_lows, heart_rate, meal_habits, fluid_intake." },
         { "\"steps\": 5", "steps", "Not a known key. Keys here: name, source, windowDays, every." },
     };
 
@@ -639,7 +649,7 @@ public class RollingFiguresDatasetTests
         entry.PanelKinds.Select(k => k.Name).Should().Equal("table");
         var properties = entry.Parameters.GetProperty("properties");
         properties.GetProperty("source").GetProperty("enum").EnumerateArray().Select(e => e.GetString()).Should().Equal(
-            "glucose_statistics", "aid_use", "system_events", "steps", "sleep", "meter_glucose", "alert_instances", "compression_lows", "heart_rate", "meal_habits");
+            "glucose_statistics", "aid_use", "system_events", "steps", "sleep", "meter_glucose", "alert_instances", "compression_lows", "heart_rate", "meal_habits", "fluid_intake");
         properties.GetProperty("windowDays").GetProperty("minimum").GetDouble().Should().Be(1);
         properties.GetProperty("windowDays").GetProperty("maximum").GetDouble().Should().Be(90);
         properties.GetProperty("windowDays").GetProperty("default").GetInt32().Should().Be(14);
@@ -650,15 +660,18 @@ public class RollingFiguresDatasetTests
         [
             GlucoseStatisticsParameters.Name, AidUseParameters.Name, SystemEventsParameters.Name, StepsParameters.Name, SleepParameters.Name,
             MeterGlucoseParameters.Name, AlertInstancesParameters.Name, CompressionLowsParameters.Name, HeartRateParameters.Name, MealHabitsParameters.Name,
+            FluidIntakeParameters.Name,
         ];
         var facts = sources.SelectMany(source => catalogue.FlagFacts.Where(f => f.Dataset == source && f.Kind == "period").Select(f => f.Field.Name));
-        entry.Fields.Select(f => f.Name).Should().Equal([RollingFiguresDataset.TimeField, .. facts, GlucoseStatisticsDataset.BasalEstimatedField.Name]);
+        entry.Fields.Select(f => f.Name).Should().Equal([RollingFiguresDataset.TimeField, .. facts, GlucoseStatisticsDataset.BasalEstimatedField.Name,
+            GlucoseStatisticsDataset.BasalScheduleMissingField.Name]);
         entry.Fields.Single(f => f.Name == "basalEstimated").Scope.Should().Be(Scope.TreatmentsRead);
         entry.Fields.Single(f => f.Name == "tdd").Permitted.Should().BeFalse("the reader lacks treatments.read");
         entry.Fields.Single(f => f.Name == "stepsPerDay").Permitted.Should().BeFalse("the reader lacks stepcount.read");
         entry.Fields.Single(f => f.Name == "timeInOwnRange").Scope.Should().Be(Scope.TherapyRead);
         entry.Fields.Single(f => f.Name == "alertsPerDay").Scope.Should().Be(Scope.AlertsRead);
         entry.Fields.Single(f => f.Name == "meanHeartRate").Scope.Should().Be(Scope.HeartRateRead);
+        entry.Fields.Single(f => f.Name == "fluidPerDay").Scope.Should().Be(Scope.FoodRead);
         entry.Fields.Single(f => f.Name == "checksPerDay").Scope.Should().BeNull("meter readings need glucose.read, as glucose statistics do");
         catalogue.FlagFacts.Should().NotContain(f => f.Dataset == RollingFiguresParameters.Name, "a series is not one figure a rule judges");
     }

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json.Serialization;
 using Nocturne.API.Controllers.V4.Base;
+using Nocturne.API.Helpers;
 using Nocturne.API.Reports.Goals;
 using Nocturne.API.Services.Analytics;
 using Nocturne.Core.Clinical.LoopAnalysis;
@@ -110,35 +111,35 @@ internal sealed class GoalsDataset : ReportDataset<GoalsParameters>
 
     public override IReadOnlyList<ReportMark> Marks { get; } = [ReportMark.Steps, ReportMark.Points];
 
-    private static readonly string DefaultFact = FactFields.Values.First().Name;
-
     public override ReportLayerBindings? DefaultBindings(ReportMark mark) => DefaultBindings(mark, new GoalsParameters());
 
     /// <summary>
     /// Steps of the goals' values, reached steps marked; or the due dates as points. A layer that reads one fact draws
-    /// that fact's field, else the first fact's.
+    /// that fact's field. A layer with no fact has no y: no fact's values are the goals' values.
     /// </summary>
     public override ReportLayerBindings? DefaultBindings(ReportMark mark, GoalsParameters parameters)
     {
-        var y = parameters.Fact is { } fact && FactFields.TryGetValue((fact.Dataset, fact.Field), out var field)
-            ? field.Name
-            : DefaultFact;
+        string[]? y = parameters.Fact is { } fact && FactFields.TryGetValue((fact.Dataset, fact.Field), out var field)
+            ? [field.Name]
+            : null;
         return mark switch
         {
-            ReportMark.Steps => new ReportLayerBindings { Start = StartField, End = EndField, Y = [y], Reached = ReachedField },
-            ReportMark.Points => new ReportLayerBindings { X = DueField, Y = [y] },
+            ReportMark.Steps => new ReportLayerBindings { Start = StartField, End = EndField, Y = y, Reached = ReachedField },
+            ReportMark.Points => new ReportLayerBindings { X = DueField, Y = y },
             _ => null,
         };
     }
 
     /// <summary>
-    /// A layer of one goal draws the value of that goal's fact, which only <c>fact</c> or the layer's own <c>y</c> can name:
-    /// the spec is checked without reading the goals.
+    /// A layer draws the value of its goals' fact, which only <c>fact</c> or the layer's own <c>y</c> can name: the spec is
+    /// checked without reading the goals.
     /// </summary>
     public override IEnumerable<(string Field, string Message)> ValidateLayer(GoalsParameters parameters, ReportMark mark, IReadOnlySet<string> sentBindings)
     {
-        if (parameters.Goal is not null && parameters.Fact is null && !sentBindings.Contains("y"))
-            yield return ("fact", "Send the fact of the goal with its id, or send the field to draw in 'y'.");
+        if (parameters.Fact is null && !sentBindings.Contains("y"))
+            yield return ("fact", parameters.Goal is not null
+                ? "Send the fact of the goal with its id, or send the field to draw in 'y'."
+                : "Send the fact whose goals the layer draws, or send the field to draw in 'y'.");
     }
 
     /// <summary>A layer that reads one fact's goals holds the goals' values only under that fact's field.</summary>
@@ -168,21 +169,19 @@ internal sealed class GoalsDataset : ReportDataset<GoalsParameters>
     public override IEnumerable<(string Field, string Message)> Validate(GoalsParameters goals)
     {
         if (goals.Goal is { } goal && !Guid.TryParse(goal, out _))
-            yield return ("goal", $"'{Shorten(goal)}' is not a goal id. Send the id of a goal, as the goals list gives it.");
+            yield return ("goal", $"'{LogText.Quote(goal)}' is not a goal id. Send the id of a goal, as the goals list gives it.");
         if (goals.Fact is not { } fact)
             yield break;
 
         if (FactSources.FirstOrDefault(d => d.Name == fact.Dataset) is not { } dataset)
         {
-            yield return ("fact.dataset", $"'{Shorten(fact.Dataset)}' has no facts a goal can name. Send one of: {string.Join(", ", FactSources.Select(d => d.Name))}.");
+            yield return ("fact.dataset", $"'{LogText.Quote(fact.Dataset)}' has no facts a goal can name. Send one of: {string.Join(", ", FactSources.Select(d => d.Name))}.");
             yield break;
         }
         if (!FactFields.ContainsKey((fact.Dataset, fact.Field)))
-            yield return ("fact.field", $"'{Shorten(fact.Field)}' is not a fact of {dataset.Label} that a goal can name. "
+            yield return ("fact.field", $"'{LogText.Quote(fact.Field)}' is not a fact of {dataset.Label} that a goal can name. "
                 + $"Send one of: {string.Join(", ", FactFields.Keys.Where(k => k.Dataset == dataset.Name).Select(k => k.Field))}.");
     }
-
-    private static string Shorten(string text) => text.Length <= 40 ? text : text[..40] + "...";
 
     public override async Task<ReportDatasetOutput> RunAsync(GoalsParameters parameters, ReportDatasetRequest request, CancellationToken cancellationToken)
     {

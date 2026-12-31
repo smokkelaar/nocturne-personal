@@ -1,5 +1,6 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
-using Microsoft.Extensions.Logging;
+using Nocturne.API.Services.Profiles;
 using Nocturne.Core.Contracts.Audit;
 using Nocturne.Core.Constants;
 using Nocturne.Core.Contracts.Profiles;
@@ -7,9 +8,9 @@ using Nocturne.Core.Contracts.V4;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
 using Nocturne.Infrastructure.Data;
-using Nocturne.Infrastructure.Data.Entities.V4;
 
 using V4Models = Nocturne.Core.Models.V4;
+using StoredRows = System.Collections.Generic.IReadOnlyDictionary<string, System.Collections.Generic.IReadOnlyList<Nocturne.Core.Models.V4.TherapySettings>>;
 
 namespace Nocturne.API.Services.V4;
 
@@ -32,8 +33,11 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
     private readonly ITargetRangeScheduleRepository _targetRangeScheduleRepo;
     private readonly ITempBasalRateReresolver _tempBasalRates;
     private readonly ILoopClosedLoopStamper _closedLoop;
+    private readonly IProfileMoveStamper _moves;
     private readonly IProfileProjectionService _projection;
     private readonly IAuditContext _auditContext;
+    private readonly IRemoteControlRegistrationRepository _registrations;
+    private readonly TimeProvider _time;
 
     /// <param name="therapySettingsRepo">Repository for <see cref="V4Models.TherapySettings"/> records.</param>
     /// <param name="basalScheduleRepo">Repository for <see cref="V4Models.BasalSchedule"/> records.</param>
@@ -42,9 +46,12 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
     /// <param name="targetRangeScheduleRepo">Repository for <see cref="V4Models.TargetRangeSchedule"/> records.</param>
     /// <param name="tempBasalRates">Re-resolves the percent temp basals a written basal schedule covers.</param>
     /// <param name="closedLoop">Restamps the Loop snapshots written Loop settings govern.</param>
+    /// <param name="moves">Restamps the documents that depended on a document a write moved, at its old time.</param>
     /// <param name="projection">Resolves the document an id sent with <c>isValid: false</c> names.</param>
     /// <param name="auditContext">Mutation audit context used for reconciliation deletes.</param>
     /// <param name="logger">Logger instance for this decomposer.</param>
+    /// <param name="registrations">The registration reads serve, which a document sent back as read echoes.</param>
+    /// <param name="time">When remote-control fields are written (<see cref="ProfileUploaderFields.RemoteControlWrittenAtKey"/>).</param>
     public ProfileDecomposer(
         ITherapySettingsRepository therapySettingsRepo,
         IBasalScheduleRepository basalScheduleRepo,
@@ -53,9 +60,12 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
         ITargetRangeScheduleRepository targetRangeScheduleRepo,
         ITempBasalRateReresolver tempBasalRates,
         ILoopClosedLoopStamper closedLoop,
+        IProfileMoveStamper moves,
         IProfileProjectionService projection,
         IAuditContext auditContext,
-        ILogger<ProfileDecomposer> logger)
+        ILogger<ProfileDecomposer> logger,
+        IRemoteControlRegistrationRepository registrations,
+        TimeProvider time)
         : base(logger)
     {
         _therapySettingsRepo = therapySettingsRepo;
@@ -65,26 +75,51 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
         _targetRangeScheduleRepo = targetRangeScheduleRepo;
         _tempBasalRates = tempBasalRates;
         _closedLoop = closedLoop;
+        _moves = moves;
         _projection = projection;
         _auditContext = auditContext;
+        _registrations = registrations;
+        _time = time;
     }
 
     /// <inheritdoc />
     public async Task<V4Models.InvalidatingDecomposition<Profile>> DecomposeBatchAsync(
         IReadOnlyList<Profile> profiles, WriteOrigin origin, CancellationToken ct = default)
     {
+        var stamp = StampOf(origin);
         var result = new V4Models.InvalidatingDecomposition<Profile>();
         if (!profiles.Any(p => p.IsValid == false))
         {
-            await DecomposeBatchAsync(profiles, origin, result, into: null, ct);
+            await DecomposeBatchAsync(profiles, origin, stamp, result, into: null, await ReadStoredAsync(profiles, ct), ct);
             return result;
         }
 
-        var writing = await SettleInvalidAsync(profiles, origin, result, ct);
+        var (writing, stored) = await SettleInvalidAsync(profiles, origin, result, ct);
         if (writing.Count > 0)
-            await DecomposeBatchAsync(writing, origin, result, into: null, ct);
+            await DecomposeBatchAsync(writing, origin, stamp, result, into: null, stored, ct);
         return result;
     }
+
+    /// <summary>
+    /// The stored rows of every document <paramref name="profiles"/> name, in one read: the one a write
+    /// takes, which each phase of it then shares.
+    /// </summary>
+    private async Task<StoredRows> ReadStoredAsync(IReadOnlyList<Profile> profiles, CancellationToken ct)
+    {
+        var ids = profiles
+            .Where(profile => profile.Id is not null)
+            .Select(profile => profile.Id!)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        return await _therapySettingsRepo.GetDocumentRowsAsync(ids, ct);
+    }
+
+    /// <summary>
+    /// How a write of <paramref name="origin"/> stamps the remote-control fields when its caller does not say: an
+    /// import is history, not stamped, and any other write is the uploader's own, stamped when received.
+    /// </summary>
+    private static RemoteControlStamp StampOf(WriteOrigin origin) =>
+        origin == WriteOrigin.Backfill ? RemoteControlStamp.None : RemoteControlStamp.Received;
 
     /// <summary>
     /// Settles the documents of <paramref name="profiles"/> sent with <c>isValid: false</c> by
@@ -92,28 +127,30 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
     /// id holds none is stored deleted. A document is named only by its id, resolved first as PUT and
     /// DELETE resolve it, and a deleted one is found by the stores it carries.
     /// </summary>
-    /// <returns>The documents that write as usual.</returns>
-    private async Task<List<Profile>> SettleInvalidAsync(
+    /// <returns>
+    /// The documents that write as usual, and the stored rows of the batch's documents read once for the whole
+    /// write. The rows of a document this deletes stay in them, stale, and no writing document uses them: the
+    /// versions of an id share the validity of the last, so the id of a deleted document is in no writing one.
+    /// </returns>
+    private async Task<(List<Profile> Writing, StoredRows Stored)> SettleInvalidAsync(
         IReadOnlyList<Profile> profiles, WriteOrigin origin, V4Models.InvalidatingDecomposition<Profile> result, CancellationToken ct)
     {
-        foreach (var versions in profiles
-                     .Where(p => p.Id is not null)
-                     .GroupBy(p => p.Id!, StringComparer.Ordinal)
-                     .Where(v => v.Last().IsValid == false))
+        var invalid = profiles
+            .Where(p => p.Id is not null)
+            .GroupBy(p => p.Id!, StringComparer.Ordinal)
+            .Where(v => v.Last().IsValid == false)
+            .ToList();
+        var documentIds = await _projection.ResolveDocumentIdsAsync([.. invalid.Select(v => v.Key)], ct);
+        foreach (var versions in invalid)
         {
-            if (await _projection.ResolveDocumentIdAsync(versions.Key, ct) is { } documentId)
+            if (documentIds.TryGetValue(versions.Key, out var documentId))
             {
                 foreach (var version in versions)
                     version.Id = documentId;
             }
         }
 
-        var ids = profiles
-            .Where(p => p.IsValid == false && p.Id is not null)
-            .Select(p => p.Id!)
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
-        var live = await _therapySettingsRepo.GetDocumentRowsAsync(ids, ct);
+        var stored = await ReadStoredAsync(profiles, ct);
         var indexed = profiles.Select((profile, index) => (Profile: profile, Index: index)).ToList();
 
         var sorted = await InvalidUploads<(Profile Profile, int Index)>.SortAsync(indexed, indexed, new(
@@ -121,13 +158,13 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
             p => p.Index,
             p => p.Profile.IsValid,
             (p, valid) => p.Profile.IsValid = valid,
-            p => live.ContainsKey(p.Profile.Id!),
+            p => stored.ContainsKey(p.Profile.Id!),
             _ => true,
             async (unstored, token) =>
             {
                 var stores = profiles
                     .Where(p => p.Id is not null && unstored.Contains(p.Id))
-                    .SelectMany(p => p.Store.Keys.Select(store => (LegacyId: $"{p.Id}:{store}", DocumentId: p.Id!)))
+                    .SelectMany(p => p.Store.Keys.Select(store => (LegacyId: LegacyIdCase.DocumentKey(p.Id!, store), DocumentId: p.Id!)))
                     .DistinctBy(s => s.LegacyId, StringComparer.Ordinal)
                     .ToDictionary(s => s.LegacyId, s => s.DocumentId, StringComparer.Ordinal);
                 var deleted = await _therapySettingsRepo.GetDeletedLegacyIdsAsync(stores.Keys, token);
@@ -146,7 +183,7 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
         if (sorted.StoredDeleted.Count > 0)
             await StoreDeletedAsync([.. sorted.StoredDeleted.Select(p => p.Profile)], ct);
 
-        return [.. sorted.Writing.Select(p => p.Profile)];
+        return ([.. sorted.Writing.Select(p => p.Profile)], stored);
     }
 
     /// <summary>
@@ -169,11 +206,12 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
     }
 
     /// <summary>
-    /// Four phases with a fixed set of queries whatever the batch's size: the stored default and
-    /// newest document are read; every store of every document is mapped; the therapy settings
-    /// anchors and then each schedule table are written in one bulk upsert each; and the changed
-    /// versions are followed (<see cref="ScheduleChanges"/>), unless the caller passed
-    /// <paramref name="into"/> to follow them itself with what else it changed.
+    /// Four phases with a fixed set of queries whatever the batch's size, except that each stored
+    /// document the write moves costs a store-index read and a stamp (<see cref="IProfileMoveStamper"/>).
+    /// The phases: the stored default and newest document are read; every store of every document
+    /// is mapped; the therapy settings anchors and then each schedule table are written in one bulk
+    /// upsert each; and the changed versions are followed (<see cref="ScheduleChanges"/>), unless
+    /// the caller passed <paramref name="into"/> to follow them itself with what else it changed.
     /// </summary>
     /// <remarks>
     /// Store removal during document replacement is system-attributed; ordinary writes retain the caller's attribution.
@@ -189,13 +227,81 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
     /// </para>
     /// </remarks>
     private async Task DecomposeBatchAsync(
-        IReadOnlyList<Profile> profiles, WriteOrigin origin, V4Models.DecompositionResult result,
-        ScheduleChanges? into, CancellationToken ct)
+        IReadOnlyList<Profile> profiles, WriteOrigin origin, RemoteControlStamp stamp, V4Models.InvalidatingDecomposition<Profile> result,
+        ScheduleChanges? into, StoredRows stored, CancellationToken ct)
     {
         var changes = into ?? new ScheduleChanges();
-        await WriteStoresAsync(profiles, origin, result, changes, ct);
-        if (into is null)
-            await FollowAsync(changes, ct);
+        var moves = into is null ? await BeginMovesAsync(profiles, stored, ct) : [];
+        try
+        {
+            await WriteStoresAsync(profiles, origin, stamp, result, changes, stored, ct);
+            if (into is null)
+                await FollowAsync(changes, ct);
+        }
+        finally
+        {
+            if (into is null)
+                await EndMovesAsync(moves);
+        }
+    }
+
+    /// <summary>
+    /// For each document of <paramref name="profiles"/> already stored, the rows that depend on it at the
+    /// time its newest row holds (<see cref="IProfileMoveStamper"/>), read before a write that may move it.
+    /// </summary>
+    /// <param name="profiles">The documents about to be written.</param>
+    /// <param name="stored">The documents' stored rows, read before the write.</param>
+    /// <param name="ct">Cancellation token.</param>
+    private async Task<IReadOnlyList<(string DocumentId, ProfileMove Move)>> BeginMovesAsync(
+        IReadOnlyList<Profile> profiles,
+        StoredRows stored,
+        CancellationToken ct)
+    {
+        var documents = profiles
+            .Where(profile => profile.Id is not null && CarriesWritableStore(profile))
+            .GroupBy(profile => profile.Id!, StringComparer.Ordinal)
+            .ToList();
+        if (documents.Count == 0)
+            return [];
+
+        var moves = new List<(string DocumentId, ProfileMove Move)>();
+        foreach (var document in documents)
+        {
+            if (!stored.TryGetValue(document.Key, out var rows) || rows.MaxBy(row => row.Timestamp) is not { } newest)
+                continue;
+
+            var to = document.Select(VersionStart).FirstOrDefault(start => start != newest.Timestamp, newest.Timestamp);
+            moves.Add((document.Key, await _moves.BeforeWriteAsync(newest, to, ct)));
+        }
+
+        return moves;
+    }
+
+    /// <summary>
+    /// Raises the stamp of what depended on each document <paramref name="moves"/> read, from the
+    /// <c>finally</c> of a write, so a write that committed some tables before it threw still stamps.
+    /// A failed read-back is logged, as the stamper logs its own failures, and never hides the write's outcome.
+    /// </summary>
+    private async Task EndMovesAsync(IReadOnlyList<(string DocumentId, ProfileMove Move)> moves)
+    {
+        var read = moves.Where(m => m.Move.Dependents.Count > 0).ToList();
+        if (read.Count == 0)
+            return;
+
+        try
+        {
+            var written = await _therapySettingsRepo.GetDocumentRowsAsync(
+                [.. read.Select(m => m.DocumentId)], CancellationToken.None);
+            foreach (var (documentId, move) in read)
+            {
+                if (written.TryGetValue(documentId, out var rows) && rows.MaxBy(row => row.Timestamp) is { } newest)
+                    await _moves.AfterWriteAsync(move, newest, CancellationToken.None);
+            }
+        }
+        catch (Exception ex) when (StoreFailure.Is(ex))
+        {
+            Logger.LogWarning(ex, "Could not read back the profile documents a write moved to stamp what depended on them");
+        }
     }
 
     /// <summary>
@@ -206,34 +312,87 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
     /// </summary>
     internal static bool IsProfileSwitchStoreName(string storeName) => ProfileSwitchStoreName.IsMatch(storeName);
 
-    private static readonly Regex ProfileSwitchStoreName = new("@@@@@[0-9]+$", RegexOptions.Compiled);
+    /// <summary>
+    /// Whether <paramref name="profile"/> carries a store a decomposition writes, which is any but a
+    /// profile-switch snapshot (<see cref="IsProfileSwitchStoreName"/>). The one rule for "nothing to write".
+    /// </summary>
+    internal static bool CarriesWritableStore(Profile profile) =>
+        profile.Store.Keys.Any(store => !IsProfileSwitchStoreName(store));
 
-    /// <summary>The write phases of <see cref="DecomposeBatchAsync(IReadOnlyList{Profile}, WriteOrigin, V4Models.DecompositionResult, ScheduleChanges?, CancellationToken)"/>.</summary>
+    private static readonly Regex ProfileSwitchStoreName = new($"{V4Models.ProfileDisplayName.SwitchMarker}[0-9]+$", RegexOptions.Compiled);
+
+    /// <summary>
+    /// The ids of the documents of <paramref name="profiles"/> that no live row in <paramref name="stored"/> holds and
+    /// whose user deleted or erased some of it. Nothing is read when every document is stored.
+    /// </summary>
+    private async Task<IReadOnlySet<string>> UserDeletedDocumentsAsync(
+        IEnumerable<Profile> profiles, StoredRows stored, CancellationToken ct)
+    {
+        var absent = profiles
+            .Select(profile => profile.Id)
+            .OfType<string>()
+            .Where(id => !stored.ContainsKey(id))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        return absent.Count == 0
+            ? new HashSet<string>()
+            : await _therapySettingsRepo.GetUserDeletedDocumentIdsAsync(absent, ct);
+    }
+
+    /// <summary>The write phases of <see cref="DecomposeBatchAsync(IReadOnlyList{Profile}, WriteOrigin, RemoteControlStamp, V4Models.InvalidatingDecomposition{Profile}, ScheduleChanges?, StoredRows, CancellationToken)"/>.</summary>
     private async Task WriteStoresAsync(
         IReadOnlyList<Profile> profiles,
         WriteOrigin origin,
-        V4Models.DecompositionResult result,
+        RemoteControlStamp stamp,
+        V4Models.InvalidatingDecomposition<Profile> result,
         ScheduleChanges changes,
+        StoredRows stored,
         CancellationToken ct)
     {
         var firstMinted = Guid.CreateVersion7();
         result.CorrelationId = firstMinted;
 
         var entries = StoreEntries(profiles, firstMinted);
+        var deletedDocuments = await UserDeletedDocumentsAsync(profiles, stored, ct);
+        var refusedDocuments = profiles
+            .Where(profile => profile.Id is { } id && deletedDocuments.Contains(id))
+            .ToHashSet<Profile>(ReferenceEqualityComparer.Instance);
+        // NIGHTSCOUT-COMPAT: Nightscout 15.0.9 inserts a re-sent document its user deleted. Here a document with no
+        // live row, of which a user deleted or erased any row, is refused whole, whatever stores it sends or none, so it is neither
+        // announced nor allowed to claim the default. Of a document that has a live row only a store whose key a user deleted is refused.
+        // A key a live row holds is never refused (RecreationBlocks.From), so only the ids no stored live row holds are asked.
+        var live = stored.Values.SelectMany(rows => rows).Select(row => row.LegacyId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var unheld = entries.Select(e => e.LegacyId).Where(id => !live.Contains(id)).Distinct(StringComparer.Ordinal).ToList();
+        IReadOnlySet<string> refused = unheld.Count == 0
+            ? new HashSet<string>()
+            : (await _therapySettingsRepo.GetHeldLegacyIdsAsync(unheld, ct)).DeletedByUser;
+        refusedDocuments.UnionWith(entries
+            .GroupBy<StoreEntry, Profile>(e => e.Profile, ReferenceEqualityComparer.Instance)
+            .Where(d => d.All(e => refused.Contains(e.LegacyId)))
+            .Select(d => d.Key));
+        foreach (var document in refusedDocuments)
+            result.AddRefused(document);
+        result.SkippedDeleted += entries.Count(e => refusedDocuments.Contains(e.Profile));
+        entries = [.. entries.Where(e => !refusedDocuments.Contains(e.Profile))];
+
         if (entries.Count == 0)
             return;
 
-        var claim = await ResolveDefaultClaimAsync(entries, ct);
+        var claim = await ResolveDefaultClaimAsync(entries, refused, ct);
         var storedDefaults = claim.Claims
             ? []
             : (await _therapySettingsRepo.GetDefaultsAsync(ct))
                 .Select(d => d.LegacyId).OfType<string>().ToHashSet(StringComparer.Ordinal);
 
+        var registration = await _registrations.GetNewestAsync(ct);
+        var savedBack = await SavedBackAsync(profiles, stored, ct);
+        var now = _time.GetUtcNow().UtcDateTime;
         var anchors = await _therapySettingsRepo.BulkUpsertByLegacyIdAsync(
             entries.Select(e => MapToTherapySettings(
                 e.Profile, e.Data, e.StoreName, e.LegacyId,
                 claim.Claims ? e.LegacyId == claim.LegacyId : storedDefaults.Contains(e.LegacyId),
-                e.MintedCorrelationId)).ToList(),
+                e.MintedCorrelationId, WrittenAt(e.Profile, stamp, now), registration,
+                e.Profile.Id is { } id && savedBack.Replacing.Contains(id) ? savedBack.Echoes : null)).ToList(),
             origin, preserveStoredCorrelationId: true, ct);
         Record(result, anchors);
         var changedSettings = Changed(anchors).ToList();
@@ -279,8 +438,27 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
         changes.Versions.AddRange(Changed(basal).Select(VersionKey));
     }
 
-    /// <summary>The stores of <paramref name="profiles"/>, leaving out profile-switch snapshots.</summary>
-    /// <param name="firstMinted">The correlation id minted for the first profile with a store.</param>
+    /// <summary>
+    /// What past registrations served (<see cref="ProfileUploaderFields.Keep"/>), and which of <paramref name="profiles"/>
+    /// carrying remote-control fields replace a document already stored: a read saved back can only be such a write
+    /// (a PUT, a socket <c>dbUpdate</c>, or a POST or <c>dbAdd</c> of a stored <c>_id</c> or the id a stored document was served under), and an upload of a new
+    /// document is never one.
+    /// </summary>
+    private async Task<(IReadOnlyList<V4Models.RemoteControlEcho> Echoes, IReadOnlySet<string> Replacing)> SavedBackAsync(
+        IReadOnlyList<Profile> profiles, StoredRows stored, CancellationToken ct)
+    {
+        var ids = profiles.Where(ProfileUploaderFields.CarriesRemoteControl)
+            .Select(p => p.Id).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
+        if (ids.Count == 0 || await _registrations.GetServedEchoesAsync(ct) is not { Count: > 0 } echoes)
+            return ([], new HashSet<string>());
+
+        return (echoes, ids.Where(stored.ContainsKey).ToHashSet(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// The stores of <paramref name="profiles"/>, leaving out profile-switch snapshots. <paramref name="firstMinted"/> is the
+    /// correlation id minted for the first profile with a store.
+    /// </summary>
     private List<StoreEntry> StoreEntries(IReadOnlyList<Profile> profiles, Guid firstMinted)
     {
         var entries = new List<StoreEntry>();
@@ -305,7 +483,7 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
                     continue;
                 }
 
-                entries.Add(new StoreEntry(profile, storeName, profileData, $"{profile.Id}:{storeName}", minted));
+                entries.Add(new StoreEntry(profile, storeName, profileData, LegacyIdCase.DocumentKey(profile.Id!, storeName), minted));
             }
         }
 
@@ -348,32 +526,48 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
     /// <c>_id</c> desc) as <c>store[defaultProfile]</c>, an exact key lookup. So only the batch's
     /// newest document claims, and only when nothing already stored is newer; a document whose
     /// <c>defaultProfile</c> names none of its stores claims with no store, leaving no default, as
-    /// Nightscout finds none, and so does a claim whose store row was not written. A batch that does
-    /// not claim keeps the stored flags as they are, so re-syncing an older document neither takes
-    /// the default nor drops a user's choice.
+    /// Nightscout finds none. A batch that does not claim keeps the stored flags as they are, so
+    /// re-syncing an older document neither takes the default nor drops a user's choice.
+    /// <para>
+    /// A document whose default store is one it carries but is not written (<paramref name="refused"/>, a store a user
+    /// deleted, or a profile switch's inline store, which is no profile here) cannot take the default, so it is left out
+    /// when the newest document is chosen: the one before it claims, as when they are sent one at a time, and when none
+    /// can, the stored default stays. A row a live row holds is updated, one a system deleted is written again, and a
+    /// store repeated in the batch is written once, so none of these is left out.
+    /// </para>
     /// A document sent more than once in the batch claims as its last version, the one the bulk upsert
-    /// writes.
+    /// writes. A batch with no entries to claim through, as when every document was refused, claims nothing.
     /// </remarks>
-    private async Task<DefaultClaim> ResolveDefaultClaimAsync(List<StoreEntry> entries, CancellationToken ct)
+    private async Task<DefaultClaim> ResolveDefaultClaimAsync(
+        List<StoreEntry> entries, IReadOnlySet<string> refused, CancellationToken ct)
     {
         var newest = entries
             .Select(e => e.Profile)
             .GroupBy(p => p.Id, StringComparer.Ordinal)
             .Select(versions => versions.Last())
+            .Where(p => DefaultStoreOf(p) is not { } store || !IsUnwritten(p, store, refused))
             .OrderByDescending(VersionStart)
             .ThenByDescending(p => p.Id, StringComparer.Ordinal)
-            .First();
+            .FirstOrDefault();
+        if (newest is null)
+            return new DefaultClaim(false, null);
 
         var storedNewest = await _therapySettingsRepo.GetNewestDocumentRowAsync(ct);
         var claims = storedNewest is null
             || storedNewest.Timestamp <= VersionStart(newest)
-            || storedNewest.LegacyId?.StartsWith($"{newest.Id}:", StringComparison.Ordinal) == true;
+            || storedNewest.LegacyId?.StartsWith(LegacyIdCase.DocumentKey(newest.Id!, string.Empty), StringComparison.Ordinal) == true;
         if (!claims)
             return new DefaultClaim(false, null);
 
-        var store = newest.Store.Keys.FirstOrDefault(k => string.Equals(k, newest.DefaultProfile, StringComparison.Ordinal));
-        return new DefaultClaim(true, store is null ? null : $"{newest.Id}:{store}");
+        return new DefaultClaim(true, DefaultStoreOf(newest) is { } store ? LegacyIdCase.DocumentKey(newest.Id!, store) : null);
     }
+
+    /// <summary>The store <paramref name="profile"/> names as its default among those it carries, an exact match.</summary>
+    private static string? DefaultStoreOf(Profile profile) =>
+        profile.Store.Keys.FirstOrDefault(k => string.Equals(k, profile.DefaultProfile, StringComparison.Ordinal));
+
+    private static bool IsUnwritten(Profile profile, string store, IReadOnlySet<string> refused) =>
+        IsProfileSwitchStoreName(store) || refused.Contains(LegacyIdCase.DocumentKey(profile.Id!, store));
 
     /// <summary>The outcome of <see cref="ResolveDefaultClaimAsync"/>.</summary>
     private sealed record DefaultClaim(bool Claims, string? LegacyId);
@@ -410,6 +604,42 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
         }
     }
 
+    /// <summary>
+    /// Whether <paramref name="sent"/> would store what <paramref name="newest"/>, the newest stored document, holds, and
+    /// start no earlier: both state the same but for their dates.
+    /// </summary>
+    internal static bool Restates(Profile sent, Profile newest)
+    {
+        if (VersionStart(sent) < VersionStart(newest) || sent.DefaultProfile != newest.DefaultProfile)
+            return false;
+
+        var stores = WritableStores(sent);
+        return stores.Count > 0 && stores.SetEquals(WritableStores(newest))
+            && stores.All(store => JsonElement.DeepEquals(Stated(sent, store), Stated(newest, store)));
+
+        static HashSet<string> WritableStores(Profile profile) =>
+            profile.Store.Keys.Where(store => !IsProfileSwitchStoreName(store)).ToHashSet(StringComparer.Ordinal);
+
+        static JsonElement Stated(Profile profile, string store)
+        {
+            var data = profile.Store[store];
+            var settings = MapToTherapySettings(profile, data, store, string.Empty, isDefault: false, correlationId: null);
+            settings.StartDate = null;
+            settings.AdditionalProperties = ProfileUploaderFields.WithoutDates(settings.AdditionalProperties);
+            V4Models.V4RecordBase[] rows =
+            [
+                settings,
+                MapToBasalSchedule(profile, data, store, string.Empty, null),
+                MapToCarbRatioSchedule(profile, data, store, string.Empty, null),
+                MapToSensitivitySchedule(profile, data, store, string.Empty, null),
+                MapToTargetRangeSchedule(profile, data, store, string.Empty, null),
+            ];
+            foreach (var row in rows)
+                (row.Id, row.Timestamp) = (Guid.Empty, default);
+            return JsonSerializer.SerializeToElement(rows.Cast<object>());
+        }
+    }
+
     #region Mapping Methods
 
     /// <summary>
@@ -430,11 +660,31 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
         // is never in force at a time and is read only when it heads the list. Its mills or created_at
         // place it where its client meant it instead. A zone-less startDate is read as UTC where
         // Nightscout reads it in the server's zone, which is UTC in its container image.
-        if (profile.Mills != 0)
+        // One that deletes by its id needs no time a date can hold.
+        if (profile.Mills != 0 && (profile.IsValid != false || RepresentableInstant.Holds(profile.Mills)))
             return profile.Mills.ToUtcDateTime();
 
         return UploaderTimestamp.ParseUtcDateTime(profile.CreatedAt) ?? DateTime.UnixEpoch;
     }
+
+    /// <summary>
+    /// When <paramref name="profile"/>'s remote-control fields count as written (<see cref="RemoteControlStamp"/>), or
+    /// null for none. A document's own time is the later of its <c>srvModified</c> (or, without one, its <c>mills</c> or
+    /// <c>startDate</c>) and its <c>created_at</c>, which an uploader sets when it uploads, and never later than now.
+    /// </summary>
+    internal static DateTime? WrittenAt(Profile profile, RemoteControlStamp stamp, DateTime now) =>
+        stamp switch
+        {
+            RemoteControlStamp.Received => now,
+            RemoteControlStamp.DocumentTime => new[]
+                {
+                    profile.SrvModified?.ToUtcDateTime(), UploaderTimestamp.ParseUtcDateTime(profile.CreatedAt),
+                }.Max() is { } written
+                ? (written < now ? written : now)
+                : null,
+            RemoteControlStamp.None => null,
+            _ => throw new ArgumentOutOfRangeException(nameof(stamp), stamp, null),
+        };
 
     internal static V4Models.TherapySettings MapToTherapySettings(
         Profile profile,
@@ -442,18 +692,19 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
         string storeName,
         string legacyId,
         bool isDefault,
-        Guid? correlationId)
+        Guid? correlationId,
+        DateTime? writtenAt = null,
+        V4Models.RemoteControlRegistration? registration = null,
+        IReadOnlyCollection<V4Models.RemoteControlEcho>? servedBefore = null)
     {
-        return new V4Models.TherapySettings
+        return Anchored(profile, legacyId, correlationId, new V4Models.TherapySettings
         {
-            LegacyId = legacyId,
-            Timestamp = VersionStart(profile),
             ProfileName = storeName,
             Timezone = profileData.Timezone,
             Units = profileData.Units ?? profile.Units,
             Dia = profileData.Dia ?? 0,
             CarbsHr = profileData.CarbsHr,
-            Delay = profileData.Delay,
+            Delay = profileData.Delay ?? 0,
             PerGIValues = profileData.PerGIValues,
             CarbsHrHigh = profileData.CarbsHrHigh,
             CarbsHrMedium = profileData.CarbsHrMedium,
@@ -462,18 +713,16 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
             DelayMedium = profileData.DelayMedium,
             DelayLow = profileData.DelayLow,
             LoopSettings = profile.LoopSettings,
-            IsAPNSProduction = profile.IsAPNSProduction,
+            IsAPNSProduction = ProfileUploaderFields.StoredApnsProduction(profile, registration, servedBefore),
             App = profile.App,
             UtcOffset = profile.UtcOffset,
-            AdditionalProperties = ProfileUploaderFields.Keep(null, profile),
+            AdditionalProperties = ProfileUploaderFields.Keep(null, profile, writtenAt, registration, servedBefore),
             IsDefault = isDefault,
             DocumentDefaultProfile = profile.DefaultProfile,
             EnteredBy = profile.EnteredBy,
             IsExternallyManaged = profile.IsExternallyManaged,
-            StartDate = profile.StartDate,
-            Device = profile.EnteredBy,
-            CorrelationId = correlationId,
-        };
+            StartDate = RecordTime.FitUploaded(profile.StartDate, ColumnLengths.TherapySettings.StartDate),
+        });
     }
 
     internal static V4Models.BasalSchedule MapToBasalSchedule(
@@ -483,15 +732,11 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
         string legacyId,
         Guid? correlationId)
     {
-        return new V4Models.BasalSchedule
+        return Anchored(profile, legacyId, correlationId, new V4Models.BasalSchedule
         {
-            LegacyId = legacyId,
-            Timestamp = VersionStart(profile),
             ProfileName = storeName,
             Entries = ConvertTimeValues(profileData.Basal),
-            Device = profile.EnteredBy,
-            CorrelationId = correlationId,
-        };
+        });
     }
 
     internal static V4Models.CarbRatioSchedule MapToCarbRatioSchedule(
@@ -501,15 +746,11 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
         string legacyId,
         Guid? correlationId)
     {
-        return new V4Models.CarbRatioSchedule
+        return Anchored(profile, legacyId, correlationId, new V4Models.CarbRatioSchedule
         {
-            LegacyId = legacyId,
-            Timestamp = VersionStart(profile),
             ProfileName = storeName,
             Entries = ConvertTimeValues(profileData.CarbRatio),
-            Device = profile.EnteredBy,
-            CorrelationId = correlationId,
-        };
+        });
     }
 
     internal static V4Models.SensitivitySchedule MapToSensitivitySchedule(
@@ -519,15 +760,11 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
         string legacyId,
         Guid? correlationId)
     {
-        return new V4Models.SensitivitySchedule
+        return Anchored(profile, legacyId, correlationId, new V4Models.SensitivitySchedule
         {
-            LegacyId = legacyId,
-            Timestamp = VersionStart(profile),
             ProfileName = storeName,
             Entries = ConvertSensitivityValues(profileData.Sens, profileData.Units ?? profile.Units),
-            Device = profile.EnteredBy,
-            CorrelationId = correlationId,
-        };
+        });
     }
 
     internal static V4Models.TargetRangeSchedule MapToTargetRangeSchedule(
@@ -548,15 +785,26 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
                 legacyId);
         }
 
-        return new V4Models.TargetRangeSchedule
+        return Anchored(profile, legacyId, correlationId, new V4Models.TargetRangeSchedule
         {
-            LegacyId = legacyId,
-            Timestamp = VersionStart(profile),
             ProfileName = storeName,
             Entries = entries,
-            Device = profile.EnteredBy,
-            CorrelationId = correlationId,
-        };
+        });
+    }
+
+    /// <summary>
+    /// The fields the five records of a store share; <c>DataSource</c> is the connector that published the
+    /// profile (<see cref="Profile.DataSource"/>), and <c>Device</c> stays the uploader's own name.
+    /// </summary>
+    private static TRecord Anchored<TRecord>(Profile profile, string legacyId, Guid? correlationId, TRecord record)
+        where TRecord : V4Models.V4RecordBase
+    {
+        record.LegacyId = legacyId;
+        record.Timestamp = VersionStart(profile);
+        record.Device = profile.EnteredBy;
+        record.DataSource = profile.DataSource;
+        record.CorrelationId = correlationId;
+        return record;
     }
 
     #endregion
@@ -594,11 +842,11 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
     /// are converted here at write time rather than each reader guessing.
     /// </remarks>
     /// <param name="timeValues">The sensitivity time-value entries from the profile store.</param>
-    /// <param name="units">The profile's glucose units ("mg/dl" or "mmol"); mmol values are converted to mg/dL.</param>
+    /// <param name="units">The profile's glucose units ("mg/dl" or "mmol", in any spelling <see cref="V4Models.GlucoseUnits.Parse"/> reads); mmol values are converted to mg/dL.</param>
     /// <returns>A list of <see cref="V4Models.ScheduleEntry"/> with <c>Value</c> in mg/dL per unit.</returns>
     internal static List<V4Models.ScheduleEntry> ConvertSensitivityValues(List<TimeValue> timeValues, string? units)
     {
-        var toMgdl = IsMmol(units)
+        var toMgdl = V4Models.GlucoseUnits.Parse(units) == V4Models.GlucoseUnit.Mmol
             ? (Func<double, double>)(value => Math.Round(value * GlucoseConstants.MgdlPerMmol))
             : value => value;
 
@@ -615,9 +863,10 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
     }
 
     /// <summary>
-    /// Merges separate low- and high-target <see cref="TimeValue"/> lists into a single list of
-    /// <see cref="V4Models.TargetRangeEntry"/> records. When a matching high entry is not found for a
-    /// given time slot, the low value is used as the high value as a safe fallback.
+    /// Merges the separate low- and high-target <see cref="TimeValue"/> lists into one list of
+    /// <see cref="V4Models.TargetRangeEntry"/> records, with an entry at each time of day either list starts a
+    /// block at. Each holds the low and the high in force then, each list read on its own as Nightscout reads it.
+    /// Without a high list the low is the high too; without a low list there is no target.
     /// </summary>
     /// <remarks>
     /// Nightscout profile target ranges are stored in the profile's display units, but the V4
@@ -631,61 +880,68 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
     /// </remarks>
     /// <param name="lows">The low-target time-value entries from the profile store.</param>
     /// <param name="highs">The high-target time-value entries from the profile store.</param>
-    /// <param name="units">The profile's glucose units ("mg/dl" or "mmol"); mmol values are converted to mg/dL.</param>
+    /// <param name="units">The profile's glucose units ("mg/dl" or "mmol", in any spelling <see cref="V4Models.GlucoseUnits.Parse"/> reads); mmol values are converted to mg/dL.</param>
     /// <returns>A merged list of <see cref="V4Models.TargetRangeEntry"/> with <c>Low</c> and <c>High</c> fields in mg/dL.</returns>
     internal static List<V4Models.TargetRangeEntry> MergeTargets(List<TimeValue> lows, List<TimeValue> highs, string? units) =>
         MergeTargets(lows, highs, units, out _);
 
     /// <param name="lows">The low-target time-value entries from the profile store.</param>
     /// <param name="highs">The high-target time-value entries from the profile store.</param>
-    /// <param name="units">The profile's glucose units ("mg/dl" or "mmol"); mmol values are converted to mg/dL.</param>
+    /// <param name="units">The profile's glucose units ("mg/dl" or "mmol", in any spelling <see cref="V4Models.GlucoseUnits.Parse"/> reads); mmol values are converted to mg/dL.</param>
     /// <param name="undone">Whether an extra conversion was undone.</param>
     internal static List<V4Models.TargetRangeEntry> MergeTargets(
         List<TimeValue> lows, List<TimeValue> highs, string? units, out bool undone)
     {
         var merged = MergeTargetsConverted(lows, highs, units);
-        var targets = IsMmol(units) ? UndoRepeatedTargetConversions(merged) : merged;
+        var targets = V4Models.GlucoseUnits.Parse(units) == V4Models.GlucoseUnit.Mmol ? UndoRepeatedTargetConversions(merged) : merged;
         undone = !ReferenceEquals(targets, merged);
         return targets;
     }
 
     private static List<V4Models.TargetRangeEntry> MergeTargetsConverted(List<TimeValue> lows, List<TimeValue> highs, string? units)
     {
-        var toMgdl = IsMmol(units)
+        var toMgdl = V4Models.GlucoseUnits.Parse(units) == V4Models.GlucoseUnit.Mmol
             ? (Func<double, double>)(value => Math.Round(value * GlucoseConstants.MgdlPerMmol))
             : value => value;
-        var highLookup = highs.ToDictionary(h => h.Time, h => h.Value);
+        if (lows.Count == 0)
+            return [];
+        if (highs.Count == 0)
+            highs = lows;
 
-        return lows.Select(low =>
-        {
-            low.EnsureTimeAsSeconds();
-            return new V4Models.TargetRangeEntry
+        return [.. lows.Concat(highs)
+            .Select(tv =>
             {
-                Time = low.Time,
-                Low = toMgdl(low.Value),
-                High = toMgdl(highLookup.TryGetValue(low.Time, out var high) ? high : low.Value),
-                TimeAsSeconds = low.TimeAsSeconds,
-            };
-        }).ToList();
-    }
+                tv.EnsureTimeAsSeconds();
+                return tv;
+            })
+            .DistinctBy(SecondsOf)
+            .OrderBy(SecondsOf)
+            .Select(start => new V4Models.TargetRangeEntry
+            {
+                Time = start.Time,
+                Low = toMgdl(ValueAt(lows, SecondsOf(start))),
+                High = toMgdl(ValueAt(highs, SecondsOf(start))),
+                TimeAsSeconds = start.TimeAsSeconds,
+            })];
 
-    /// <summary>
-    /// Whether a profile's units string denotes mmol/L (matching the forms Nightscout profiles use).
-    /// Not <see cref="V4Models.GlucoseUnits.Parse"/>: the write and the read must agree on stored rows,
-    /// and rows already stored were converted under this rule.
-    /// </summary>
-    internal static bool IsMmol(string? units) =>
-        units is not null
-        && (units.Equals("mmol", StringComparison.OrdinalIgnoreCase)
-            || units.Equals("mmol/l", StringComparison.OrdinalIgnoreCase));
+        static int SecondsOf(TimeValue tv) => V4Models.ScheduleEntryTime.SecondsOf(tv.TimeAsSeconds, tv.Time);
+
+        static double ValueAt(List<TimeValue> list, int seconds)
+        {
+            V4Models.ScheduleEntryTime.TryEntryAt(list, seconds, SecondsOf, out var inForce);
+            return inForce.Value;
+        }
+    }
 
     /// <summary>
     /// Converts a stored mg/dL glucose value back to the profile's display units: the inverse of the
     /// write-time normalisation in <see cref="ConvertSensitivityValues"/> and <see cref="MergeTargets(List{TimeValue}, List{TimeValue}, string)"/>.
-    /// mmol values are rounded to one decimal place, the precision Nightscout profiles use.
+    /// mmol values are rounded to one decimal place, the precision Nightscout profiles use. mg/dL values
+    /// are not rounded, which <see cref="V4Models.GlucoseUnits.FromMgdl"/> does to a whole number: an
+    /// ISF of 45.5 reads back as 45.5.
     /// </summary>
     internal static double FromMgdl(double mgdl, string? units) =>
-        IsMmol(units) ? ScaledRounding.Round(mgdl / GlucoseConstants.MgdlPerMmol, 1) : mgdl;
+        V4Models.GlucoseUnits.Parse(units) == V4Models.GlucoseUnit.Mmol ? ScaledRounding.Round(mgdl / GlucoseConstants.MgdlPerMmol, 1) : mgdl;
 
     /// <summary>The highest stored mg/dL target one mmol conversion of a real target reaches (22.2 mmol/L).</summary>
     internal const double MaxSingleConversionMgdl = 400;
@@ -735,50 +991,136 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
     #endregion
 
     /// <inheritdoc />
+    public async Task<V4Models.InvalidatingDecomposition<Profile>> ReplaceBatchAsync(
+        IReadOnlyList<Profile> profiles, WriteOrigin origin, RemoteControlStamp stamp, CancellationToken ct = default)
+    {
+        var result = new V4Models.InvalidatingDecomposition<Profile>();
+        if (!profiles.Any(p => p.IsValid == false))
+        {
+            await ReplaceWritingAsync(profiles, origin, stamp, result, read: null, ct);
+            return result;
+        }
+
+        var (writing, stored) = await SettleInvalidAsync(profiles, origin, result, ct);
+        await ReplaceWritingAsync(writing, origin, stamp, result, stored, ct);
+        return result;
+    }
+
+    /// <summary>
+    /// The one replace rule: of the versions of a document sent together only the last that carries a store
+    /// is decomposed, and once every one of its stores is written the stored stores it no longer carries are
+    /// soft-deleted. The versions it supersedes are recorded as such (<see cref="V4Models.InvalidatingDecomposition{TRecord}.Superseded"/>),
+    /// and refused when it is.
+    /// </summary>
     /// <remarks>
     /// A row that does not carry the <c>"{_id}:{storeName}"</c> key (a v4 row served under its own id)
     /// is first keyed under it, with its schedules, so the upsert updates it in place rather than
     /// inserting a copy beside it. Dropped stores are soft-deleted rather than the whole document
-    /// deleted and rewritten: the recreation guard would then refuse every store it rewrote.
+    /// deleted and rewritten: the recreation guard would then refuse every store it rewrote. A document
+    /// one of whose stores was refused (a user deleted that identity) deletes nothing.
     /// </remarks>
-    public async Task<bool> ReplaceDocumentAsync(Profile profile, WriteOrigin origin, CancellationToken ct = default)
+    private async Task ReplaceWritingAsync(
+        IReadOnlyList<Profile> profiles, WriteOrigin origin, RemoteControlStamp stamp,
+        V4Models.InvalidatingDecomposition<Profile> result, StoredRows? read, CancellationToken ct)
     {
-        var stores = profile.Store.Keys.Where(store => !IsProfileSwitchStoreName(store)).ToList();
-        if (stores.Count == 0)
-            return false;
-
-        var documentId = profile.Id!;
-        var rows = (await _therapySettingsRepo.GetDocumentRowsAsync(documentId, ct)).ToList();
-        await KeyUnderDocumentAsync([.. rows.Where(row => !IsKeyedUnder(row, documentId))], documentId, origin, ct);
-        var stored = rows.Select(row => (LegacyId: row.LegacyId!, row.ProfileName, Start: row.Timestamp)).ToList();
-
-        var changes = new ScheduleChanges();
-        changes.LoopSettings.AddRange(stored.Select(row => row.Start));
-        var result = new V4Models.DecompositionResult();
-        await DecomposeBatchAsync([profile], origin, result, changes, ct);
-        var kept = result.StoredRecords.OfType<V4Models.TherapySettings>().Count();
-        if (kept < stores.Count)
+        var documents = profiles
+            .Where(profile => profile.Id is not null)
+            .GroupBy(profile => profile.Id!, StringComparer.Ordinal)
+            .Select(document => (
+                Id: document.Key,
+                Written: document.LastOrDefault(CarriesWritableStore),
+                All: document.ToList()))
+            .ToList();
+        foreach (var document in documents)
         {
-            await FollowAsync(changes, ct);
-            return false;
+            var kept = document.Written ?? document.All[^1];
+            foreach (var superseded in document.All.Where(profile => !ReferenceEquals(profile, kept)))
+                result.AddSuperseded(superseded);
         }
 
-        var carried = stores.Select(store => $"{documentId}:{store}").ToHashSet(StringComparer.Ordinal);
-        using (SystemAttributedBatchWrites(_auditContext))
+        var versions = documents.Where(document => document.Written is not null).ToList();
+        var carried = versions.ToDictionary(
+            document => document.Id,
+            document => document.Written!.Store.Keys
+                .Where(store => !IsProfileSwitchStoreName(store))
+                .Select(store => LegacyIdCase.DocumentKey(document.Id, store))
+                .ToHashSet(StringComparer.Ordinal),
+            StringComparer.Ordinal);
+
+        var replacing = versions.Select(document => document.Written!).ToList();
+        var unwritable = documents.Where(document => document.Written is null).ToList();
+        if (unwritable.Count > 0)
         {
-            foreach (var dropped in stored.Where(row => !carried.Contains(row.LegacyId)))
+            var kept = unwritable.Select(document => document.All[^1]).ToList();
+            read ??= await ReadStoredAsync([.. kept, .. replacing], ct);
+            var deleted = await UserDeletedDocumentsAsync(kept, read, ct);
+            foreach (var document in unwritable.Where(document => deleted.Contains(document.Id)))
             {
-                await _therapySettingsRepo.DeleteByLegacyIdAsync(dropped.LegacyId, origin, ct);
-                await _basalScheduleRepo.DeleteByLegacyIdAsync(dropped.LegacyId, origin, ct);
-                await _carbRatioScheduleRepo.DeleteByLegacyIdAsync(dropped.LegacyId, origin, ct);
-                await _sensitivityScheduleRepo.DeleteByLegacyIdAsync(dropped.LegacyId, origin, ct);
-                await _targetRangeScheduleRepo.DeleteByLegacyIdAsync(dropped.LegacyId, origin, ct);
-                changes.Versions.Add((dropped.ProfileName, dropped.Start));
+                foreach (var version in document.All)
+                    result.AddRefused(version);
             }
         }
 
-        await FollowAsync(changes, ct);
-        return true;
+        if (replacing.Count == 0)
+            return;
+
+        var stored = (read ?? await ReadStoredAsync(replacing, ct))
+            .Where(document => carried.ContainsKey(document.Key))
+            .ToDictionary(document => document.Key, document => document.Value);
+        var moves = await BeginMovesAsync(replacing, stored, ct);
+        try
+        {
+            var changes = new ScheduleChanges();
+            foreach (var (documentId, rows) in stored)
+            {
+                await KeyUnderDocumentAsync([.. rows.Where(row => !IsKeyedUnder(row, documentId))], documentId, origin, ct);
+            }
+
+            await DecomposeBatchAsync(replacing, origin, stamp, result, changes, stored, ct);
+            foreach (var document in versions.Where(document => result.Refused.Contains(document.Written!)))
+            {
+                foreach (var superseded in document.All.Where(profile => !ReferenceEquals(profile, document.Written)))
+                    result.AddRefused(superseded);
+            }
+
+            var changed = result.CreatedRecords.Concat(result.UpdatedRecords)
+                .OfType<V4Models.TherapySettings>()
+                .Select(row => row.LegacyId)
+                .ToHashSet(StringComparer.Ordinal);
+            changes.LoopSettings.AddRange(stored.Values.SelectMany(rows => rows)
+                .Where(row => changed.Contains(row.LegacyId))
+                .Select(row => row.Timestamp));
+            var written = result.StoredRecords.OfType<V4Models.TherapySettings>()
+                .Select(row => row.LegacyId)
+                .ToHashSet(StringComparer.Ordinal);
+            var replaced = carried
+                .Where(document => document.Value.All(written.Contains))
+                .Select(document => document.Key)
+                .ToHashSet(StringComparer.Ordinal);
+
+            using (SystemAttributedBatchWrites(_auditContext))
+            {
+                foreach (var (documentId, rows) in stored.Where(document => replaced.Contains(document.Key)))
+                {
+                    foreach (var dropped in rows.Where(row => !carried[documentId].Contains(row.LegacyId!)))
+                    {
+                        await _therapySettingsRepo.DeleteByLegacyIdAsync(dropped.LegacyId!, origin, ct);
+                        await _basalScheduleRepo.DeleteByLegacyIdAsync(dropped.LegacyId!, origin, ct);
+                        await _carbRatioScheduleRepo.DeleteByLegacyIdAsync(dropped.LegacyId!, origin, ct);
+                        await _sensitivityScheduleRepo.DeleteByLegacyIdAsync(dropped.LegacyId!, origin, ct);
+                        await _targetRangeScheduleRepo.DeleteByLegacyIdAsync(dropped.LegacyId!, origin, ct);
+                        changes.Versions.Add((dropped.ProfileName, dropped.Timestamp));
+                        changes.LoopSettings.Add(dropped.Timestamp);
+                    }
+                }
+            }
+
+            await FollowAsync(changes, ct);
+        }
+        finally
+        {
+            await EndMovesAsync(moves);
+        }
     }
 
     /// <inheritdoc />
@@ -809,7 +1151,7 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
     }
 
     private static bool IsKeyedUnder(V4Models.TherapySettings row, string documentId) =>
-        row.LegacyId?.StartsWith(documentId + ":", StringComparison.Ordinal) == true;
+        row.LegacyId?.StartsWith(LegacyIdCase.DocumentKey(documentId, string.Empty), StringComparison.Ordinal) == true;
 
     /// <summary>
     /// Keys each of the unkeyed settings <paramref name="rows"/>, and the schedules
@@ -827,7 +1169,7 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
         await KeySiblingsAsync(_targetRangeScheduleRepo, rows, documentId, origin, ct);
         foreach (var row in rows)
         {
-            row.LegacyId = $"{documentId}:{row.ProfileName}";
+            row.LegacyId = LegacyIdCase.DocumentKey(documentId, row.ProfileName);
             await _therapySettingsRepo.UpdateAsync(row.Id, row, origin, ct);
         }
     }
@@ -841,7 +1183,7 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
         {
             foreach (var sibling in siblings)
             {
-                sibling.LegacyId = $"{documentId}:{row.ProfileName}";
+                sibling.LegacyId = LegacyIdCase.DocumentKey(documentId, row.ProfileName);
                 await repository.UpdateAsync(sibling.Id, sibling, origin, ct);
             }
         }
@@ -904,7 +1246,7 @@ public class ProfileDecomposer : DecomposerBase, IProfileDecomposer
     /// <inheritdoc />
     public async Task<int> DeleteByLegacyIdAsync(string legacyId, WriteOrigin origin, CancellationToken ct = default)
     {
-        var prefix = legacyId + ":";
+        var prefix = LegacyIdCase.DocumentKey(legacyId, string.Empty);
         var deleted = 0;
 
         deleted += await _therapySettingsRepo.DeleteByLegacyIdPrefixAsync(prefix, origin, ct);

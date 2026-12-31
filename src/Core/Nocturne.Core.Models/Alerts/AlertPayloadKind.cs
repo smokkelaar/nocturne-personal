@@ -59,12 +59,41 @@ public enum AlertPayloadKind
     /// </summary>
     [EnumMember(Value = "no_level_zero_channel"), JsonStringEnumMemberName("no_level_zero_channel")]
     NoLevelZeroChannel,
+
+    /// <summary>
+    /// The rule reads the glucose forecast, and there is no forecast because a therapy setting is
+    /// not set (<see cref="AlertPayload.MissingSetting"/>), so its forecast conditions cannot be
+    /// decided until it is set. Sent once per rule and setting, and taken back once the setting is
+    /// set or the rule no longer reads the forecast.
+    /// </summary>
+    [EnumMember(Value = "forecast_off"), JsonStringEnumMemberName("forecast_off")]
+    ForecastOff,
+
+    /// <summary>
+    /// The rule reads a state, such as an exercise, that has no recorded end and is past its
+    /// <see cref="StateSpanLongestRun"/>, so it is not known whether the state is still active
+    /// (<see cref="AlertPayload.OpenState"/>). Sent once per rule, category of the state and effect on the
+    /// rule, and taken back once the state is known or the rule no longer reads it.
+    /// </summary>
+    [EnumMember(Value = "open_state"), JsonStringEnumMemberName("open_state")]
+    OpenState,
+
+    /// <summary>
+    /// An alert the webhook got has ended, for any reason. Sent only to a webhook channel that asks for it
+    /// (<see cref="AlertRuleChannelSnapshot.SendsFollowUps"/>), once per alert, with no glucose value.
+    /// </summary>
+    [EnumMember(Value = "resolved"), JsonStringEnumMemberName("resolved")]
+    Resolved,
+
+    /// <summary>As <see cref="Resolved"/>, for an alert that was acknowledged for everyone: once per acknowledgement.</summary>
+    [EnumMember(Value = "acknowledged"), JsonStringEnumMemberName("acknowledged")]
+    Acknowledged,
 }
 
 /// <summary>Which payload kinds are notices rather than excursions.</summary>
 public static class AlertPayloadKinds
 {
-    /// <summary>A notice about the rule, sent only through its channels: never an alarm.</summary>
+    /// <summary>A notice about the rule, or about an alert it already sent, sent only through its channels: never an alarm.</summary>
     public static bool IsNotice(this AlertPayloadKind kind) => kind != AlertPayloadKind.Excursion;
 
     /// <summary>A notice that the rule's hold reached the bound.</summary>

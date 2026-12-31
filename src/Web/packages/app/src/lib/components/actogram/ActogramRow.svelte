@@ -2,10 +2,20 @@
   import type { Snippet } from "svelte";
   import { Chart, Svg, Spline, Circle, Text, Tooltip } from "layerchart";
   import { scaleTime } from "d3-scale";
+  import ChartSummary from "#lib/components/charts/ChartSummary.svelte";
   import { timeScale } from "#lib/components/charts/scale-guards.js";
   import { curveMonotoneX } from "d3";
-  import type { ChartThresholds } from "@nocturne/charts/core";
-  import { bg, bgLabel, time } from "#lib/utils/formatting.js";
+  import {
+    glucoseAxisMax,
+    dotScale,
+    isDrawn,
+    loneRunPoints,
+    withRunBreaks,
+    type ChartThresholds,
+  } from "@nocturne/charts/core";
+  import { reportTimeZone } from "#lib/reports/report-day.js";
+  import { time } from "#lib/utils/formatting.js";
+  import { shownGlucoseWithUnit } from "#lib/utils/shown-glucose.svelte.js";
   import { dashClass } from "@nocturne/charts/core";
   import {
     MS_PER_HOUR,
@@ -21,6 +31,7 @@
     type GlucosePoint,
     type RowDataPoint,
     resolveTargetRange,
+    formatActogramDay,
   } from "./actogram";
 
   interface Props {
@@ -28,21 +39,19 @@
     data: RowDataPoint<T>[];
     bgData: RowDataPoint<GlucosePoint>[];
     thresholds: ChartThresholds | undefined;
+    glucoseMax?: number | null;
     height: number;
     row: Snippet<[ActogramRowContext<T>]>;
     tooltipValue?: Snippet<[{ point: T; day: ActogramDay }]>;
   }
 
-  let { day, data, bgData, thresholds, height, row, tooltipValue }: Props =
-    $props();
+  let { day, data, bgData, thresholds, glucoseMax, height, row, tooltipValue }: Props = $props();
 
-  const glucoseYMax = $derived(thresholds?.glucoseYMax ?? null);
+  const glucoseYMax = $derived(glucoseAxisMax(glucoseMax));
 
   // X domain: 0–48 hours from day start; the dimmed half starts where the served day ends.
   const dayStart = $derived(new Date(day.startMills));
-  const xDomainEnd = $derived(
-    new Date(day.startMills + HOURS_PER_ROW * MS_PER_HOUR)
-  );
+  const xDomainEnd = $derived(new Date(day.startMills + HOURS_PER_ROW * MS_PER_HOUR));
   const midpoint = $derived(new Date(day.endMills));
   const shiftedHourMarks = $derived(hasShiftedHourMarks(day));
 
@@ -54,11 +63,19 @@
         time: new Date(day.startMills + d.hoursFromStart * MS_PER_HOUR),
         sgv: d.point.sgv,
         color: d.point.color,
+        startsRun: d.point.startsRun,
       }))
   );
+  const lineData = $derived(withRunBreaks(bgChartData));
+
+  /** The radius, in pixels, of the dot of a run too short for a line on paper. */
+  const LONE_DOT_RADIUS = 1.5;
 </script>
 
 <div class="h-(--row-h)" style:--row-h="{height}px">
+  <ChartSummary
+    text={`${formatActogramDay(day)}: ${data.length} marks and ${bgData.length} glucose readings.`}
+  />
   <Chart
     data={bgChartData}
     x="time"
@@ -71,18 +88,18 @@
   >
     {#snippet children({ context })}
       {@const rowContext: ActogramRowContext<T> = {
-      xScale: timeScale(context.xScale),
-      width: context.width,
-      height: context.height,
-      data,
-      day,
-    }}
+        xScale: timeScale(context.xScale),
+        width: context.width,
+        height: context.height,
+        data,
+        day,
+      }}
       <Svg>
         <!-- Consumer's snippet renders first (bottom layer) -->
         {@render row(rowContext)}
 
         <!-- BG overlay line (middle layer) -->
-        {#if bgChartData.length > 1 && thresholds && glucoseYMax !== null}
+        {#if bgChartData.length > 0 && thresholds && glucoseYMax !== null}
           {@const target = resolveTargetRange(thresholds)}
           <!-- The dots' range colour is lost in black and white; these limits carry it instead. -->
           {#each target ? [target.low, target.high] : [] as limit, index (index)}
@@ -95,21 +112,21 @@
               stroke="var(--muted-foreground)"
               stroke-width={0.5}
               stroke-opacity={0.7}
-              class="hidden [.chart-patterns-on_&]:inline {dashClass(
-                'target-range-limit'
-              )}"
+              class="hidden [.chart-patterns-on_&]:inline {dashClass('target-range-limit')}"
             />
           {/each}
           <Spline
-            data={bgChartData}
+            data={lineData}
             x={(d) => d.time}
+            defined={isDrawn}
             y={(d) => d.sgv}
             curve={curveMonotoneX}
             class="stroke-muted-foreground/50 fill-none print:stroke-muted-foreground"
             strokeWidth={1.5}
           />
           <!-- Paper drops the dots: their range colour prints as grey, and grey
-             dots read as the row's own marks. The target limits carry range.
+             dots read as the row's own marks. The target limits carry range. A run too
+             short for a line keeps one there, in the ink of the line.
              One data-mode Circle for the whole row, not a Circle per reading:
              each layerchart mark registers with the chart and every
              registration re-runs the chart's mark deriveds, so N points cost
@@ -124,6 +141,22 @@
             fill={(d) => d.color}
             class="opacity-80 print:hidden"
           />
+          {@const loneRuns = loneRunPoints(
+            bgChartData,
+            (d) => d.sgv,
+            dotScale(dayStart, xDomainEnd, context.width, LONE_DOT_RADIUS)
+          )}
+          {#if loneRuns.length > 0}
+            <Circle
+              data-testid="actogram-lone-reading"
+              data={loneRuns}
+              key={(d) => d.time}
+              cx={(d) => d.time}
+              cy={(d) => d.sgv}
+              r={LONE_DOT_RADIUS}
+              class="hidden fill-muted-foreground print:inline"
+            />
+          {/if}
         {/if}
 
         <!-- Dimming overlay for the extended (24–48h) half (top layer) -->
@@ -161,14 +194,11 @@
           height={context.height}
           fill="transparent"
           onpointermove={(e) => {
-            const svgRect = e.currentTarget
-              .closest("svg")
-              ?.getBoundingClientRect();
+            const svgRect = e.currentTarget.closest("svg")?.getBoundingClientRect();
             if (!svgRect) return;
             const localX = e.clientX - svgRect.left;
             const time = rowContext.xScale.invert(localX);
-            const hoursFromStart =
-              (time.getTime() - day.startMills) / MS_PER_HOUR;
+            const hoursFromStart = (time.getTime() - day.startMills) / MS_PER_HOUR;
             const nearestBg = findNearestPoint(bgData, hoursFromStart);
             const nearestData = findNearestPoint(data, hoursFromStart);
             context.tooltip?.show(e, {
@@ -181,15 +211,13 @@
         />
       </Svg>
 
-      <Tooltip.Root
-        class="print:hidden rounded-lg border border-border px-2.5 py-1.5 shadow-xl"
-      >
+      <Tooltip.Root class="print:hidden rounded-lg border border-border px-2.5 py-1.5 shadow-xl">
         {#snippet children({ data: tooltipData })}
           {@const d: ActogramTooltipData<T> | undefined = tooltipData}
           {#if d}
             <div class="space-y-1 text-xs">
               <div class="font-medium tabular-nums">
-                {time(resolveTooltipTime(d))}
+                {time(resolveTooltipTime(d), { timeZone: reportTimeZone() })}
               </div>
               {#if d.bgPoint}
                 <div class="flex items-center gap-1.5">
@@ -199,8 +227,7 @@
                   ></div>
                   <span class="text-muted-foreground">Glucose</span>
                   <span class="ml-auto font-mono font-medium tabular-nums">
-                    {bg(d.bgPoint.point.sgv)}
-                    {bgLabel()}
+                    {shownGlucoseWithUnit(d.bgPoint.point.sgv, d.bgPoint.point.outsideSensorRange)}
                   </span>
                 </div>
               {/if}

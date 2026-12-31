@@ -1,10 +1,12 @@
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using Nocturne.API.Services.Audit;
 using Nocturne.API.Services.Platform;
 using Nocturne.API.Services.Treatments;
 using Nocturne.Core.Constants;
 using Nocturne.Core.Contracts.Audit;
+using Nocturne.Core.Contracts.Connectors;
 using Nocturne.Core.Contracts.Treatments;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.V4;
@@ -47,12 +49,25 @@ public class MealReadServiceTests : IDisposable
 
         var contexts = new TestNocturneDbContextFactory(_dbContext);
         var linker = Mock.Of<IDuplicateLinker>();
-        var audit = Mock.Of<IAuditContext>();
+        var audit = new AuditContext();
         _service = new MealReadService(
             new CarbIntakeRepository(contexts, linker, audit, NullLogger<CarbIntakeRepository>.Instance),
             new BolusRepository(contexts, linker, audit, NullLogger<BolusRepository>.Instance),
             _foodServiceMock.Object,
-            new DemoReadScope(_demoModeMock.Object, new SettableTenantAccessor()));
+            _connectorEntries.Object,
+            new DemoReadScope(_demoModeMock.Object, new SettableTenantAccessor()),
+            TimeProvider.System);
+    }
+
+    private readonly Mock<IConnectorFoodEntryRepository> _connectorEntries = MatchedTo();
+
+    private static Mock<IConnectorFoodEntryRepository> MatchedTo(params ConnectorFoodEntry[] matched)
+    {
+        var entries = new Mock<IConnectorFoodEntryRepository>();
+        entries
+            .Setup(r => r.GetMatchedToAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(matched);
+        return entries;
     }
 
     public void Dispose()
@@ -125,6 +140,68 @@ public class MealReadServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_meal_carries_the_connector_food_entries_matched_to_its_carb_entries_in_the_order_eaten()
+    {
+        var now = DateTime.UtcNow;
+        var carbs = SeedCarbIntake(now.AddHours(-1), 30);
+        var unmatched = SeedCarbIntake(now.AddHours(-3), 10);
+        ConnectorFoodEntry Entry(string id, int minutesAgo) => new()
+        {
+            Id = Guid.CreateVersion7(),
+            ConnectorSource = "google-health",
+            ExternalEntryId = id,
+            ConsumedAt = now.AddMinutes(-minutesAgo),
+            MatchedCarbIntakeId = carbs.Id,
+        };
+        var later = Entry("b", 55);
+        var earlier = Entry("a", 60);
+        _connectorEntries
+            .Setup(r => r.GetMatchedToAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([later, earlier]);
+
+        var events = await GetMeals(now.AddHours(-12), now);
+
+        events.Single(e => e.CarbIntakes.Any(c => c.Id == carbs.Id)).ConnectorEntries!.Select(e => e.ExternalEntryId)
+            .Should().Equal("a", "b");
+        events.Single(e => e.CarbIntakes.Any(c => c.Id == unmatched.Id)).ConnectorEntries.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_total_is_a_minimum_only_when_the_carbs_of_a_food_of_the_meal_are_unknown(bool unknown)
+    {
+        var now = DateTime.UtcNow;
+        var carbs = SeedCarbIntake(now.AddHours(-1), 48);
+        _foodServiceMock
+            .Setup(f => f.GetByCarbIntakeIdsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([
+                new TreatmentFood { CarbIntakeId = carbs.Id, Carbs = 20 },
+                new TreatmentFood { CarbIntakeId = carbs.Id, Carbs = 0, CarbsUnknown = unknown },
+            ]);
+
+        var meal = (await GetMeals(now.AddHours(-12), now)).Single();
+
+        meal.TotalCarbsIsMinimum.Should().Be(unknown);
+        (meal.TotalCarbs, meal.AttributedCarbs, meal.UnspecifiedCarbs).Should().Be((48, 20, 28));
+    }
+
+    [Theory]
+    [InlineData(1e300)]
+    [InlineData(double.PositiveInfinity)]
+    public async Task An_amount_nobody_eats_is_unknown_and_the_total_a_minimum(double carbs)
+    {
+        var now = DateTime.UtcNow;
+        var correlation = Guid.NewGuid();
+        SeedCarbIntake(now.AddHours(-1), 48, correlation);
+        SeedCarbIntake(now.AddHours(-1), carbs, correlation);
+
+        var meal = (await GetMeals(now.AddHours(-12), now)).Single();
+
+        (meal.TotalCarbs, meal.TotalCarbsIsMinimum, meal.ExcessCarbs).Should().Be((48, true, 0));
+    }
+
+    [Fact]
     public async Task EmptyDatabase_ReturnsEmptyArray()
     {
         var from = DateTime.UtcNow.AddHours(-12);
@@ -157,6 +234,25 @@ public class MealReadServiceTests : IDisposable
         evt.IsAttributed.Should().BeFalse();
         evt.AttributedCarbs.Should().Be(0.0);
         evt.UnspecifiedCarbs.Should().Be(45.0);
+    }
+
+    [Fact]
+    public async Task ARunningExtendedBolus_CountsWithWhatItHasGiven_AndIsListedWhole()
+    {
+        var at = DateTime.UtcNow.AddHours(-1);
+        var group = Guid.CreateVersion7();
+        _dbContext.CarbIntakes.Add(new CarbIntakeEntity { Id = Guid.CreateVersion7(), TenantId = TestTenantId, Timestamp = at, Carbs = 60, CorrelationId = group });
+        _dbContext.Boluses.Add(new BolusEntity
+        {
+            Id = Guid.CreateVersion7(), TenantId = TestTenantId, Timestamp = at, CorrelationId = group,
+            Insulin = 6, ImmediateInsulin = 2, BolusType = "Dual", Duration = 240,
+        });
+        await _dbContext.SaveChangesAsync();
+
+        var meal = (await _service.GetMealsAsync(at.AddHours(-1), at.AddHours(2), null)).Should().ContainSingle().Subject;
+
+        meal.TotalInsulin.Should().BeApproximately(3, 0.02);
+        meal.Boluses.Should().ContainSingle().Which.Insulin.Should().Be(6);
     }
 
     [Fact]
@@ -225,6 +321,7 @@ public class MealReadServiceTests : IDisposable
         var earliestBolusTs = now.AddMinutes(-20);
         var laterCarbTs = now.AddMinutes(-10);
         SeedCarbIntake(laterCarbTs, 40.0, cid);
+        SeedBolus(now.AddMinutes(-15), 1.0, cid);
         SeedBolus(earliestBolusTs, 3.0, cid);
 
         var body = await GetMeals(now.AddHours(-1), now.AddHours(1));
@@ -288,6 +385,23 @@ public class MealReadServiceTests : IDisposable
         body.Should().HaveCount(1);
         body[0].CorrelationId.Should().Be(cidAttr);
         body[0].IsAttributed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task AFoodOfZeroCarbs_AttributesItsMeal()
+    {
+        var now = DateTime.UtcNow;
+        var carb = SeedCarbIntake(now.AddMinutes(-10), 20.0);
+        _foodServiceMock
+            .Setup(f => f.GetByCarbIntakeIdsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new TreatmentFood { Id = Guid.NewGuid(), CarbIntakeId = carb.Id, Carbs = 0m, Portions = 1m }]);
+
+        var attributed = await GetMeals(now.AddHours(-1), now.AddHours(1), attributed: true);
+        var unattributed = await GetMeals(now.AddHours(-1), now.AddHours(1), attributed: false);
+
+        var meal = attributed.Should().ContainSingle().Subject;
+        (meal.IsAttributed, meal.AttributedCarbs, meal.UnspecifiedCarbs).Should().Be((true, 0d, 20d));
+        unattributed.Should().BeEmpty();
     }
 
     [Fact]

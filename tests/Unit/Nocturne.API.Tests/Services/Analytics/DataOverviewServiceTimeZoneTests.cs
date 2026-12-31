@@ -8,6 +8,7 @@ using Nocturne.API.Services.Caching;
 using Nocturne.API.Tests.TestDoubles;
 using Nocturne.Core.Contracts.Analytics;
 using Nocturne.Core.Contracts.Profiles.Resolvers;
+using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
 using Nocturne.Infrastructure.Data;
 using Nocturne.Infrastructure.Data.Entities.V4;
@@ -94,9 +95,10 @@ public class DataOverviewServiceTimeZoneTests : IDisposable
         statistics.WithRealTimeInRange();
 
         return new DataOverviewService(
-            factory.Object,
+            DataOverviewReaders.Over(factory.Object),
             new TenantClockResolver(settings.Object, category, new ShareClockDouble(settings.Object), NullLogger<TenantClockResolver>.Instance),
             statistics.Object,
+            Mock.Of<IPatientRecordRepository>(),
             InsulinDeliveryReaders.OverFactory(factory.Object),
             TestTenantCache.Create(),
             time ?? TimeProvider.System,

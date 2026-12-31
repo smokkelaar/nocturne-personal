@@ -28,6 +28,8 @@ const reason = (err: string, body: string) =>
 
 export default {
   openApiPath: './packages/api-client/src/openapi.json',
+  // In the app and not in api-client: SvelteKit takes a .remote.ts file as remote functions only
+  // under the app's src.
   outputDir: './packages/app/src/lib',
   remoteFunctionsOutput: 'api/generated',
   apiClientOutput: 'api/api-client.generated.ts',
@@ -46,37 +48,29 @@ export default {
     // `parseErrorBody` recovers the reason from an error body NSwag left unparsed;
     // both the 403 and 500 arms read it. `parseIssues` validates the structured
     // issues the 400/409 arm forwards, `parseFieldErrors` the per-field messages
-    // it forwards, and `parseCode` the problem code the 400, 404, 409 and 429
-    // arms forward. See `#lib/api/error-body`.
+    // it forwards, and `parseCode` the problem code every forwarded 4xx
+    // carries. See `#lib/api/error-body`.
     imports: [
-      `import { parseCode, parseErrorBody, parseFieldErrors, parseIssues } from '#lib/api/error-body.js';`,
+      `import { parseCode, parseErrorBody, parseFieldErrors, parseIssues, parseOrigins, parseScopes } from '#lib/api/error-body.js';`,
     ],
 
-    // The default redirects queries to /auth/login on 401. For a public share
-    // host ({token}.share.{baseDomain}) the viewer is anonymous by design and has
-    // no account to sign into — and the dashboard fetches categories the tenant
-    // may not have shared, each 401ing — so the default bounces them to login
-    // ("flash of dashboard, then redirect"). On a share host, surface 401 as a
-    // normal error instead so unshared categories just fail their widget rather
-    // than navigating away. A command or form throws error(401), since a command
-    // may not redirect; the browser sends the person to sign in from there
-    // (`createRemoteSignInFetch` in `#lib/api/auth-interceptor`).
-    //
-    // The redirect returns to the page the call was made from, taken from
-    // `locals.signInAddress` (`signInAddressForRequest`).
+    // See `answerUnauthorizedQuery` and `answerUnauthorizedCommand` in
+    // `#lib/server/unauthorized`. They are reached through `locals`
+    // rather than an import because the codegen writes every `imports` line
+    // into every generated file, and a file with no query would then fail the
+    // type check on an unused import.
     on401: (kind: string) =>
       kind === 'query'
-        ? `const { locals } = getRequestEvent();\n` +
-          `    if (locals.isShareHost) throw error(401, 'Unauthorized');\n` +
-          `    throw redirect(302, locals.signInAddress())`
-        : `throw error(401, 'Unauthorized')`,
+        ? `getRequestEvent().locals.answerUnauthorizedQuery()`
+        : `getRequestEvent().locals.answerUnauthorizedCommand()`,
 
     // Forward the server's actual error message for 403 so the FE can show
     // a meaningful reason (e.g. "Insufficient permissions for …") instead of
     // a bare "Forbidden".
     //
     // The refusal's `code` is forwarded beside the reason, so a page words a
-    // `missing_scope` refusal itself instead of showing the server's English.
+    // `missing_scope` refusal itself instead of showing the server's English,
+    // and its `scopes`, so the page can name them by their labels.
     // A `sign_in_required` code opens nothing here: a refused write opens the
     // sign-in prompt from its call site (`confirmIdentity.askAfterRefusal`).
     //
@@ -86,14 +80,17 @@ export default {
       `const e403 = err as any;\n` +
       `      const b403 = parseErrorBody(e403);\n` +
       `      const c403 = parseCode(e403?.code) ?? b403?.code;\n` +
-      `      throw error(403, ${reason('e403', 'b403')} ?? 'Forbidden', c403 ? { code: c403 } : {})`,
+      `      const s403 = parseScopes(e403?.scopes) ?? b403?.scopes;\n` +
+      `      throw error(403, ${reason('e403', 'b403')} ?? 'Forbidden', { ...(c403 ? { code: c403 } : {}), ...(s403 ? { scopes: s403 } : {}) })`,
 
-    // The default `on500` swallows every non-401/403 status as a 500 with a
-    // generic message. Forward 400 (validation, e.g. cyclic alert_state
-    // references) and 409 (resource conflict, e.g. revoking an already-redeemed
-    // alert invite) with the server's response body so the FE can show a useful
-    // message to the user. Falls through to a 500 with the extracted message
-    // so the real error is still visible in dev.
+    // Every 4xx is forwarded with its own status; only a 5xx or a failure with
+    // no status becomes a 500, with the extracted message so the real error is
+    // still visible in dev. 400 (validation, e.g. cyclic alert_state references)
+    // and 409 (resource conflict, e.g. revoking an already-redeemed alert
+    // invite) forward the server's response body so the FE can show a useful
+    // message to the user. Any other 4xx these arms do not name (410, 422, ...)
+    // forwards the extracted message and code: it is the API's verdict on the
+    // caller, and a 500 would read as an outage (`isApiOutage`).
     //
     // The status is read off the thrown value, so an error body must declare a
     // `status` of its own to reach these arms — a plain payload flattens to a
@@ -109,7 +106,10 @@ export default {
     // `describeSubmitError` and `remoteErrorMessage` resolve the wording from
     // the status.
     //
-    // Each of those four statuses also forwards a well-formed `code`, the stable
+    // A 400 or 409 also forwards the `origins` a request has to approve, so the
+    // page can name them when it asks.
+    //
+    // Every forwarded status also forwards a well-formed `code`, the stable
     // machine code a ProblemDetails carries as an extension, as `body.code`, so
     // the page can pick its own translated sentence for a status that has
     // several causes. On 404 and 429 it is the only thing taken from the body:
@@ -138,9 +138,11 @@ export default {
       `    const code = parseCode(e?.code) ?? b?.code;\n` +
       `    const coded = code ? { code } : {};\n` +
       `    const fields = parseFieldErrors(errors);\n` +
+      `    const origins = parseOrigins(e?.origins) ?? b?.origins;\n` +
       `    if (status === 429) throw error(429, 'Too many requests', coded);\n` +
       `    if (status === 404) throw error(404, 'Not found', coded);\n` +
-      `    if (status === 400 || status === 409) throw error(status, message ?? 'Request rejected', { ...(issues ? { issues } : {}), ...(fields ? { fields } : {}), ...coded });\n` +
+      `    if (status === 400 || status === 409) throw error(status, message ?? 'Request rejected', { ...(issues ? { issues } : {}), ...(fields ? { fields } : {}), ...(origins ? { origins } : {}), ...coded });\n` +
+      `    if (status >= 400 && status < 500) throw error(status, message ?? \`Request failed (\${status})\`, coded);\n` +
       `    ${logError};\n` +
       `    throw error(500, message ?? 'Failed to ${functionName}')`,
   },

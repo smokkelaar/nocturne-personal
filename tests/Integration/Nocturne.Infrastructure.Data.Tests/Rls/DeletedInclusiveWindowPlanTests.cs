@@ -17,8 +17,7 @@ namespace Nocturne.Infrastructure.Data.Tests.Rls;
 /// older than four others, so walking the instance-wide timestamp index would pass their rows first.
 /// </summary>
 [Trait("Category", "Integration")]
-[Collection("RLS completeness")]
-public class DeletedInclusiveWindowPlanTests(RlsCompletenessFixture fx)
+public class DeletedInclusiveWindowPlanTests() : MigratedDatabase("deleted_window_plan")
 {
     private const int Rows = 20_000;
     private const int Limit = 100;
@@ -51,19 +50,16 @@ public class DeletedInclusiveWindowPlanTests(RlsCompletenessFixture fx)
         const string table = "uploader_snapshots";
         var values = string.Format(Values, "{0}", "");
         for (var i = 0; i < OtherTenants; i++)
-            await PlanTestSupport.SeedAsync(fx, Guid.NewGuid(), table, string.Format(Columns, ""), string.Format(values, "interval '0 days'"), Rows);
+            await PlanTestSupport.SeedAsync(this, Guid.NewGuid(), table, string.Format(Columns, ""), string.Format(values, "interval '0 days'"), Rows);
 
         var tenant = Guid.NewGuid();
-        await PlanTestSupport.SeedAsync(fx, tenant, table, string.Format(Columns, ""), string.Format(values, "interval '30 days'"), Rows);
+        await PlanTestSupport.SeedAsync(this, tenant, table, string.Format(Columns, ""), string.Format(values, "interval '30 days'"), Rows);
 
-        await using var conn = await fx.OpenAppConnectionAsync();
+        await using var conn = await OpenAppConnectionAsync();
         await conn.PinTenantAsync(tenant);
 
         var capture = new QueryPlans.LastReaderCapture();
-        await using var ctx = new NocturneDbContext(new DbContextOptionsBuilder<NocturneDbContext>()
-            .UseNpgsql(conn)
-            .AddInterceptors(capture)
-            .Options) { TenantId = tenant };
+        await using var ctx = TestContexts.ContextOver(conn, tenant, capture);
 
         var statuses = await new DeviceStatusGroupRepository(
                 new TestNocturneDbContextFactory(ctx), NullLogger<DeviceStatusGroupRepository>.Instance)
@@ -93,13 +89,13 @@ public class DeletedInclusiveWindowPlanTests(RlsCompletenessFixture fx)
             "'Active', 'User', 'Default', 100, 0, false, ",
             "ix_profile_activations_tenant_start_timestamp",
             factory => read(new ProfileActivationRepository(
-                factory, new Mock<IAuditContext>().Object, NullLogger<ProfileActivationRepository>.Instance)),
+                factory, new TestAuditActor(), NullLogger<ProfileActivationRepository>.Instance)),
             "gen_random_uuid(), @tid, now() - {0} - make_interval(mins => g), {1}'l-' || g, CASE WHEN g % 25 = 0 THEN now() END, now(), now()");
 
     private static async Task<List<bool>> DeletedFlagsOfWindowAsync(string table, TestNocturneDbContextFactory factory)
     {
         var linker = new Mock<IDuplicateLinker>().Object;
-        var audit = new Mock<IAuditContext>().Object;
+        var audit = new TestAuditActor();
         return table switch
         {
             "bg_checks" => [.. (await new BGCheckRepository(factory, linker, audit, NullLogger<BGCheckRepository>.Instance)
@@ -112,7 +108,7 @@ public class DeletedInclusiveWindowPlanTests(RlsCompletenessFixture fx)
                 .GetIncludingDeletedAsync(null, null, source: null, Limit, descending: true)).Select(r => r.Deleted)],
             "calibrations" => [.. (await new CalibrationRepository(factory, audit, NullLogger<CalibrationRepository>.Instance)
                 .GetIncludingDeletedAsync(null, null, source: null, Limit, descending: true)).Select(r => r.Deleted)],
-            "sensor_glucose" => [.. (await new SensorGlucoseRepository(factory, linker, audit, NullLogger<SensorGlucoseRepository>.Instance)
+            "sensor_glucose" => [.. (await new SensorGlucoseRepository(factory, linker, audit, NullLogger<SensorGlucoseRepository>.Instance, TimeProvider.System)
                 .GetForEntriesIncludingDeletedAsync(
                     null, null, source: null, Limit, offset: 0, descending: true, orderByValue: false, GlucoseStreams.Canonical))
                 .Select(r => r.Deleted)],
@@ -126,23 +122,21 @@ public class DeletedInclusiveWindowPlanTests(RlsCompletenessFixture fx)
         Func<TestNocturneDbContextFactory, Task> read, string valuesTemplate = Values)
     {
         for (var i = 0; i < OtherTenants; i++)
-            await PlanTestSupport.SeedAsync(fx, Guid.NewGuid(), table, columns, string.Format(valuesTemplate, "interval '0 days'", values), Rows);
+            await PlanTestSupport.SeedAsync(this, Guid.NewGuid(), table, columns, string.Format(valuesTemplate, "interval '0 days'", values), Rows);
 
         var tenant = Guid.NewGuid();
-        await PlanTestSupport.SeedAsync(fx, tenant, table, columns, string.Format(valuesTemplate, "interval '30 days'", values), Rows);
+        await PlanTestSupport.SeedAsync(this, tenant, table, columns, string.Format(valuesTemplate, "interval '30 days'", values), Rows);
 
-        await using var conn = await fx.OpenAppConnectionAsync();
+        await using var conn = await OpenAppConnectionAsync();
         await conn.PinTenantAsync(tenant);
 
         var capture = new QueryPlans.LastReaderCapture();
-        await using var ctx = new NocturneDbContext(new DbContextOptionsBuilder<NocturneDbContext>()
-            .UseNpgsql(conn)
-            .AddInterceptors(capture)
-            .Options) { TenantId = tenant };
+        await using var ctx = TestContexts.ContextOver(conn, tenant, capture);
 
         await read(new TestNocturneDbContextFactory(ctx));
 
-        var plan = await QueryPlans.ExplainAsync(conn, capture.Command!);
+        // A legacy entries read serves duplicate groups after the window read, which reads the links.
+        var plan = await QueryPlans.ExplainAsync(conn, capture.Commands.Last(c => c.CommandText.Contains($"FROM {table} ")));
         plan.Descendants("Node Type").Should().NotContain("Seq Scan", plan.ToString());
         plan.Descendants("Index Name").Should().Equal(
             [index], $"the tenant's rows are read off the tenant-led index, not past every tenant's; plan: {plan}");

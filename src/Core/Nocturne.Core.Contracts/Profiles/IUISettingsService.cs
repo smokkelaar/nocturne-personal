@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Nocturne.Core.Models;
 using Nocturne.Core.Models.Configuration;
 
 namespace Nocturne.Core.Contracts.Profiles;
@@ -11,10 +12,11 @@ public interface IUISettingsService
 {
     /// <summary>
     /// Gets the complete UI settings configuration for the user. A tenant that has saved nothing
-    /// reads back a configuration of defaults, so null means the read itself failed.
+    /// reads back a configuration of defaults. A read that fails throws, so defaults never stand for settings
+    /// the tenant saved.
     /// </summary>
-    /// <returns>The UI settings configuration, or null if it could not be read</returns>
-    Task<UISettingsConfiguration?> GetSettingsAsync(CancellationToken cancellationToken = default);
+    /// <returns>The UI settings configuration</returns>
+    Task<UISettingsConfiguration> GetSettingsAsync(CancellationToken cancellationToken = default);
 
     /// <returns>The saved settings</returns>
     Task<UISettingsConfiguration> SaveSettingsAsync(
@@ -23,9 +25,10 @@ public interface IUISettingsService
     );
 
     /// <summary>
-    /// Gets a specific section of the UI settings.
+    /// Gets the section <paramref name="sectionName"/> of the UI settings, such as "notifications" or "devices",
+    /// reading only its own column. A read that fails throws.
     /// </summary>
-    /// <param name="sectionName">The section name (e.g., "notifications", "devices")</param>
+    /// <returns>The section, or null when <paramref name="sectionName"/> names none or <typeparamref name="T"/> is not its type</returns>
     Task<T?> GetSectionAsync<T>(string sectionName, CancellationToken cancellationToken = default)
         where T : class;
 
@@ -36,9 +39,12 @@ public interface IUISettingsService
     /// </summary>
     /// <param name="sectionName">A <see cref="UISettingsSections"/> name.</param>
     /// <param name="patch">A JSON object.</param>
+    /// <param name="cancellationToken">Stops the patch.</param>
     /// <returns>The section as stored after the patch</returns>
     /// <exception cref="ArgumentException">
-    /// <paramref name="sectionName"/> names no section, <typeparamref name="T"/> is not its type,
+    /// <paramref name="sectionName"/> names no section, or <typeparamref name="T"/> is not its type.
+    /// </exception>
+    /// <exception cref="InputRefusedException">
     /// <paramref name="patch"/> is not an object, or it names a key that is not the JSON name of a
     /// property of the section (at any depth, exact case) or gives a property a value of the wrong type.
     /// </exception>
@@ -51,27 +57,20 @@ public interface IUISettingsService
         where T : class;
 
     /// <summary>
-    /// The section as <see cref="PatchSectionAsync{T}"/> would return it with <paramref name="patch"/>
-    /// merged over <paramref name="current"/>. Nothing is read or stored.
+    /// The section as <see cref="PatchSectionAsync{T}"/> would return it with <paramref name="patch"/> merged over
+    /// <paramref name="current"/>, or over the defaults of the section when it is null. Nothing is read or stored.
     /// </summary>
-    /// <param name="current">The section to patch, or null for the section's defaults.</param>
     /// <exception cref="ArgumentException">As <see cref="PatchSectionAsync{T}"/>.</exception>
+    /// <exception cref="InputRefusedException">As <see cref="PatchSectionAsync{T}"/>.</exception>
     T PreviewPatch<T>(string sectionName, T? current, JsonElement patch)
         where T : class;
 
     /// <summary>
-    /// Gets the notification settings including alarm configuration.
-    /// </summary>
-    Task<NotificationSettings> GetNotificationSettingsAsync(
-        CancellationToken cancellationToken = default
-    );
-
-    /// <summary>
     /// Gets just the alarm configuration from notification settings. A tenant that has never saved
-    /// one reads back an empty configuration, so null means the read itself failed.
+    /// one reads back an empty configuration. A read that fails throws.
     /// </summary>
-    /// <returns>The alarm configuration, or null if it could not be read</returns>
-    Task<UserAlarmConfiguration?> GetAlarmConfigurationAsync(
+    /// <returns>The alarm configuration</returns>
+    Task<UserAlarmConfiguration> GetAlarmConfigurationAsync(
         CancellationToken cancellationToken = default
     );
 
@@ -103,4 +102,23 @@ public interface IUISettingsService
         string profileId,
         CancellationToken cancellationToken = default
     );
+
+    /// <summary>
+    /// The tracker step still owed to a write that turned sensor change detection on, or null when
+    /// none is owed. A write of the data quality section that turns detection on leaves a new one, in
+    /// the transaction that saves it. The rule that settles it is on
+    /// <see cref="Devices.ISensorSessionInferenceService.ApplyDetectionSettingAsync"/>.
+    /// </summary>
+    Task<Guid?> GetPendingSensorDetectionStepAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Settles the owed step <paramref name="step"/>, in one statement that leaves a newer one owed.
+    /// </summary>
+    Task ClearPendingSensorDetectionStepAsync(Guid step, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Leaves a new step owed when sensor change detection reads on, read and written under the lock
+    /// that serialises the tenant's settings writes.
+    /// </summary>
+    Task PendSensorDetectionStepIfOnAsync(CancellationToken cancellationToken = default);
 }

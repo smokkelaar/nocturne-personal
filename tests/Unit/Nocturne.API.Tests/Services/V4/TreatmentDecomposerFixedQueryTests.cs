@@ -47,19 +47,38 @@ public class TreatmentDecomposerFixedQueryTests : IDisposable
     public static TheoryData<string> Kinds() =>
     [
         "Bolus Wizard", "Meal Bolus", "Carb Correction", "BG Check", "Note", "Temp Basal", "Percent Temp Basal",
-        "Profile Switch", "Temporary Override", "Temporary Target", "Pump Suspend", "Site Change", "Mixed",
+        "Profile Switch", "Temporary Override", "Temporary Target", "Pump Suspend", "Site Change", "Client Id", "Mixed",
     ];
 
     [Theory]
     [MemberData(nameof(Kinds))]
     public async Task ABatchOfFiftyCostsWhatABatchOfOneCosts(string kind)
     {
-        var one = await CallsAsync(Batch(kind, kind == "Mixed" ? Mix.Length : 1));
+        var one = await CallsAsync(Batch(kind, Smallest(kind)));
         var fifty = await CallsAsync(Batch(kind, 50));
 
         fifty.Should().Be(one, $"a batch of {kind} treatments reads and writes each store a fixed number of times");
         one.Should().BeGreaterThan(0);
     }
+
+    /// <summary>What a pull left out is read only for a batch that deletes a row.</summary>
+    [Theory]
+    [InlineData("Meal Bolus")]
+    [InlineData("Note")]
+    public async Task Control_ABatchThatDeletesNothingCostsTheSameWithTreatmentsLeftOut(string kind)
+    {
+        var alone = await CallsAsync(Batch(kind, 1));
+
+        using (LeftOutTreatments.Open(
+                   [Treatment("Meal Bolus", 1)], [Treatment("Meal Bolus", 2)], [Treatment("Temporary Target", 3)]))
+            (await CallsAsync(Batch(kind, 1))).Should().Be(alone);
+    }
+
+    /// <summary>
+    /// The size from which a batch of the kind makes every call it can. Two suspends, with the resume between them, ask
+    /// once which of their spans a person deleted; one alone does not.
+    /// </summary>
+    private static int Smallest(string kind) => kind switch { "Mixed" => Mix.Length, "Pump Suspend" => 3, _ => 1 };
 
     /// <summary>The kinds a mixed batch carries, one of each in its smallest batch.</summary>
     private static readonly string[] Mix = ["Bolus Wizard", "Temp Basal", "Profile Switch", "Temporary Override", "Note", "Pump Suspend"];
@@ -118,6 +137,10 @@ public class TreatmentDecomposerFixedQueryTests : IDisposable
             case "Site Change":
                 treatment.EventType = "Site Change";
                 break;
+            case "Client Id":
+                (treatment.Id, treatment.EventType, treatment.Carbs) = (null, "Carb Correction", 20);
+                treatment.AdditionalProperties = new() { [TreatmentClientId.Field] = $"client-{i}" };
+                break;
         }
 
         return treatment;
@@ -160,11 +183,21 @@ public class TreatmentDecomposerFixedQueryTests : IDisposable
         return record;
     }
 
+    private Mock<IDecomposedTreatmentKeys> Keys()
+    {
+        var keys = Double<IDecomposedTreatmentKeys>();
+        keys.Setup(k => k.GetHeldClientIdsAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        keys.Setup(k => k.GetStoredGroupRowsAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<StoredGroupRow>?)null);
+        return keys;
+    }
+
     private TreatmentDecomposer Decomposer()
     {
         var activations = Table<IProfileActivationRepository, V4Models.ProfileActivation>();
         activations.Setup(r => r.GetHeldLegacyIdsAsync(It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new HashSet<string>());
+            .ReturnsAsync(HeldLegacyIds.None);
         activations.Setup(r => r.GetOverlappingAsync(It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
         activations.Setup(r => r.GetStartingAfterAsync(It.IsAny<DateTime>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
@@ -173,15 +206,15 @@ public class TreatmentDecomposerFixedQueryTests : IDisposable
             .ReturnsAsync([]);
 
         var spans = Double<IStateSpanService>();
-        spans.Setup(s => s.GetStateSpansAroundAsync(
+        spans.Setup(s => s.GetStateSpansAroundPastClampAsync(
                 It.IsAny<StateSpanCategory>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(),
                 It.IsAny<IReadOnlyCollection<string?>>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
-        spans.Setup(s => s.UpsertStateSpansAsync(It.IsAny<IReadOnlyList<StateSpan>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((IReadOnlyList<StateSpan> written, CancellationToken _) =>
+        spans.Setup(s => s.UpsertStateSpansAsync(It.IsAny<IReadOnlyList<StateSpan>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<StateSpan> written, WriteOrigin _, CancellationToken _) =>
                 [.. written.Select(s => new StateSpanUpsert(s, UpsertOutcome.Created))]);
-        spans.Setup(s => s.UpdateStateSpansAsync(It.IsAny<IReadOnlyList<StateSpan>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((IReadOnlyList<StateSpan> written, CancellationToken _) => [.. written]);
+        spans.Setup(s => s.UpdateStateSpansAsync(It.IsAny<IReadOnlyList<StateSpan>>(), It.IsAny<WriteOrigin>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<StateSpan> written, WriteOrigin _, CancellationToken _) => [.. written]);
 
         var devices = Double<IDeviceService>();
         devices.Setup(s => s.ResolveManyAsync(It.IsAny<IReadOnlyList<DeviceSighting>>(), It.IsAny<CancellationToken>()))
@@ -199,19 +232,24 @@ public class TreatmentDecomposerFixedQueryTests : IDisposable
         var basal = Double<IBasalRateResolver>();
         basal.Setup(r => r.FindBasalRatesAsync(It.IsAny<IReadOnlyList<long>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((IReadOnlyList<long> times, CancellationToken _) => [.. times.Select(_ => (double?)1.0)]);
+        var deviceEvents = Table<IDeviceEventRepository, V4Models.DeviceEvent>();
+        deviceEvents.Setup(r => r.GetKeyedTimelineAsync(
+                It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<IReadOnlyCollection<DeviceEventType>>(),
+                It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
         var carbs = Table<ICarbIntakeRepository, V4Models.CarbIntake>();
-        carbs.Setup(r => r.GetByCorrelationIdsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
+        carbs.Setup(r => r.GetGroupCarbsAsync(It.IsAny<IEnumerable<Guid>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
 
         return TreatmentDecomposerDoubles.Build(
             new CountingContexts(new TestNocturneDbContextFactory(_context), () => _contextOpens++),
-            keys: Double<IDecomposedTreatmentKeys>().Object,
+            keys: Keys().Object,
             bolus: Table<IBolusRepository, V4Models.Bolus>().Object,
             tempBasal: Table<ITempBasalRepository, V4Models.TempBasal>().Object,
             carbIntake: carbs.Object,
             bgCheck: Table<IBGCheckRepository, V4Models.BGCheck>().Object,
             note: Table<INoteRepository, V4Models.Note>().Object,
-            deviceEvent: Table<IDeviceEventRepository, V4Models.DeviceEvent>().Object,
+            deviceEvent: deviceEvents.Object,
             bolusCalculation: Table<IBolusCalculationRepository, V4Models.BolusCalculation>().Object,
             stateSpans: spans.Object,
             profileActivations: activations.Object,

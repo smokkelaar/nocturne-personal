@@ -13,9 +13,6 @@ public interface ICompressionLowRepository
     /// <summary>
     /// Get <see cref="CompressionLowSuggestion"/> records with optional filtering.
     /// </summary>
-    /// <param name="status">Optional <see cref="CompressionLowStatus"/> filter.</param>
-    /// <param name="nightOf">Optional night date filter.</param>
-    /// <returns>Matching suggestions.</returns>
     Task<IEnumerable<CompressionLowSuggestion>> GetSuggestionsAsync(
         CompressionLowStatus? status = null,
         DateOnly? nightOf = null,
@@ -24,7 +21,6 @@ public interface ICompressionLowRepository
     /// <summary>
     /// Get a single <see cref="CompressionLowSuggestion"/> by ID.
     /// </summary>
-    /// <param name="id">Suggestion ID.</param>
     /// <returns>The suggestion if found; <c>null</c> otherwise.</returns>
     Task<CompressionLowSuggestion?> GetByIdAsync(
         Guid id,
@@ -48,19 +44,30 @@ public interface ICompressionLowRepository
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Update an existing <see cref="CompressionLowSuggestion"/>.
+    /// Stores the status, review time and span of a reviewed <see cref="CompressionLowSuggestion"/>, in one
+    /// statement conditioned on the stored one still being pending, so of two reviews at once one is stored.
     /// </summary>
-    /// <param name="suggestion">Suggestion with updated fields.</param>
-    /// <returns>The updated suggestion, or <c>null</c> if not found.</returns>
-    Task<CompressionLowSuggestion?> UpdateAsync(
+    /// <returns><c>false</c> when there is no such suggestion or it is no longer pending.</returns>
+    Task<bool> TryReviewAsync(
         CompressionLowSuggestion suggestion,
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Stores the status, review time and span of an accepted <see cref="CompressionLowSuggestion"/> that names no
+    /// span yet, for the caller whose review <see cref="TryReviewAsync"/> stored: the span it made since, or the
+    /// suggestion back as pending when it could make none.
+    /// </summary>
+    /// <returns><c>false</c> when there is no such suggestion any more.</returns>
+    Task<bool> CompleteAcceptanceAsync(
+        CompressionLowSuggestion suggestion,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Stores where a <see cref="CompressionLowSuggestion"/> came from.</summary>
+    Task SetDataSourceAsync(Guid id, string dataSource, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Count pending suggestions for a specific night.
     /// </summary>
-    /// <param name="nightOf">The night date to count suggestions for.</param>
-    /// <returns>Number of pending suggestions.</returns>
     Task<int> CountPendingForNightAsync(
         DateOnly nightOf,
         CancellationToken cancellationToken = default);
@@ -84,7 +91,6 @@ public interface ICompressionLowRepository
     /// <summary>
     /// Delete a <see cref="CompressionLowSuggestion"/> by ID.
     /// </summary>
-    /// <param name="id">Suggestion ID to delete.</param>
     /// <returns><c>true</c> if deleted; <c>false</c> if not found.</returns>
     Task<bool> DeleteAsync(
         Guid id,

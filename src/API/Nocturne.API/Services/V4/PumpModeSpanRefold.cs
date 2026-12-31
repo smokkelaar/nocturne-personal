@@ -2,6 +2,7 @@ using Nocturne.Core.Contracts.DeviceStatuses;
 using Nocturne.Core.Contracts.Jobs;
 using Nocturne.Core.Contracts.Repositories;
 using Nocturne.Core.Contracts.Treatments;
+using Nocturne.Core.Contracts.V4;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
 
@@ -13,7 +14,7 @@ namespace Nocturne.API.Services.V4;
 /// such record is folded again in the uploads the server stored them in
 /// (<see cref="IDeviceStatusService.ReplayPumpModesAsync"/>, <see cref="ITreatmentService.ReplayPumpSuspensionsAsync"/>).
 /// The spans then are what the folds make of the records, with what no fold makes carried over from the
-/// rows they replace (<see cref="IStateSpanRepository.CarryPumpModeSpansAsync"/>,
+/// rows they replace (<see cref="IStateSpanRepository.WriteRefoldedPumpModeSpansAsync"/>,
 /// <see cref="IStateSpanRepository.KeepPumpModeSpanEndsAsync"/>). A rebuilt span is a new row, with a new id.
 /// </summary>
 /// <remarks>
@@ -23,17 +24,24 @@ namespace Nocturne.API.Services.V4;
 /// (<see cref="IStateSpanRepository.GetPumpModeWindowStartAsync"/>) and no span in it was opened by a
 /// record dated before it (<see cref="IDeviceStatusService.PumpSuspensionWindowStartAsync"/>).</para>
 /// <para>One run resets the window, each run after folds the next uploads holding a page of records, and
-/// the last keeps the ends of the rows replaced. The cursor holds the window's start in whole minutes since
+/// the last carries what an upload that arrived meanwhile left uncarried
+/// (<see cref="IStateSpanRepository.CarryPumpModeSpansFromAsync"/>) and keeps the ends of the rows replaced. The cursor holds the window's start in whole minutes since
 /// the Unix epoch (<see cref="JobCursor.Page"/>) and when the server stored the last upload folded
 /// (<see cref="JobCursor.At"/>): unset until the reset, and <see cref="ResetDone"/> after it. A run that
 /// throws, is cancelled or loses its lease is run again from the same cursor, so the uploads it folded are
-/// folded again, which writes nothing new. The reset is a run of its own so that a fold that fails is never
-/// followed by a second reset: that would delete the rows the failed fold wrote, and the user's edits are
-/// carried from the latest rows deleted.</para>
+/// folded again, which writes nothing new: what a fold ends, opens and carries is one transaction. The reset
+/// is a run of its own so that a fold that fails is never followed by a second reset: that would delete the
+/// rows the failed fold wrote, with what a person changed on them.</para>
 /// <para>An upload of pump snapshots none of the folds can open or end a span for
 /// (<see cref="IDeviceStatusService.GetPumpModeTransitionsAsync"/>) is not folded again: most snapshots
-/// repeat the state of the one before, and until the last fold the window has no current pump mode.</para>
-/// <para>A span that no stored record ends, such as a suspension whose resume was deleted, keeps the end its
+/// repeat the state of the one before, and until the last fold the window has no current pump mode. One that holds
+/// a delivering snapshot is folded all the same while a suspension a snapshot opened is open, since it can end that
+/// one (<see cref="PumpSuspensionFold.EndContradictedAsync"/>). One it ends keeps the end its replaced row had when that
+/// is sooner, so a person's correction stays. Two differences from the live fold are left. A late upload that repeats
+/// the state before it makes the live fold fold the stored snapshot after it again, which can open or end a span. The
+/// rebuild leaves that upload out, so it can lack that span or that end. And an end a person set past the one the
+/// delivering snapshots give is not kept.</para>
+/// <para>A span that no stored record ends, such as one whose end a person set, keeps the end its
 /// replaced row had, even one the store gave it at the start of a span dated ahead: the folds cannot tell
 /// that end from one a user set. After a correction of the clocks the spans start at, that end moves as the
 /// span's start moved.</para>
@@ -55,6 +63,9 @@ internal static class PumpModeSpanRefold
     /// due first: uncapped, tenants mid-rebuild would hold every slot the connectors and the alert sweep need.
     /// </summary>
     public const int MaxConcurrency = 2;
+
+    /// <summary>The most records a run of <see cref="RunAsync"/> folds again, unless a job sets fewer.</summary>
+    public const int InputsPerRun = 10_000;
 
     /// <summary>
     /// Moves <paramref name="start"/> back until no span before it reaches into the window and no span in it
@@ -79,14 +90,44 @@ internal static class PumpModeSpanRefold
 
     public static int WholeMinutes(DateTime at) => (int)((at - DateTime.UnixEpoch).Ticks / TimeSpan.TicksPerMinute);
 
+    /// <summary>How long a run that <see cref="WaitForAsync"/> holds back waits.</summary>
+    public static readonly TimeSpan PendingRecheck = TimeSpan.FromMinutes(15);
+
+    /// <summary>
+    /// What the first run of a rebuild returns while any of <paramref name="jobs"/>, which rebuild the spans too,
+    /// is still to run for the tenant; null when none is.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="ConcurrencyGroup"/> caps runs per process, not per tenant, and the runs of two rebuilds of one
+    /// tenant can interleave: one's reset between the other's reset and folds deletes the rows those folds wrote,
+    /// and the user's edits are then carried from those rows. Each rebuild finishes once and is never due again,
+    /// so one that waits for the others runs alone once it starts. No rebuild may wait for one that waits for it.
+    /// </remarks>
+    public static async Task<JobOutcome?> WaitForAsync(
+        JobRun run, IReadOnlyList<string> jobs, ILogger logger, CancellationToken ct)
+    {
+        foreach (var job in jobs)
+        {
+            if (!await run.Services.GetRequiredService<IJobLedger>().IsPendingAsync(job, run.RequiredTenant.TenantId, ct))
+                continue;
+
+            logger.LogWarning(
+                "Pump-mode spans for tenant {TenantId} wait for {Job} to finish; checking again in {Recheck}",
+                run.RequiredTenant.TenantId, job, PendingRecheck);
+            return JobOutcome.Resume(null, run.StartedAt + PendingRecheck);
+        }
+
+        return null;
+    }
+
     /// <summary>
     /// One run of the rebuild of the window starting at <paramref name="startMinute"/>: the reset when
     /// <paramref name="at"/> is unset, else the fold of the uploads stored after it.
     /// </summary>
-    /// <param name="moveEndsWithStarts">
-    /// What <see cref="IStateSpanRepository.KeepPumpModeSpanEndsAsync"/> is given: true for a rebuild after the
-    /// clocks the spans start at were corrected.
-    /// </param>
+    /// <remarks>
+    /// <paramref name="moveEndsWithStarts"/> is what <see cref="IStateSpanRepository.KeepPumpModeSpanEndsAsync"/> is given:
+    /// true for a rebuild after the clocks the spans start at were corrected.
+    /// </remarks>
     public static async Task<JobOutcome> RunAsync(
         JobRun run, int startMinute, DateTimeOffset? at, PumpFoldSpans spans, bool moveEndsWithStarts, int inputsPerRun,
         ILogger logger, CancellationToken ct)
@@ -102,7 +143,7 @@ internal static class PumpModeSpanRefold
                 && (await treatments.GetPumpSuspensionInputsAsync(from, null, 1, ct)).Count == 0)
                 return JobOutcome.Done;
 
-            await store.ResetPumpModeSpansAsync(from, spans, ct);
+            await store.ResetPumpModeSpansAsync(from, WriteOrigin.Backfill, spans, ct);
             return JobOutcome.Resume(new JobCursor(At: ResetDone, Page: startMinute), run.StartedAt);
         }
 
@@ -126,28 +167,44 @@ internal static class PumpModeSpanRefold
             ? await statuses.GetPumpModeTransitionsAsync(from, storedAfter, StoredAt(inputs[^1]), ct)
             : new HashSet<Guid>();
         var folded = 0;
+        bool? suspended = null;
         foreach (var upload in Uploads(inputs))
         {
             if (upload[0].Status && !upload.Any(i => transitions.Contains(i.Record.Id)))
-                continue;
+            {
+                if (!upload.Any(i => i.Record.Delivering))
+                    continue;
+                suspended ??= await HoldsOpenStatusSuspensionAsync(store, from, ct);
+                if (suspended is false)
+                    continue;
+            }
+
+            suspended = null;
 
             List<Guid> ids = [.. upload.Select(i => i.Record.Id)];
-            var opened = upload[0].Status
-                ? await statuses.ReplayPumpModesAsync(ids, ct)
-                : await treatments.ReplayPumpSuspensionsAsync(ids, ct);
-            await store.CarryPumpModeSpansAsync(Carried(upload, opened, spans), spans, ct);
+            if (upload[0].Status)
+                await statuses.ReplayPumpModesAsync(ids, WriteOrigin.Backfill, moveEndsWithStarts, spans, ct);
+            else
+                await treatments.ReplayPumpSuspensionsAsync(ids, WriteOrigin.Backfill, ct);
+            await store.CarryPumpModeSpansAsync(OwnKeys(upload, spans), WriteOrigin.Backfill, spans, ct);
             folded += upload.Count;
         }
 
         logger.LogInformation(
             "Folded {Folded} of {Count} pump-mode record(s) again from {From} for tenant {TenantId}",
-            folded, inputs.Count, from, run.Tenant!.TenantId);
+            folded, inputs.Count, from, run.RequiredTenant.TenantId);
         if (more)
             return JobOutcome.Resume(new JobCursor(At: new DateTimeOffset(StoredAt(inputs[^1])), Page: startMinute), run.StartedAt);
 
-        await store.KeepPumpModeSpanEndsAsync(from, spans, moveEndsWithStarts, ct);
+        await store.CarryPumpModeSpansFromAsync(from, WriteOrigin.Backfill, spans, ct);
+        await store.KeepPumpModeSpanEndsAsync(from, WriteOrigin.Backfill, spans, moveEndsWithStarts, ct);
         return JobOutcome.Done;
     }
+
+    private static async Task<bool> HoldsOpenStatusSuspensionAsync(IStateSpanRepository store, DateTime from, CancellationToken ct) =>
+        (await store.GetStateSpansAroundAsync(StateSpanCategory.PumpMode, from, from, [], 0, ct)).Any(s =>
+            s.EndTimestamp is null && PumpModeLines.IsSuspension(s.State)
+            && PumpSuspensionSpanKeys.IsOfStatus(s));
 
     private static DateTime AtMinute(DateTime at) => new(at.Ticks - at.Ticks % TimeSpan.TicksPerMinute, DateTimeKind.Utc);
 
@@ -176,27 +233,22 @@ internal static class PumpModeSpanRefold
     }
 
     /// <summary>
-    /// The keys of the spans the fold of <paramref name="upload"/> opened, and of every span it can open,
-    /// with its arrival. A run stopped part-way, by a failure, a cancellation or a lost lease, may have folded
-    /// the upload and not carried it, and folding it again opens nothing; carrying a span again writes nothing.
+    /// The keys of every span the records of <paramref name="upload"/> can open, with its arrival. The fold carries the
+    /// spans it opens itself. One an upload that arrived since the reset opened is stored when the rebuild comes to
+    /// its record, which then opens nothing, and its replaced row is still to be carried, before the uploads after it
+    /// are folded against its arrival.
     /// </summary>
-    private static Dictionary<string, DateTime> Carried(
-        List<Input> upload, IReadOnlyDictionary<string, DateTime> opened, PumpFoldSpans spans)
-    {
-        var carried = upload.SelectMany(i => KeysOf(i, spans).Select(key => (Key: key, i.Record.ArrivedAt)))
+    private static Dictionary<string, DateTime> OwnKeys(List<Input> upload, PumpFoldSpans spans) =>
+        upload.SelectMany(i => KeysOf(i, spans).Select(key => (Key: key, i.Record.ArrivedAt)))
             .DistinctBy(k => k.Key)
             .ToDictionary(k => k.Key, k => k.ArrivedAt, StringComparer.Ordinal);
-        foreach (var (key, arrived) in opened)
-            carried[key] = arrived;
-        return carried;
-    }
 
     private static IEnumerable<string> KeysOf(Input input, PumpFoldSpans spans)
     {
         if (!input.Status)
         {
             if (input.Record.LegacyId is { } legacyId)
-                yield return PumpSuspensionSpanKeys.OfTreatment(legacyId);
+                yield return PumpSuspensionSpanKeys.OfDeviceEvent(legacyId);
             yield break;
         }
 

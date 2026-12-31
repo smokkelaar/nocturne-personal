@@ -10,6 +10,7 @@ using Nocturne.Connectors.Nightscout.Configurations;
 using Nocturne.Connectors.Nightscout.Services.WriteBack;
 using Nocturne.Connectors.Nightscout.Tests.TestSupport;
 using Nocturne.Core.Constants;
+using Nocturne.Core.Contracts.Multitenancy;
 using Nocturne.Core.Contracts.Treatments;
 using Nocturne.Core.Models;
 using Xunit;
@@ -46,7 +47,8 @@ public class TreatmentWriteBackDeleteTests
             new HttpClient(upstream) { BaseAddress = new Uri(_config.Url) },
             loader.Object,
             _breaker,
-            Mock.Of<IWriteBackSentRecords>(),
+            Mock.Of<ITenantAccessor>(),
+            SentRecords.None,
             NullLogger<NightscoutTreatmentWriteBackSink>.Instance);
     }
 
@@ -80,7 +82,7 @@ public class TreatmentWriteBackDeleteTests
         await sink.OnCreatedAsync([Meal()]);
         upstream.Documents.Should().HaveCount(2);
 
-        await sink.DeleteUpstreamAsync(Meal(), [Key]);
+        await sink.DeleteUpstreamAsync(Meal(), [new(Key, IsNocturnes: true)]);
 
         upstream.Documents.Should().ContainSingle().Which["identifier"]!.GetValue<string>().Should().Be("someone-else");
     }
@@ -95,7 +97,7 @@ public class TreatmentWriteBackDeleteTests
         await sink.OnCreatedAsync([Meal(preBolus: 15)]);
         upstream.Documents.Should().HaveCount(2);
 
-        await sink.DeleteUpstreamAsync(Meal(preBolus: 15), [Key]);
+        await sink.DeleteUpstreamAsync(Meal(preBolus: 15), [new(Key, IsNocturnes: true)]);
 
         upstream.Documents.Should().BeEmpty();
     }
@@ -111,7 +113,7 @@ public class TreatmentWriteBackDeleteTests
             """)!.AsArray());
         upstream.Documents.Should().HaveCount(2);
 
-        await Sink(upstream).DeleteUpstreamAsync(Meal(preBolus: 15), [Key]);
+        await Sink(upstream).DeleteUpstreamAsync(Meal(preBolus: 15), [new(Key, IsNocturnes: true)]);
 
         upstream.Documents.Should().BeEmpty();
     }
@@ -126,19 +128,29 @@ public class TreatmentWriteBackDeleteTests
             [{"_id":"{{UploaderId}}","identifier":"{{UploaderId}}","eventType":"Meal Bolus","created_at":"{{BolusTime}}","carbs":30,"insulin":2,"enteredBy":"uploader"}]
             """)!.AsArray());
 
-        await Sink(upstream).DeleteUpstreamAsync(Meal(UploaderId), [UploaderId]);
+        await Sink(upstream).DeleteUpstreamAsync(Meal(UploaderId), [new(UploaderId, IsNocturnes: true)]);
 
         upstream.Documents.Should().ContainSingle();
     }
 
-    [Fact]
-    public async Task A_treatment_the_connector_pulled_sends_nothing()
+    /// <summary>The document of a record that was pulled or imported, once an edit was written onto it, has only its own ids.</summary>
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(false, "other-app-7")]
+    [InlineData(true, null)]
+    [InlineData(true, "other-app-7")]
+    public async Task The_original_of_a_pulled_treatment_an_edit_was_written_onto_is_removed_by_its_id(bool v15_0_8, string? identifier)
     {
-        var upstream = new RecordingHttpMessageHandler();
+        var upstream = new PreBolusSplittingNightscout(v15_0_8);
+        var original = Unrelated();
+        original["_id"] = Key;
+        original["identifier"] = identifier;
+        upstream.Documents.Add(original);
+        upstream.Documents.Add(Unrelated());
 
-        await Sink(upstream).DeleteUpstreamAsync(Meal(dataSource: DataSources.NightscoutConnector), [Key]);
+        await Sink(upstream).DeleteUpstreamAsync(Meal(dataSource: DataSources.NightscoutConnector), [new(Key, IsNocturnes: false)]);
 
-        upstream.RequestCount.Should().Be(0);
+        upstream.Documents.Should().ContainSingle().Which["identifier"]!.GetValue<string>().Should().Be("someone-else");
     }
 
     [Fact]
@@ -147,7 +159,7 @@ public class TreatmentWriteBackDeleteTests
         _config.WriteBackEnabled = false;
         var upstream = new RecordingHttpMessageHandler();
 
-        await Sink(upstream).DeleteUpstreamAsync(Meal(), [Key]);
+        await Sink(upstream).DeleteUpstreamAsync(Meal(), [new(Key, IsNocturnes: true)]);
 
         upstream.RequestCount.Should().Be(0);
     }
@@ -157,7 +169,7 @@ public class TreatmentWriteBackDeleteTests
     {
         var upstream = new RecordingHttpMessageHandler();
 
-        await Sink(upstream).DeleteUpstreamAsync(new Treatment { EventType = "Note", CreatedAt = BolusTime, DataSource = DataSources.Careportal }, [""]);
+        await Sink(upstream).DeleteUpstreamAsync(new Treatment { EventType = "Note", CreatedAt = BolusTime, DataSource = DataSources.Careportal }, [new("", IsNocturnes: true)]);
 
         upstream.RequestCount.Should().Be(0);
     }
@@ -183,17 +195,38 @@ public class TreatmentWriteBackDeleteTests
     {
         var upstream = new RecordingHttpMessageHandler();
 
-        await Sink(upstream).DeleteUpstreamAsync(Meal(UploaderId), [UploaderId]);
+        await Sink(upstream).DeleteUpstreamAsync(Meal(UploaderId), [new(UploaderId, IsNocturnes: true)]);
 
         upstream.Methods.Should().Equal(HttpMethod.Delete);
         upstream.Uris[0].AbsolutePath.Should().Be("/api/v1/treatments");
         var carbs = PreBolusSplit.WriteBackCarbsId(UploaderId);
+        var carbsBeforeLowerCase = PreBolusSplit.WriteBackCarbsIdLookupForms(UploaderId)[1];
         Parameters(upstream.Uris[0]).Should().Equal(IdentifierDelete(
             "7c2d5a103b4e4f6a9b8c1d2e",
             "019a00000000700080000000",
             RecordId.ToString(),
             MongoObjectId.Coerce(carbs)!,
-            carbs));
+            carbs,
+            MongoObjectId.Coerce(carbsBeforeLowerCase)!,
+            carbsBeforeLowerCase));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_carbs_copy_written_under_the_upper_case_of_a_uuid_is_removed_and_the_uploaders_copy_stays(bool v15_0_8)
+    {
+        var carbs = PreBolusSplit.WriteBackCarbsIdLookupForms(UploaderId.ToUpperInvariant())[1];
+        var upstream = new PreBolusSplittingNightscout(v15_0_8);
+        upstream.Post(JsonNode.Parse($$"""
+            [{"_id":"{{UploaderId.ToUpperInvariant()}}","identifier":"{{UploaderId.ToUpperInvariant()}}","eventType":"Meal Bolus","created_at":"{{BolusTime}}","insulin":2,"enteredBy":"uploader"},
+             {"_id":"{{MongoObjectId.Coerce(carbs)}}","identifier":"{{carbs}}","eventType":"Carb Correction","created_at":"2026-09-30T10:15:00.000Z","carbs":30}]
+            """)!.AsArray());
+        upstream.Documents.Should().HaveCount(2);
+
+        await Sink(upstream).DeleteUpstreamAsync(Meal(UploaderId), [new(UploaderId, IsNocturnes: true)]);
+
+        upstream.Documents.Should().ContainSingle().Which["enteredBy"]!.GetValue<string>().Should().Be("uploader");
     }
 
     [Fact]
@@ -201,7 +234,7 @@ public class TreatmentWriteBackDeleteTests
     {
         var upstream = new RecordingHttpMessageHandler();
 
-        await Sink(upstream).DeleteUpstreamAsync(Meal(), [Key]);
+        await Sink(upstream).DeleteUpstreamAsync(Meal(), [new(Key, IsNocturnes: true)]);
 
         upstream.Methods.Should().Equal(HttpMethod.Delete);
         upstream.Uris[0].AbsolutePath.Should().Be("/api/v1/treatments");
@@ -228,7 +261,7 @@ public class TreatmentWriteBackDeleteTests
                 : new HttpResponseMessage(HttpStatusCode.OK),
         };
 
-        await Sink(upstream).DeleteUpstreamAsync(Meal(preBolus: 15), [Key]);
+        await Sink(upstream).DeleteUpstreamAsync(Meal(preBolus: 15), [new(Key, IsNocturnes: true)]);
 
         upstream.Methods.Should().Equal(HttpMethod.Get, HttpMethod.Delete, HttpMethod.Delete);
         upstream.Uris[1].AbsolutePath.Should().Be($"/api/v1/treatments/{copyId}");
@@ -242,7 +275,7 @@ public class TreatmentWriteBackDeleteTests
         const string carbsHalf = "6a1f000000000000000000c2";
         var upstream = new RecordingHttpMessageHandler();
 
-        await Sink(upstream).DeleteUpstreamAsync(Meal(), [carbsHalf]);
+        await Sink(upstream).DeleteUpstreamAsync(Meal(), [new(carbsHalf, IsNocturnes: true)]);
 
         upstream.Methods.Should().Equal(HttpMethod.Delete);
         var carbs = PreBolusSplit.WriteBackCarbsId(carbsHalf);
@@ -267,27 +300,45 @@ public class TreatmentWriteBackDeleteTests
         _config.Url = url;
         var upstream = new RecordingHttpMessageHandler();
         var sink = new NightscoutTreatmentWriteBackSink(
-            new HttpClient(upstream), Loader(_config).Object, new NightscoutCircuitBreaker(), Mock.Of<IWriteBackSentRecords>(),
+            new HttpClient(upstream), Loader(_config).Object, new NightscoutCircuitBreaker(TimeProvider.System), Mock.Of<ITenantAccessor>(), SentRecords.None,
             NullLogger<NightscoutTreatmentWriteBackSink>.Instance);
 
-        var delete = () => sink.DeleteUpstreamAsync(Meal(), [Key]);
+        var delete = () => sink.DeleteUpstreamAsync(Meal(), [new(Key, IsNocturnes: true)]);
 
         await delete.Should().NotThrowAsync();
         upstream.RequestCount.Should().Be(0);
     }
 
     [Fact]
-    public async Task A_configuration_that_fails_to_load_is_not_thrown()
+    public async Task A_store_that_is_down_when_the_configuration_loads_is_not_thrown()
     {
         var loader = new Mock<IConnectorConfigurationLoader<NightscoutConnectorConfiguration>>();
-        loader.Setup(l => l.LoadForTenantAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new UnreadableConfiguration());
+        loader.Setup(l => l.LoadForTenantAsync(It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new ConnectorStoreUnavailableException("The connection broke.", new InvalidOperationException()));
         var sink = new NightscoutTreatmentWriteBackSink(
-            new HttpClient(new RecordingHttpMessageHandler()), loader.Object, new NightscoutCircuitBreaker(), Mock.Of<IWriteBackSentRecords>(),
+            new HttpClient(new RecordingHttpMessageHandler()), loader.Object, new NightscoutCircuitBreaker(TimeProvider.System), Mock.Of<ITenantAccessor>(), SentRecords.None,
             NullLogger<NightscoutTreatmentWriteBackSink>.Instance);
 
-        var delete = () => sink.DeleteUpstreamAsync(Meal(), [Key]);
+        var delete = () => sink.DeleteUpstreamAsync(Meal(), [new(Key, IsNocturnes: true)]);
 
         await delete.Should().NotThrowAsync();
+    }
+
+    [Theory]
+    [InlineData(typeof(InvalidOperationException))]
+    [InlineData(typeof(NullReferenceException))]
+    public async Task A_defect_loading_the_configuration_is_thrown(Type defect)
+    {
+        var loader = new Mock<IConnectorConfigurationLoader<NightscoutConnectorConfiguration>>();
+        loader.Setup(l => l.LoadForTenantAsync(It.IsAny<CancellationToken>()))
+            .ThrowsAsync((Exception)Activator.CreateInstance(defect)!);
+        var sink = new NightscoutTreatmentWriteBackSink(
+            new HttpClient(new RecordingHttpMessageHandler()), loader.Object, new NightscoutCircuitBreaker(TimeProvider.System), Mock.Of<ITenantAccessor>(), SentRecords.None,
+            NullLogger<NightscoutTreatmentWriteBackSink>.Instance);
+
+        var delete = () => sink.DeleteUpstreamAsync(Meal(), [new(Key, IsNocturnes: true)]);
+
+        await delete.Should().ThrowAsync<Exception>().Where(ex => ex.GetType() == defect);
     }
 
     [Fact]
@@ -297,7 +348,7 @@ public class TreatmentWriteBackDeleteTests
         await cancelled.CancelAsync();
         var sink = Sink(new RecordingHttpMessageHandler());
 
-        var delete = () => sink.DeleteUpstreamAsync(Meal(), [Key], cancelled.Token);
+        var delete = () => sink.DeleteUpstreamAsync(Meal(), [new(Key, IsNocturnes: true)], cancelled.Token);
 
         await delete.Should().ThrowAsync<OperationCanceledException>();
     }
@@ -309,7 +360,44 @@ public class TreatmentWriteBackDeleteTests
         return loader;
     }
 
-    private sealed class UnreadableConfiguration() : System.Data.Common.DbException("The connection broke.");
+    /// <summary>
+    /// A request the outbound guard refuses for good is a fault of the configured address, not of the
+    /// upstream. It is not thrown, as the delete follows one the person already made, and it does not
+    /// open the breaker.
+    /// </summary>
+    [Fact]
+    public async Task A_final_refusal_is_not_thrown_and_does_not_count_against_the_breaker()
+    {
+        var upstream = new RecordingHttpMessageHandler
+        {
+            ThrowFor = _ => new Nocturne.Infrastructure.Outbound.OutboundRefusedException("refused", isFinal: true)
+        };
+        var sink = Sink(upstream);
+
+        for (var i = 0; i < 5; i++)
+        {
+            var delete = () => sink.DeleteUpstreamAsync(Meal(), [new(Key, IsNocturnes: true)]);
+            await delete.Should().NotThrowAsync();
+        }
+
+        _breaker.IsWriteBackOpen(Guid.Empty).Should().BeFalse();
+        upstream.RequestCount.Should().Be(5);
+    }
+
+    [Fact]
+    public async Task A_failed_read_of_the_response_counts_against_the_breaker()
+    {
+        var upstream = new RecordingHttpMessageHandler
+        {
+            ThrowFor = _ => new IOException("connection reset")
+        };
+        var sink = Sink(upstream);
+
+        for (var i = 0; i < 5; i++)
+            await sink.DeleteUpstreamAsync(Meal(), [new(Key, IsNocturnes: true)]);
+
+        _breaker.IsWriteBackOpen(Guid.Empty).Should().BeTrue();
+    }
 
     [Fact]
     public async Task A_delete_upstream_refuses_is_not_thrown_and_counts_against_the_breaker()
@@ -319,12 +407,25 @@ public class TreatmentWriteBackDeleteTests
 
         for (var i = 0; i < 5; i++)
         {
-            var delete = () => sink.DeleteUpstreamAsync(Meal(), [Key]);
+            var delete = () => sink.DeleteUpstreamAsync(Meal(), [new(Key, IsNocturnes: true)]);
             await delete.Should().NotThrowAsync();
         }
 
-        _breaker.IsOpen.Should().BeTrue();
-        await sink.DeleteUpstreamAsync(Meal(), [Key]);
+        _breaker.IsWriteBackOpen(Guid.Empty).Should().BeTrue();
+        await sink.DeleteUpstreamAsync(Meal(), [new(Key, IsNocturnes: true)]);
         upstream.RequestCount.Should().Be(5);
+    }
+
+    [Fact]
+    public async Task A_delete_upstream_accepts_resets_the_failure_count()
+    {
+        var sink = Sink(new RecordingHttpMessageHandler());
+        for (var i = 0; i < 4; i++)
+            _breaker.RecordFailure(Guid.Empty);
+
+        await sink.DeleteUpstreamAsync(Meal(), [new(Key, IsNocturnes: true)]);
+        _breaker.RecordFailure(Guid.Empty);
+
+        _breaker.IsWriteBackOpen(Guid.Empty).Should().BeFalse();
     }
 }

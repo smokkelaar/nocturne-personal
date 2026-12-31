@@ -48,7 +48,7 @@ public class ClampedDuplicateGroupDeleteTests : IAsyncLifetime
 
         await using (var scope = OpenScope(clamped: true))
         {
-            var deleted = await SpanRepository(scope).DeleteStateSpanAsync(running.ToString());
+            var deleted = await SpanRepository(scope).DeleteStateSpanAsync(running.ToString(), WriteOrigin.Live);
             deleted.Select(s => s.Id).Should().Equal(running.ToString());
         }
 
@@ -60,7 +60,7 @@ public class ClampedDuplicateGroupDeleteTests : IAsyncLifetime
     {
         var (running, ended) = await SeedSpanGroupAsync();
         await using (var scope = OpenScope(clamped: false))
-            await SpanRepository(scope).DeleteStateSpanAsync(running.ToString());
+            await SpanRepository(scope).DeleteStateSpanAsync(running.ToString(), WriteOrigin.Live);
 
         await using (var scope = OpenScope(clamped: true))
         {
@@ -81,7 +81,7 @@ public class ClampedDuplicateGroupDeleteTests : IAsyncLifetime
         var (running, ended) = await SeedSpanGroupAsync();
 
         await using (var scope = OpenScope(clamped: true))
-            (await SpanRepository(scope).DeleteStateSpanAsync(ended.ToString())).Should().BeEmpty();
+            (await SpanRepository(scope).DeleteStateSpanAsync(ended.ToString(), WriteOrigin.Live)).Should().BeEmpty();
 
         (await DeletedSpansAsync(running, ended)).Should().BeEmpty();
     }
@@ -93,7 +93,7 @@ public class ClampedDuplicateGroupDeleteTests : IAsyncLifetime
 
         await using (var scope = OpenScope(clamped: false))
         {
-            var deleted = await SpanRepository(scope).DeleteStateSpanAsync(running.ToString());
+            var deleted = await SpanRepository(scope).DeleteStateSpanAsync(running.ToString(), WriteOrigin.Live);
             deleted.Select(s => s.Id).Should().Equal(running.ToString(), ended.ToString());
         }
 
@@ -163,7 +163,7 @@ public class ClampedDuplicateGroupDeleteTests : IAsyncLifetime
         {
             await using var db = await Contexts(scope).CreateAsync();
             var result = await db.AuditedSoftDeleteWithEntitiesAsync(
-                db.Notes.Where(n => n.Id == recent), new Mock<IAuditContext>().Object, "test",
+                db.Notes.Where(n => n.Id == recent), new TestAuditActor(), "test",
                 duplicates: DuplicateDelete.EveryCopy);
 
             result.Count.Should().Be(1);
@@ -219,7 +219,7 @@ public class ClampedDuplicateGroupDeleteTests : IAsyncLifetime
         {
             await using var db = await Contexts(scope).CreateAsync();
             var result = await db.AuditedSoftDeleteWithEntitiesAsync(
-                db.Notes.Where(n => n.Id == recent), new Mock<IAuditContext>().Object, "test",
+                db.Notes.Where(n => n.Id == recent), new TestAuditActor(), "test",
                 duplicates: DuplicateDelete.EveryCopy);
 
             result.Count.Should().Be(2);
@@ -269,6 +269,32 @@ public class ClampedDuplicateGroupDeleteTests : IAsyncLifetime
                 .Id.Should().Be(recent);
 
         (await DeletedNotesAsync(recent, old, holder)).Should().Equal(old);
+    }
+
+    [Fact]
+    public async Task ClampedNoteBulkRestore_RefusesOnlyTheNoteWhoseLegacyIdAHiddenLiveRowHolds()
+    {
+        var (blocked, clean, holder) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await using (var seed = await Contexts(_provider).CreateForTenantAsync(_tenant))
+        {
+            var now = DateTime.UtcNow;
+            seed.Notes.AddRange(
+                new NoteEntity { Id = blocked, Timestamp = now.AddHours(-1), Text = "blocked", LegacyId = "note-1", DeletedAt = now },
+                new NoteEntity { Id = clean, Timestamp = now.AddHours(-2), Text = "clean", LegacyId = "note-2", DeletedAt = now },
+                new NoteEntity { Id = holder, Timestamp = now.AddHours(-40), Text = "holder", LegacyId = "note-1" });
+            await seed.SaveChangesAsync();
+        }
+
+        await using (var scope = OpenScope(clamped: true))
+        {
+            var restore = await NoteRepository(scope, new RecordingV4RecordBroadcaster<Note>())
+                .BulkRestoreAsync([blocked, clean], WriteOrigin.Live);
+
+            restore.Restored.Select(n => n.Id).Should().Equal(clean);
+            restore.Conflicts.Should().Equal(blocked);
+        }
+
+        (await DeletedNotesAsync(blocked, clean, holder)).Should().Equal(blocked);
     }
 
     /// <summary>
@@ -326,12 +352,7 @@ public class ClampedDuplicateGroupDeleteTests : IAsyncLifetime
             .Where(n => ids.Contains(n.Id) && n.DeletedAt != null).Select(n => n.Id).ToListAsync();
     }
 
-    private static IAuditContext Actor()
-    {
-        var actor = new Mock<IAuditContext>();
-        actor.SetupGet(a => a.SubjectId).Returns(Guid.NewGuid());
-        return actor.Object;
-    }
+    private static IAuditContext Actor() => new TestAuditActor { SubjectId = Guid.NewGuid() };
 
     private async Task<List<MutationAuditLogEntity>> AuditRowsAsync(IAuditContext actor)
     {
@@ -357,13 +378,13 @@ public class ClampedDuplicateGroupDeleteTests : IAsyncLifetime
     private static StateSpanRepository SpanRepository(AsyncServiceScope scope) => new(
         Contexts(scope),
         new Mock<IDuplicateLinker>().Object,
-        new Mock<IAuditContext>().Object,
+        new TestAuditActor(),
         NullLogger<StateSpanRepository>.Instance);
 
     private static NoteRepository NoteRepository(AsyncServiceScope scope, RecordingV4RecordBroadcaster<Note> broadcaster) => new(
         Contexts(scope),
         new Mock<IDuplicateLinker>().Object,
-        new Mock<IAuditContext>().Object,
+        new TestAuditActor(),
         NullLogger<NoteRepository>.Instance,
         broadcaster);
 }

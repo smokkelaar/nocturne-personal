@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Nocturne.Connectors.Core.Interfaces;
 using Nocturne.Connectors.Core.Models;
 using Nocturne.Core.Contracts.Connectors;
+using Nocturne.Core.Models.Connectors;
 
 namespace Nocturne.Connectors.Core.Services;
 
@@ -31,7 +32,7 @@ public abstract class ConnectorCredentialVerifier<TConfig>(
         TConfig config;
         if (storedSecrets.Count == 0)
         {
-            config = ConnectorConfigurationReader<TConfig>.Seed(_reader.DefaultsWithoutSecrets, configuration);
+            config = ConnectorConfigurationReader<TConfig>.Seed(await _reader.DefaultsWithoutSecretsAsync(ct), configuration);
         }
         else
         {
@@ -39,7 +40,7 @@ public abstract class ConnectorCredentialVerifier<TConfig>(
             foreach (var key in storedSecrets)
             {
                 if (!secretKeys.Contains(key))
-                    throw new InvalidVerificationRequestException($"'{key}' is not a secret of this connector.");
+                    throw new InvalidVerificationRequestException("A stored secret the request names is not a secret of this connector.");
                 if (secrets.ContainsKey(key))
                     throw new InvalidVerificationRequestException($"'{key}' is both submitted and stored.");
             }
@@ -48,7 +49,7 @@ public abstract class ConnectorCredentialVerifier<TConfig>(
             {
                 // A stored secret is only ever sent where the tenant's stored configuration already
                 // sends it, so a caller cannot point it at a server of their choosing.
-                var defaults = _reader.DefaultsWithoutSecrets;
+                var defaults = await _reader.DefaultsWithoutSecretsAsync(ct);
                 config = await _reader.ReadConfigurationAsync(defaults, ct)
                          ?? ConnectorConfigurationReader<TConfig>.Seed(defaults, null);
                 if (configuration != null && ConnectorConfigurationReader<TConfig>.WouldChange(config, configuration))
@@ -57,9 +58,9 @@ public abstract class ConnectorCredentialVerifier<TConfig>(
 
                 await _reader.ApplySecretsAsync(config, storedSecrets, ct);
             }
-            catch (Exception ex) when (ex is InvalidOperationException or JsonException)
+            catch (JsonException)
             {
-                return ConnectorCredentialVerificationResult.Failed("The stored configuration could not be read.");
+                return ConnectorCredentialVerificationResult.Failed(ConnectorSyncReason.UnreadableSettings);
             }
         }
 
@@ -68,8 +69,7 @@ public abstract class ConnectorCredentialVerifier<TConfig>(
         var missing = config.MissingRequiredProperties();
         if (missing.Count > 0)
         {
-            return ConnectorCredentialVerificationResult.Failed(
-                $"Missing required fields: {string.Join(", ", missing)}");
+            return ConnectorCredentialVerificationResult.Failed(ConnectorSyncReason.NotSetUp);
         }
 
         // One attempt, whatever the submitted budget says. A sync retries a provider that is

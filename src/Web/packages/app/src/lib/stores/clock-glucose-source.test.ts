@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { Entry } from "#lib/websocket/types.js";
-import { resolveChartThresholds } from "@nocturne/charts/core";
+import { GlucoseStatus, SensorRangeSide } from "@nocturne/api-client";
 import { clockGlucoseSourceOf } from "./realtime-store.svelte";
 
 const MILLS = Date.UTC(2026, 11, 31, 14, 5);
@@ -8,21 +8,45 @@ const MILLS = Date.UTC(2026, 11, 31, 14, 5);
 type ClockSourceStore = Parameters<typeof clockGlucoseSourceOf>[0];
 
 /**
- * The store's own `currentBG` and `lastUpdated` carry 0 and the
- * current time for the dashboard, so a source built over those could not tell
- * an absent reading from a real one. This stands in the entries they are
- * derived from instead.
+ * The store's own `currentBG` carries 0 for the dashboard, so a source built over it could not tell
+ * an absent reading from a real one. This stands in the entries it is derived from instead.
  */
 function storeWith(entries: Entry[]): ClockSourceStore {
   const sorted = [...entries].sort((a, b) => (b.mills || 0) - (a.mills || 0));
   return {
     currentEntry: sorted[0] ?? null,
-    previousEntry: sorted[1] ?? null,
     direction: sorted[0]?.direction ?? "",
     demoMode: false,
-    chartThresholds: null,
   };
 }
+
+describe("clockGlucoseSourceOf server reads", () => {
+  it("asks for the range and change of the newest reading", () => {
+    const store = storeWith([{ mills: MILLS, sgv: 120 } as Entry]);
+    const asked: (Entry | null)[] = [];
+    const source = clockGlucoseSourceOf(store, {
+      statusOf: (reading) => {
+        asked.push(reading);
+        return GlucoseStatus.High;
+      },
+      changeOf: (reading) => {
+        asked.push(reading);
+        return 7;
+      },
+    });
+
+    expect(source.status).toBe(GlucoseStatus.High);
+    expect(source.bgDelta).toBe(7);
+    expect(asked).toEqual([store.currentEntry, store.currentEntry]);
+  });
+
+  it("has no status and no change when nothing gives one", () => {
+    const source = clockGlucoseSourceOf(storeWith([]));
+
+    expect(source.status).toBeUndefined();
+    expect(source.bgDelta).toBeNull();
+  });
+});
 
 describe("clockGlucoseSourceOf", () => {
   it("has no reading, age or delta when the store holds no entries", () => {
@@ -31,16 +55,6 @@ describe("clockGlucoseSourceOf", () => {
     expect(source.currentBG).toBeNull();
     expect(source.lastUpdated).toBeNull();
     expect(source.bgDelta).toBeNull();
-  });
-
-  it("resolves the store's chart thresholds over the fallbacks", () => {
-    const chartThresholds = { veryLow: 60, low: 80, high: 160, veryHigh: 220 };
-    const store = { ...storeWith([]), chartThresholds };
-
-    expect(clockGlucoseSourceOf(store).thresholds).toMatchObject(chartThresholds);
-    expect(clockGlucoseSourceOf(storeWith([])).thresholds).toEqual(
-      resolveChartThresholds()
-    );
   });
 
   it("reads the newest entry's value and time", () => {
@@ -57,33 +71,25 @@ describe("clockGlucoseSourceOf", () => {
   });
 
   it("falls back to mgdl on an entry carrying no sgv", () => {
-    const source = clockGlucoseSourceOf(
-      storeWith([{ mgdl: 88, mills: MILLS }])
-    );
+    const source = clockGlucoseSourceOf(storeWith([{ mgdl: 88, mills: MILLS }]));
 
     expect(source.currentBG).toBe(88);
   });
 
-  it("claims no change from a lone reading", () => {
+  it("has no value, direction or range for a newest reading without a value", () => {
+    const newest = { sgv: 0, mills: MILLS, direction: "Flat" };
     const source = clockGlucoseSourceOf(
-      storeWith([{ sgv: 120, mills: MILLS }])
+      storeWith([newest, { sgv: 110, mills: MILLS - 5 * 60_000 }]),
+      { statusOf: () => GlucoseStatus.UrgentLow, changeOf: () => null }
     );
 
-    expect(source.bgDelta).toBeNull();
+    expect(source.currentBG).toBeNull();
+    expect(source.direction).toBe("");
+    expect(source.status).toBeUndefined();
+    expect(source.lastUpdated).toBe(MILLS);
   });
 
-  it("measures the change against the previous reading", () => {
-    const source = clockGlucoseSourceOf(
-      storeWith([
-        { sgv: 120, mills: MILLS },
-        { sgv: 113, mills: MILLS - 5 * 60_000 },
-      ])
-    );
-
-    expect(source.bgDelta).toBe(7);
-  });
-
-  it("prefers the delta the reading carried", () => {
+  it("works out no change of its own from the readings it holds", () => {
     const source = clockGlucoseSourceOf(
       storeWith([
         { sgv: 120, mills: MILLS, delta: 4 },
@@ -91,7 +97,7 @@ describe("clockGlucoseSourceOf", () => {
       ])
     );
 
-    expect(source.bgDelta).toBe(4);
+    expect(source.bgDelta).toBeNull();
   });
 
   it("follows the store rather than sampling it once", () => {
@@ -105,5 +111,14 @@ describe("clockGlucoseSourceOf", () => {
     });
 
     expect(source.currentBG).toBe(99);
+  });
+
+  it("says which side of the sensor's range the newest reading was past", () => {
+    const entry = { mills: MILLS, sgv: 401, outsideSensorRange: "Above" } as Entry;
+
+    expect(clockGlucoseSourceOf(storeWith([entry])).outsideSensorRange).toBe(SensorRangeSide.Above);
+    expect(
+      clockGlucoseSourceOf(storeWith([{ mills: MILLS, sgv: 401 } as Entry])).outsideSensorRange
+    ).toBeUndefined();
   });
 });

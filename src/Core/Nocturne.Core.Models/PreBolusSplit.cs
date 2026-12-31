@@ -24,7 +24,8 @@ namespace Nocturne.Core.Models;
 /// <c>notes</c> go with the carbs alone, where Nightscout keeps them on both documents, so the meal
 /// holds one note. <c>foodType</c> and <c>absorptionTime</c>, which Nightscout leaves on the bolus,
 /// go with the carbs they describe, since a bolus here cannot hold them. A preBolus beyond a day is
-/// not applied at all.
+/// not applied at all. The carbs of a meal sent with <c>isValid: false</c> carry it too, where Nightscout
+/// writes them without it: a deleted meal's carbs would still count in COB.
 /// </para>
 /// </remarks>
 public static class PreBolusSplit
@@ -32,7 +33,6 @@ public static class PreBolusSplit
     private const string CarbsIdPrefix = "prebolus-carbs-";
     private const string WriteBackCarbsIdPrefix = "prebolus-written-carbs-";
     private const double MaxPreBolusMinutes = 24 * 60;
-    private static readonly long MaxMills = DateTimeOffset.MaxValue.ToUnixTimeMilliseconds();
 
     /// <param name="treatment">The meal as sent.</param>
     /// <param name="identify">Settles the identity of a meal that is split.</param>
@@ -45,7 +45,7 @@ public static class PreBolusSplit
         }, CarbsId);
 
     /// <summary>
-    /// What Nightscout write-back sends for a stored treatment: <see cref="Split"/> of a copy of it,
+    /// What Nightscout write-back sends for a stored treatment: <see cref="Split(Treatment, Action{Treatment})"/> of a copy of it,
     /// keyed by its legacy id as a v1 POST keys the meal, so a meal stored as one record goes upstream
     /// as the two documents a v1 POST of it stores, and its carbs come back under an id the pull
     /// resolves to it (<see cref="WriteBackCarbsId"/> of that legacy id). Anything else goes as it
@@ -66,38 +66,51 @@ public static class PreBolusSplit
         || string.Equals(eventType, TreatmentTypes.SnackBolus, StringComparison.OrdinalIgnoreCase)
         || string.Equals(eventType, TreatmentTypes.ComboBolus, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Whether <see cref="Split"/> changes <paramref name="treatment"/> once it has an id.</summary>
+    /// <summary>Whether <see cref="Split(Treatment, Action{Treatment})"/> changes <paramref name="treatment"/> once it has an id.</summary>
     public static bool Applies(Treatment treatment) => CarbsAt(treatment) is not null;
+
+    /// <summary>Whether that change makes the carbs a treatment of their own, and not a move of the meal to their time.</summary>
+    public static bool SplitsOffCarbs(Treatment treatment) => KeepsBolus(treatment) && Applies(treatment);
 
     /// <summary>
     /// <paramref name="treatment"/> as <see cref="Split(Treatment, Action{Treatment})"/> stores the record
-    /// it keeps at the treatment's own time: a copy without carbs when the carbs become a treatment of
-    /// their own, else the treatment itself.
+    /// that keeps the treatment's id: a copy without carbs when the carbs become a treatment of their
+    /// own, a copy moved to the carbs' time when the meal has no insulin, else the treatment itself.
     /// </summary>
-    public static Treatment AsBolusStored(Treatment treatment)
+    public static Treatment AsStored(Treatment treatment) =>
+        Applies(treatment) ? Split(treatment.ShallowCopy(), _ => string.Empty, carbsIdOf: id => id)[0] : treatment;
+
+    /// <summary>
+    /// Each time <paramref name="treatment"/> is stored or matched at: its own and, when
+    /// <see cref="Split(Treatment, Action{Treatment})"/> changes it, its carbs'.
+    /// </summary>
+    public static IReadOnlyList<long> TimesOf(Treatment treatment) =>
+        CarbsAt(treatment) is { } carbsAt ? [treatment.Mills, carbsAt] : [treatment.Mills];
+
+    private static bool KeepsBolus(Treatment treatment) => treatment.Insulin is > 0 || ExtendedBolusPart.Of(treatment) is not null;
+
+    private static long? CarbsAt(Treatment treatment) =>
+        treatment.Carbs is > 0 ? CarbsAt(treatment.EventType, treatment.PreBolus, treatment.Mills) : null;
+
+    /// <summary>
+    /// The time the carbs of a meal at <paramref name="mills"/> have once it is split, or null when it is not split:
+    /// another event type, or no <paramref name="preBolus"/> that applies (<see cref="OffsetOf"/>).
+    /// </summary>
+    public static long? CarbsAt(string? eventType, double? preBolus, long mills)
     {
-        if (!Applies(treatment) || !KeepsBolus(treatment))
-            return treatment;
-
-        var bolus = treatment.ShallowCopy();
-        bolus.Carbs = null;
-        return bolus;
-    }
-
-    private static bool KeepsBolus(Treatment treatment) => treatment.Insulin is > 0;
-
-    private static long? CarbsAt(Treatment treatment)
-    {
-        if (!IsMealEventType(treatment.EventType?.Trim())
-            || treatment.Carbs is not > 0
-            || treatment.PreBolus is not { } preBolus || preBolus == 0
-            || !(Math.Abs(preBolus) <= MaxPreBolusMinutes)
-            || treatment.Mills <= 0)
+        if (!IsMealEventType(eventType?.Trim()) || OffsetOf(preBolus) is not { } offset || mills <= 0
+            || !RepresentableInstant.Holds(mills))
             return null;
 
-        var carbsAt = treatment.Mills + OffsetMillis(preBolus);
-        return carbsAt <= 0 || carbsAt > MaxMills ? null : carbsAt;
+        var carbsAt = mills + (long)offset.TotalMilliseconds;
+        return carbsAt <= 0 || !RepresentableInstant.Holds(carbsAt) ? null : carbsAt;
     }
+
+    /// <summary>How far <paramref name="preBolus"/> moves the carbs of a meal, or null for one that splits nothing: none, 0 or more than a day.</summary>
+    public static TimeSpan? OffsetOf(double? preBolus) =>
+        preBolus is { } minutes && minutes != 0 && Math.Abs(minutes) <= MaxPreBolusMinutes
+            ? TimeSpan.FromMilliseconds(OffsetMillis(minutes))
+            : null;
 
     private static IReadOnlyList<Treatment> Split(
         Treatment treatment, Func<Treatment, string?> mealIdOf, Func<string, string> carbsIdOf)
@@ -105,6 +118,7 @@ public static class PreBolusSplit
         if (CarbsAt(treatment) is not { } carbsAt || mealIdOf(treatment) is not { } mealId)
             return [treatment];
 
+        (treatment.MillsBeforeSplit, treatment.NotesBeforeSplit) = (treatment.Mills, treatment.Notes);
         if (!KeepsBolus(treatment))
         {
             treatment.Mills = carbsAt;
@@ -124,16 +138,22 @@ public static class PreBolusSplit
             Id = carbsIdOf(mealId),
             PreBolusMealId = mealId,
             EventType = treatment.EventType,
+            EnteredBy = treatment.EnteredBy,
             Mills = carbsAt,
             Carbs = treatment.Carbs,
+            Fat = treatment.Fat,
+            Protein = treatment.Protein,
             Notes = treatment.Notes,
             FoodType = treatment.FoodType,
             AbsorptionTime = treatment.AbsorptionTime,
             CarbTime = treatment.CarbTime,
             DataSource = treatment.DataSource,
+            IsValid = treatment.IsValid == false ? false : null,
         };
 
         treatment.Carbs = null;
+        treatment.Fat = null;
+        treatment.Protein = null;
         treatment.Notes = null;
         treatment.FoodType = null;
         treatment.AbsorptionTime = null;
@@ -146,26 +166,39 @@ public static class PreBolusSplit
     /// Hex after a prefix with non-hex letters, so it cannot be read as an ObjectId, a UUID or a
     /// content-derived id.
     /// </summary>
-    public static string CarbsId(string bolusId) => Derived(CarbsIdPrefix, bolusId);
+    public static string CarbsId(string bolusId) => Derived(CarbsIdPrefix, LegacyIdCase.Stored(bolusId)!);
+
+    /// <summary>The ids the carbs split off the meal <paramref name="bolusId"/> may be stored under (<see cref="LegacyIdCase.DerivedLookupForms"/>).</summary>
+    public static IReadOnlyList<string> CarbsIdLookupForms(string bolusId) =>
+        LegacyIdCase.DerivedLookupForms(bolusId, id => Derived(CarbsIdPrefix, id));
 
     /// <summary>
     /// As <see cref="CarbsId"/>, for the carbs write-back splits off a meal stored as one record
     /// (<see cref="ForWriteBack"/>). Apart from the id of a v1 POST's carbs record, so what write-back
     /// removes when the meal stops splitting is only ever its own document.
     /// </summary>
-    public static string WriteBackCarbsId(string legacyId) => Derived(WriteBackCarbsIdPrefix, legacyId);
+    public static string WriteBackCarbsId(string legacyId) => Derived(WriteBackCarbsIdPrefix, LegacyIdCase.Stored(legacyId)!);
+
+    /// <summary>The hash the carbs under <see cref="WriteBackCarbsId"/> go upstream under, or null for a meal with no legacy id.</summary>
+    public static string? WriteBackCarbsHash(string? legacyId) =>
+        string.IsNullOrEmpty(legacyId) ? null : MongoObjectId.HashOf(WriteBackCarbsId(legacyId));
+
+    /// <summary>
+    /// The ids the carbs write-back splits off the meal <paramref name="legacyId"/> may have gone upstream
+    /// under (<see cref="LegacyIdCase.DerivedLookupForms"/>).
+    /// </summary>
+    public static IReadOnlyList<string> WriteBackCarbsIdLookupForms(string legacyId) =>
+        LegacyIdCase.DerivedLookupForms(legacyId, id => Derived(WriteBackCarbsIdPrefix, id));
 
     /// <summary>
     /// Whether <paramref name="name"/> is an id the carbs <see cref="ForWriteBack"/> splits off the
-    /// meal <paramref name="legacyId"/> names go upstream or come back under: <see cref="WriteBackCarbsId"/>
-    /// of it, or that id's <see cref="MongoObjectId.Coerce"/>.
+    /// meal <paramref name="legacyId"/> names go upstream or come back under: one of
+    /// <see cref="WriteBackCarbsIdLookupForms"/> of it, or that id's <see cref="MongoObjectId.Coerce"/>.
     /// </summary>
-    public static bool NamesWriteBackCarbs(string name, string legacyId)
-    {
-        var carbsId = WriteBackCarbsId(legacyId);
-        return name == carbsId || name == MongoObjectId.Coerce(carbsId);
-    }
+    public static bool NamesWriteBackCarbs(string name, string legacyId) =>
+        WriteBackCarbsIdLookupForms(legacyId).Any(carbsId => name == carbsId || name == MongoObjectId.Coerce(carbsId));
 
+    /// <summary>
     /// The key a carb intake keeps <see cref="Treatment.PreBolusMealId"/> under in its additional
     /// properties, so the carbs record is announced with it when read back.
     /// </summary>

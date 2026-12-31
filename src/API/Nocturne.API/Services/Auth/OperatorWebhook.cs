@@ -1,5 +1,7 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using Nocturne.Connectors.Core.Extensions;
+using Nocturne.Connectors.Core.Utilities;
 
 namespace Nocturne.API.Services.Auth;
 
@@ -54,6 +56,9 @@ public static class OperatorWebhook
     /// <summary>The named client the referral-link webhook is called with.</summary>
     public const string ReferralLinkClient = "referral-link-webhook";
 
+    /// <summary>The named client member email confirmations are posted with.</summary>
+    public const string EmailConfirmedClient = "email-confirmed-webhook";
+
     /// <summary>How long one call may take before it counts as <see cref="OperatorWebhookOutcome.TimedOut"/>.</summary>
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
@@ -61,11 +66,13 @@ public static class OperatorWebhook
 
     /// <summary>
     /// Registers a named client for an operator webhook, with <see cref="Timeout"/> and no
-    /// automatic redirects: a redirect the operator did not configure must not receive the body.
+    /// automatic redirects: a redirect the operator did not configure must not receive the body. Its
+    /// telemetry shows the origin only, as the URL can hold a key.
     /// </summary>
     public static IHttpClientBuilder AddOperatorWebhookClient(this IServiceCollection services, string name) =>
         services.AddHttpClient(name, client => client.Timeout = Timeout)
-            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+            .ShowInTelemetry(ConnectorAddress.OriginOf);
 
     /// <summary>Posts <paramref name="body"/> and reads no answer beyond the status.</summary>
     public static async Task<OperatorWebhookResult> PostAsync(

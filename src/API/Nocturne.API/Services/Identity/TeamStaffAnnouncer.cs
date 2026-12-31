@@ -14,8 +14,8 @@ namespace Nocturne.API.Services.Identity;
 /// <para>
 /// One quiet notification per owner in force at the site (<see cref="ITenantMembershipRepository.ListLivePeopleAsync"/>)
 /// and team, so a large team fills no more of the app's limit on active notices of one source than a small
-/// one. Its title is a key the web words, so it never reaches a device
-/// (<see cref="Nocturne.Core.Models.ClientDevices.DeviceNotificationMirror"/>). The waiting and the joined notice
+/// one. It is informational, so it never reaches a device
+/// (<see cref="Nocturne.Core.Models.ClientDevices.DeviceNotificationMirror.Qualifies"/>). The waiting and the joined notice
 /// each have a source of their own, apart from <see cref="TeamRenameAnnouncer"/>'s, so no notice of one kind can
 /// push out a notice of another. Best-effort, as that announcer: a site whose notices cannot be filed is logged
 /// and skipped.
@@ -49,7 +49,7 @@ public sealed partial class TeamStaffAnnouncer(
     public const string TeamKey = "team";
 
     /// <summary>The team's id, which the web links to.</summary>
-    public const string TeamIdKey = "teamId";
+    public const string TeamIdKey = NotificationDestinations.TeamIdKey;
 
     /// <summary>How many of the team's staff wait at the site.</summary>
     public const string CountKey = "count";
@@ -129,10 +129,10 @@ public sealed partial class TeamStaffAnnouncer(
                     await FileWaitingAsync(notifications, owner.ToString(), team, waiting?.TeamName, count);
                 if (recount && waiting is { Trusted: true })
                     await notifications.ArchiveBySourceAsync(
-                        owner.ToString(), InAppNotificationType.TeamStaffJoined.ToWireString(), SourceOf(team), NotificationArchiveReason.ConditionMet, CancellationToken.None);
+                        owner.ToString(), InAppNotificationType.TeamStaffJoined, SourceOf(team), NotificationArchiveReason.ConditionMet, CancellationToken.None);
                 if (joined && waiting is { Trusted: false })
                     await notifications.CreateNotificationUnlessActiveAsync(
-                        owner.ToString(), InAppNotificationType.TeamStaffJoined.ToWireString(), NotificationLabel.TeamStaffJoined.ToWireString(), SourceOf(team),
+                        owner.ToString(), InAppNotificationType.TeamStaffJoined, NotificationLabel.TeamStaffJoined.ToWireString(), SourceOf(team),
                         metadata: new Dictionary<string, object> { [TeamKey] = waiting.TeamName, [TeamIdKey] = team },
                         cancellationToken: CancellationToken.None);
             }
@@ -150,7 +150,7 @@ public sealed partial class TeamStaffAnnouncer(
         if (count == 0)
         {
             if (live is not null)
-                await notifications.ArchiveBySourceAsync(user, InAppNotificationType.TeamStaffWaiting.ToWireString(), source, NotificationArchiveReason.ConditionMet, CancellationToken.None);
+                await notifications.ArchiveBySourceAsync(user, InAppNotificationType.TeamStaffWaiting, source, NotificationArchiveReason.ConditionMet, CancellationToken.None);
             return;
         }
 
@@ -159,11 +159,11 @@ public sealed partial class TeamStaffAnnouncer(
             if (int.TryParse(live.Metadata?.GetValueOrDefault(CountKey)?.ToString(), out var standing) && standing == count)
                 return;
 
-            await notifications.ArchiveBySourceAsync(user, InAppNotificationType.TeamStaffWaiting.ToWireString(), source, NotificationArchiveReason.Superseded, CancellationToken.None);
+            await notifications.ArchiveBySourceAsync(user, InAppNotificationType.TeamStaffWaiting, source, NotificationArchiveReason.Superseded, CancellationToken.None);
         }
 
         await notifications.CreateNotificationUnlessActiveAsync(
-            user, InAppNotificationType.TeamStaffWaiting.ToWireString(), NotificationLabel.TeamStaffWaiting.ToWireString(), source,
+            user, InAppNotificationType.TeamStaffWaiting, NotificationLabel.TeamStaffWaiting.ToWireString(), source,
             metadata: new Dictionary<string, object>
             {
                 [TeamKey] = teamName ?? string.Empty,

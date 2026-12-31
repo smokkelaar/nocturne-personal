@@ -78,7 +78,17 @@
   });
 
   const firings = $derived(
-    (search?.firings ?? []).flatMap((f) => (f.at ? [{ at: new Date(f.at), kind: f.kind }] : [])),
+    (search?.firings ?? []).flatMap((f) =>
+      f.at
+        ? [
+            {
+              at: new Date(f.at),
+              endedAt: f.endedAt ? new Date(f.endedAt) : undefined,
+              kind: f.kind,
+            },
+          ]
+        : []
+    )
   );
   const total = $derived(search?.total ?? firings.length);
   const selected = $derived(firings[selectedIndex]);
@@ -100,7 +110,7 @@
   {:else if searchError}
     <div class="space-y-3">
       <p class="text-sm text-destructive" role="alert">{searchError}</p>
-      <Button variant="outline" size="touch-sm" onclick={runSearch}>Try again</Button>
+      <Button variant="outline" size="sm" onclick={runSearch}>Try again</Button>
     </div>
   {:else if search && selected}
     <div class="space-y-1" aria-busy={searching}>
@@ -113,9 +123,17 @@
       </p>
       <p class="text-sm text-muted-foreground">
         {#if selectedIndex === 0}
-          The most recent time: <span class="font-medium text-foreground tabular-nums">{formatDayTime(selected.at)}</span>
+          The most recent time:
+          <span class="font-medium text-foreground tabular-nums">{formatDayTime(selected.at)}</span>
         {:else}
-          Shown: <span class="font-medium text-foreground tabular-nums">{formatDayTime(selected.at)}</span>
+          Shown:
+          <span class="font-medium text-foreground tabular-nums">{formatDayTime(selected.at)}</span>
+        {/if}
+        {#if selected.endedAt}
+          It would have ended:
+          <span class="font-medium text-foreground tabular-nums">
+            {formatDayTime(selected.endedAt)}
+          </span>
         {/if}
         {#if selected.kind === AlertReplayEventKind.SuppressedByDnd}
           <span class="inline-flex items-center gap-1">
@@ -134,23 +152,28 @@
     {#if !compact}
       <FiringChart
         at={selected.at}
+        endedAt={selected.endedAt}
         kind={selected.kind ?? AlertReplayEventKind.Fired}
         {severity}
         {condition}
       />
       <p class="text-sm text-muted-foreground">
-        The vertical line shows when the alert would have started.
+        The vertical line shows when the alert would have started. The bar at the bottom shows the
+        time that the alert stays active. A bar that reaches the edge of the chart has no end in
+        view.
       </p>
 
       {#if firings.length > 1}
         <div class="space-y-2">
-          <p id="alert-history-times" class="text-sm text-muted-foreground">Look at a different time</p>
+          <p id="alert-history-times" class="text-sm text-muted-foreground">
+            Look at a different time
+          </p>
           <ul class="flex flex-wrap gap-2" aria-labelledby="alert-history-times">
             {#each firings.slice(0, OTHER_TIMES_SHOWN) as firing, index (firing.at.getTime())}
               <li>
                 <Button
                   variant={index === selectedIndex ? "secondary" : "outline"}
-                  size="touch-sm"
+                  size="sm"
                   aria-pressed={index === selectedIndex}
                   onclick={() => (selectedIndex = index)}
                 >

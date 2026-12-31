@@ -29,7 +29,7 @@ const dataSource: ConnectionStream = {
 };
 
 async function attemptDelete() {
-  render(DataSourceManageDialog, {
+  await render(DataSourceManageDialog, {
     props: { open: true, source: dataSource, windowDays: 30 },
   });
 
@@ -49,9 +49,7 @@ describe("DataSourceManageDialog", () => {
   it("deletes without allowing re-import by default", async () => {
     await attemptDelete();
 
-    await expect.poll(() => deleteArgs).toEqual([
-      { id: dataSource.key, allowReimport: false },
-    ]);
+    await expect.poll(() => deleteArgs).toEqual([{ id: dataSource.key, allowReimport: false }]);
   });
 
   it("reports how many records it deleted, by name", async () => {
@@ -65,20 +63,20 @@ describe("DataSourceManageDialog", () => {
   });
 
   it("lists the record types of the source in place of a fixed list", async () => {
-    render(DataSourceManageDialog, {
+    await render(DataSourceManageDialog, {
       props: { open: true, source: dataSource, windowDays: 30 },
     });
 
     await page.getByRole("button", { name: "Delete data..." }).click();
     const confirm = page.getByRole("alertdialog");
-    await expect.element(confirm).toHaveTextContent("Glucose");
-    await expect.element(confirm).toHaveTextContent("4,100");
-    await expect.element(confirm).toHaveTextContent("Boluses");
-    await expect.element(confirm).not.toHaveTextContent("device status");
+    await expect.element(confirm).toMatchTextContent("Glucose");
+    await expect.element(confirm).toMatchTextContent("4,100");
+    await expect.element(confirm).toMatchTextContent("Boluses");
+    await expect.element(confirm).not.toMatchTextContent("device status");
   });
 
   it("keeps the delete disabled until the shown word is typed", async () => {
-    render(DataSourceManageDialog, {
+    await render(DataSourceManageDialog, {
       props: { open: true, source: dataSource, windowDays: 30 },
     });
 
@@ -92,7 +90,7 @@ describe("DataSourceManageDialog", () => {
 
   it("tells its opener when the reader cancels", async () => {
     const onCancel = vi.fn();
-    render(DataSourceManageDialog, {
+    await render(DataSourceManageDialog, {
       props: { open: true, source: dataSource, windowDays: 30, onCancel },
     });
 
@@ -101,7 +99,7 @@ describe("DataSourceManageDialog", () => {
   });
 
   it("allows re-import when the option is checked", async () => {
-    render(DataSourceManageDialog, {
+    await render(DataSourceManageDialog, {
       props: { open: true, source: dataSource, windowDays: 30 },
     });
 
@@ -110,40 +108,40 @@ describe("DataSourceManageDialog", () => {
     await page.getByRole("textbox").fill("DELETE");
     await page.getByRole("button", { name: "Delete and allow re-import" }).click();
 
-    await expect.poll(() => deleteArgs).toEqual([
-      { id: dataSource.key, allowReimport: true },
-    ]);
+    await expect.poll(() => deleteArgs).toEqual([{ id: dataSource.key, allowReimport: true }]);
   });
 
   it("hides the delete control from a viewer", async () => {
     pageState.data = { effectivePermissions: ["glucose.read"] };
 
-    render(DataSourceManageDialog, {
+    await render(DataSourceManageDialog, {
       props: { open: true, source: dataSource, windowDays: 30 },
     });
 
     await expect.element(page.getByText("Dexcom G7")).toBeVisible();
-    expect(
-      page.getByRole("button", { name: "Delete data..." }).elements()
-    ).toHaveLength(0);
+    expect(page.getByRole("button", { name: "Delete data..." }).elements()).toHaveLength(0);
   });
 
   it("tells a caretaker why the delete is not theirs, and offers no delete", async () => {
-    pageState.data = { effectivePermissions: ["glucose.read", "treatments.readwrite", "connectors.readwrite"] };
+    pageState.data = {
+      effectivePermissions: ["glucose.read", "treatments.readwrite", "connectors.readwrite"],
+    };
 
-    render(DataSourceManageDialog, {
+    await render(DataSourceManageDialog, {
       props: { open: true, source: dataSource, windowDays: 30 },
     });
 
     await expect
       .element(page.getByTestId("data-source-delete-reason"))
-      .toHaveTextContent("Only members who can manage this site's settings can delete synced data.");
+      .toMatchTextContent(
+        "Only members who can manage this site's settings can delete synced data."
+      );
     expect(page.getByRole("button", { name: "Delete data..." }).elements()).toHaveLength(0);
   });
 
   it("gives a viewer and a settings holder no reason", async () => {
     pageState.data = { effectivePermissions: ["glucose.read"] };
-    const viewer = render(DataSourceManageDialog, {
+    const viewer = await render(DataSourceManageDialog, {
       props: { open: true, source: dataSource, windowDays: 30 },
     });
     await expect.element(page.getByText("Dexcom G7")).toBeVisible();
@@ -151,7 +149,7 @@ describe("DataSourceManageDialog", () => {
     viewer.unmount();
 
     pageState.data = { effectivePermissions: ["tenant.settings"] };
-    render(DataSourceManageDialog, {
+    await render(DataSourceManageDialog, {
       props: { open: true, source: dataSource, windowDays: 30 },
     });
     await expect.element(page.getByRole("button", { name: "Delete data..." })).toBeVisible();
@@ -159,25 +157,21 @@ describe("DataSourceManageDialog", () => {
   });
 
   it("offers the delete control to a member holding tenant.settings", async () => {
-    render(DataSourceManageDialog, {
+    await render(DataSourceManageDialog, {
       props: { open: true, source: dataSource, windowDays: 30 },
     });
 
-    await expect
-      .element(page.getByRole("button", { name: "Delete data..." }))
-      .toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Delete data..." })).toBeVisible();
   });
 
   it("offers the delete control to an owner holding the wildcard scope", async () => {
     pageState.data = { effectivePermissions: ["*"] };
 
-    render(DataSourceManageDialog, {
+    await render(DataSourceManageDialog, {
       props: { open: true, source: dataSource, windowDays: 30 },
     });
 
-    await expect
-      .element(page.getByRole("button", { name: "Delete data..." }))
-      .toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Delete data..." })).toBeVisible();
   });
 
   it("reports data that was already gone as nothing left to delete", async () => {
@@ -185,9 +179,7 @@ describe("DataSourceManageDialog", () => {
 
     await attemptDelete();
 
-    await expect
-      .element(page.getByText("Nothing left to delete"))
-      .toBeInTheDocument();
+    await expect.element(page.getByText("Nothing left to delete")).toBeInTheDocument();
     await expect
       .element(page.getByText("This data source has no data left to delete."))
       .toBeInTheDocument();
@@ -199,17 +191,13 @@ describe("DataSourceManageDialog", () => {
     await attemptDelete();
 
     await expect
-      .element(
-        page
-          .getByRole("alertdialog")
-          .getByText("A sync of the connector is running.")
-      )
+      .element(page.getByRole("alertdialog").getByText("A sync of the connector is running."))
       .toBeVisible();
     expect(toastSuccess).not.toHaveBeenCalled();
   });
 
   it("offers no delete for a source the API does not let it delete", async () => {
-    render(DataSourceManageDialog, {
+    await render(DataSourceManageDialog, {
       props: {
         open: true,
         source: { ...dataSource, canDelete: false },
@@ -218,9 +206,7 @@ describe("DataSourceManageDialog", () => {
     });
 
     await expect.element(page.getByText("Dexcom G7")).toBeVisible();
-    expect(
-      page.getByRole("button", { name: "Delete data..." }).elements()
-    ).toHaveLength(0);
+    expect(page.getByRole("button", { name: "Delete data..." }).elements()).toHaveLength(0);
   });
 
   it("keeps a server fault behind the dialog's own wording", async () => {
@@ -232,11 +218,7 @@ describe("DataSourceManageDialog", () => {
     await expect.element(failureWording.first()).toBeInTheDocument();
     // the headline and the message below it each carry the wording
     expect(failureWording.elements()).toHaveLength(2);
-    await expect
-      .element(page.getByText("db connection reset"))
-      .not.toBeInTheDocument();
-    await expect
-      .element(page.getByText("Nothing left to delete"))
-      .not.toBeInTheDocument();
+    await expect.element(page.getByText("db connection reset")).not.toBeInTheDocument();
+    await expect.element(page.getByText("Nothing left to delete")).not.toBeInTheDocument();
   });
 });

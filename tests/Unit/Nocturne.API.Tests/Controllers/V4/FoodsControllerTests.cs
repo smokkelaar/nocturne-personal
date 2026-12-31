@@ -1,3 +1,5 @@
+using Nocturne.API.Authorization;
+using Nocturne.API.Extensions;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -89,33 +91,46 @@ public class FoodsControllerTests : IDisposable
     }
 
     [Fact]
-    public async Task CreateFood_WhenTheNameSanitizesToEmpty_Returns400WithNameRequired()
+    public async Task CreateFood_LeavesARefusedNameToTheRefusalFilter()
     {
         _foodServiceMock
             .Setup(s => s.CreateNativeFoodAsync(It.IsAny<Food>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new FoodNameRequiredException());
         var controller = CreateController(null);
 
-        var result = await controller.CreateFood(new Food { Name = "<script>alert(3)</script>" });
+        var act = () => controller.CreateFood(new Food { Name = "<script>alert(3)</script>" });
+
+        await act.Should().ThrowAsync<FoodNameRequiredException>();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_null_quick_pick_item_is_refused_by_its_place_before_the_food_is_stored(bool creates)
+    {
+        var controller = CreateController(null);
+        var food = new Food { Name = "Breakfast", Type = "quickpick", Foods = [new(), null!] };
+
+        var result = creates ? await controller.CreateFood(food) : await controller.UpdateFood("stored", food);
 
         var problem = result.Result.Should().BeOfType<ObjectResult>().Subject;
         problem.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
-        problem.Value.Should().BeOfType<Microsoft.AspNetCore.Mvc.ProblemDetails>().Which.Detail.Should().Be("Name is required");
+        problem.Value.Should().BeOfType<Microsoft.AspNetCore.Mvc.ProblemDetails>()
+            .Which.Detail.Should().Be("Quick pick item at index 1 is invalid: it must not be null");
+        _foodServiceMock.VerifyNoOtherCalls();
     }
 
     [Fact]
-    public async Task UpdateFood_WhenTheNameSanitizesToEmpty_Returns400WithNameRequired()
+    public async Task UpdateFood_LeavesARefusedNameToTheRefusalFilter()
     {
         _foodServiceMock
             .Setup(s => s.UpdateFoodAsync("stored", It.IsAny<Food>(), FoodWriteMode.Native, It.IsAny<CancellationToken>()))
             .ThrowsAsync(new FoodNameRequiredException());
         var controller = CreateController(null);
 
-        var result = await controller.UpdateFood("stored", new Food { Name = "<script>alert(3)</script>" });
+        var act = () => controller.UpdateFood("stored", new Food { Name = "<script>alert(3)</script>" });
 
-        var problem = result.Result.Should().BeOfType<ObjectResult>().Subject;
-        problem.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
-        problem.Value.Should().BeOfType<Microsoft.AspNetCore.Mvc.ProblemDetails>().Which.Detail.Should().Be("Name is required");
+        await act.Should().ThrowAsync<FoodNameRequiredException>();
     }
 
     [Fact]
@@ -392,6 +407,11 @@ public class FoodsControllerTests : IDisposable
     public async Task DeleteFood_WithRemoveMode_DeletesTheAttributionsOfAFoodNamedByItsLegacyId()
     {
         var controller = CreateController(null);
+        controller.HttpContext.SetGrantedScopes(Scope.Normalize([Scope.FoodReadWrite]));
+        (await controller.DeleteFood(_seededFood.OriginalId!, "remove")).Should().BeOfType<ScopeForbiddenResult>();
+        _treatmentFoodServiceMock.Verify(
+            x => x.DeleteByFoodIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        controller.HttpContext.SetGrantedScopes(Scope.Normalize([Scope.FoodReadWrite, Scope.TreatmentsReadWrite]));
 
         var result = await controller.DeleteFood(_seededFood.OriginalId!, "remove");
 

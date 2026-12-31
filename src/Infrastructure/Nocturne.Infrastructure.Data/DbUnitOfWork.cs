@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using Nocturne.Core.Contracts.Events;
 using Nocturne.Infrastructure.Data.Extensions;
 using Nocturne.Infrastructure.Data.Services;
 
@@ -14,9 +16,20 @@ namespace Nocturne.Infrastructure.Data;
 /// A writer that accepts a unit runs on <see cref="Context"/> and never saves outside the owner's
 /// commit, disposes it or opens a transaction of its own; it may call
 /// <c>SaveChangesAsync</c> inside the work, which the commit's transaction then holds.
+/// <para>
+/// A writer that changes a row a cache holds a copy of registers the eviction with <see cref="EvictAtEnd"/>, inside
+/// the work: the keys of the row as read under the lock that orders its writers, since one read before it may be
+/// replaced by then, and the keys of the row as written, unless they are new with it. The unit runs every eviction
+/// of every attempt however the commit ends, since one that landed can still throw or be cancelled. An eviction for
+/// a write that did not land costs one read. A write that commits on a context of its own evicts in a
+/// <c>finally</c> around it.
+/// </para>
 /// </remarks>
 public sealed class DbUnitOfWork : IAsyncDisposable
 {
+    private readonly HashSet<Type> _written = [];
+    private readonly List<Action> _evictions = [];
+
     private DbUnitOfWork(NocturneDbContext context) => Context = context;
 
     /// <summary>The context every writer in the unit runs on.</summary>
@@ -66,7 +79,7 @@ public sealed class DbUnitOfWork : IAsyncDisposable
         Func<T, CancellationToken, Task<bool>>? verifySucceeded = null,
         Func<object, bool>? detachBeforeEachAttempt = null,
         CancellationToken ct = default) =>
-        Context.ExecuteInTransactionAsync(work, verifySucceeded, detachBeforeEachAttempt, ct);
+        ThenEvictAsync(() => Context.ExecuteInTransactionAsync(work, verifySucceeded, detachBeforeEachAttempt, ct: ct));
 
     /// <summary>
     /// <see cref="CommitAsync{T}"/> judged by the transaction itself
@@ -77,23 +90,102 @@ public sealed class DbUnitOfWork : IAsyncDisposable
         Func<CancellationToken, Task<T>> work,
         Func<T, bool> standsWithoutCheck,
         CancellationToken ct = default) =>
-        Context.ExecuteInTransactionJudgedByCommitAsync(work, standsWithoutCheck, ct);
+        ThenEvictAsync(() => Context.ExecuteInTransactionJudgedByCommitAsync(work, standsWithoutCheck, ct: ct));
 
     /// <inheritdoc cref="CommitAsync{T}"/>
     public Task CommitAsync(Func<CancellationToken, Task> work, CancellationToken ct = default) =>
-        Context.ExecuteInTransactionAsync(work, ct);
+        CommitAsync<object?>(
+            async token =>
+            {
+                await work(token);
+                return null;
+            },
+            ct: ct);
 
     /// <summary>
-    /// Holds the subject's row <c>FOR KEY SHARE</c> to the commit
-    /// (<see cref="TenantOwnerLock.LockSubjectRowSharedAsync"/>): what a unit that may insert a row naming
-    /// the subject takes before any lock <see cref="MembershipLock"/> orders. Called inside the work.
+    /// Runs <paramref name="evict"/>, which drops cached copies of what the unit replaces or writes, once the outermost
+    /// commit has ended, whatever its outcome, or when the unit is disposed if none ran after it. The class remarks say
+    /// which keys to drop.
+    /// </summary>
+    public void EvictAtEnd(Action evict) => _evictions.Add(evict);
+
+    private async Task<T> ThenEvictAsync<T>(Func<Task<T>> commit)
+    {
+        var joinsOuterCommit = Context.Database.CurrentTransaction is not null;
+        try
+        {
+            return await commit();
+        }
+        finally
+        {
+            if (!joinsOuterCommit)
+                Evict();
+        }
+    }
+
+    private void Evict()
+    {
+        foreach (var evict in _evictions)
+            evict();
+        _evictions.Clear();
+    }
+
+    /// <summary>
+    /// Holds the subjects' rows <c>FOR KEY SHARE</c> to the commit
+    /// (<see cref="TenantOwnerLock.LockSubjectRowsSharedAsync"/>): what a unit that may insert rows naming
+    /// them takes, all in one call, before any lock <see cref="MembershipLock"/> orders. Called inside the work.
     /// </summary>
     /// <exception cref="InvalidOperationException">No transaction is open on the context.</exception>
-    public Task LockSubjectRowSharedAsync(Guid subjectId, CancellationToken ct) =>
-        Context.LockSubjectRowSharedAsync(subjectId, ct);
+    public Task LockSubjectRowsSharedAsync(
+        IEnumerable<Guid> subjectIds, CancellationToken ct,
+        [CallerFilePath] string file = "", [CallerLineNumber] int line = 0) =>
+        Context.LockSubjectRowsSharedAsync(subjectIds, ct, file, line);
+
+    /// <summary>
+    /// Holds the membership's lock to the commit (<see cref="MembershipLock"/>), for a unit that reads what the
+    /// member made before a writer on the unit takes the lock itself. Taken after every lock that order puts first.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">No transaction is open on the context.</exception>
+    public Task LockMembershipAsync(
+        Guid tenantId, Guid subjectId, CancellationToken ct,
+        [CallerFilePath] string file = "", [CallerLineNumber] int line = 0) =>
+        Context.LockMembershipAsync(tenantId, subjectId, ct, file, line);
+
+    /// <summary>
+    /// <see cref="LockMembershipAsync"/> for each of <paramref name="subjectIds"/>, for a unit whose writers take
+    /// them one at a time: each writer then asks for a lock the unit holds, whatever order they run in.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">No transaction is open on the context.</exception>
+    public Task LockMembershipsAsync(
+        Guid tenantId, IEnumerable<Guid> subjectIds, CancellationToken ct,
+        [CallerFilePath] string file = "", [CallerLineNumber] int line = 0) =>
+        Context.LockMembershipsAsync(subjectIds.Select(subjectId => (tenantId, subjectId)), ct, file, line);
+
+    /// <summary>
+    /// Records that a writer in the unit wrote <paramref name="recordType"/>, for the owner to announce
+    /// once it has committed (<see cref="AnnounceAsync"/>).
+    /// </summary>
+    public void Wrote(Type recordType) => _written.Add(recordType);
+
+    /// <summary>
+    /// Publishes every record type the unit's writers wrote (<see cref="Wrote"/>), with no record to
+    /// announce; nothing when none did. The owner calls it after its commit, never before.
+    /// </summary>
+    public Task AnnounceAsync(IRecordChangePublisher? changes) =>
+        _written.Count == 0 ? Task.CompletedTask : changes.PublishWrittenAsync([.. _written]);
 
     /// <inheritdoc />
-    public ValueTask DisposeAsync() => Context.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await Context.DisposeAsync();
+        }
+        finally
+        {
+            Evict();
+        }
+    }
 }
 
 /// <summary>
@@ -102,12 +194,12 @@ public sealed class DbUnitOfWork : IAsyncDisposable
 /// </summary>
 public readonly struct DbContextLease : IAsyncDisposable
 {
-    private readonly bool _owned;
+    private readonly DbUnitOfWork? _unit;
 
-    private DbContextLease(NocturneDbContext context, bool owned)
+    private DbContextLease(NocturneDbContext context, DbUnitOfWork? unit)
     {
         Context = context;
-        _owned = owned;
+        _unit = unit;
     }
 
     /// <summary>The context the call runs on.</summary>
@@ -121,9 +213,9 @@ public readonly struct DbContextLease : IAsyncDisposable
         DbUnitOfWork? unit, INocturneDbContextFactory? contexts, CancellationToken ct = default)
     {
         if (unit is not null)
-            return new DbContextLease(unit.Context, owned: false);
+            return new DbContextLease(unit.Context, unit);
         ArgumentNullException.ThrowIfNull(contexts);
-        return new DbContextLease(await contexts.CreateAsync(ct), owned: true);
+        return new DbContextLease(await contexts.CreateAsync(ct), unit: null);
     }
 
     /// <summary>
@@ -134,9 +226,9 @@ public readonly struct DbContextLease : IAsyncDisposable
         DbUnitOfWork? unit, INocturneDbContextFactory? contexts, Guid tenantId, CancellationToken ct = default)
     {
         if (unit is not null)
-            return new DbContextLease(unit.Context, owned: false);
+            return new DbContextLease(unit.Context, unit);
         ArgumentNullException.ThrowIfNull(contexts);
-        return new DbContextLease(await contexts.CreateForTenantAsync(tenantId, ct), owned: true);
+        return new DbContextLease(await contexts.CreateForTenantAsync(tenantId, ct), unit: null);
     }
 
     /// <summary>
@@ -147,11 +239,24 @@ public readonly struct DbContextLease : IAsyncDisposable
         DbUnitOfWork? unit, INocturneDbContextFactory? contexts, CancellationToken ct = default)
     {
         if (unit is not null)
-            return new DbContextLease(unit.Context, owned: false);
+            return new DbContextLease(unit.Context, unit);
         ArgumentNullException.ThrowIfNull(contexts);
-        return new DbContextLease(await contexts.CreatePlatformAsync(ct), owned: true);
+        return new DbContextLease(await contexts.CreatePlatformAsync(ct), unit: null);
+    }
+
+    /// <summary>
+    /// Announces that the call wrote <paramref name="recordType"/>: to the unit when the call runs on
+    /// one, whose owner announces it once it commits (<see cref="DbUnitOfWork.AnnounceAsync"/>), else
+    /// through <paramref name="changes"/> now. A call on its own context makes it after its save.
+    /// </summary>
+    public Task WroteAsync(IRecordChangePublisher? changes, Type recordType)
+    {
+        if (_unit is null)
+            return changes.PublishWrittenAsync([recordType]);
+        _unit.Wrote(recordType);
+        return Task.CompletedTask;
     }
 
     /// <inheritdoc />
-    public ValueTask DisposeAsync() => _owned ? Context.DisposeAsync() : ValueTask.CompletedTask;
+    public ValueTask DisposeAsync() => _unit is null ? Context.DisposeAsync() : ValueTask.CompletedTask;
 }

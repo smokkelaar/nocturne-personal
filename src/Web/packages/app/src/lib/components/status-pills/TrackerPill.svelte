@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { formatLocale } from "#lib/utils/formatting.js";
+  import { formatLocale, wholePercent } from "#lib/utils/formatting.js";
   import * as Popover from "#lib/components/ui/popover/index.js";
   import { Button } from "#lib/components/ui/button/index.js";
   import type { TrackerInstanceDto, TrackerDefinitionDto } from "#lib/api/index.js";
@@ -14,14 +14,13 @@
     ageHoursSince,
     formatAge,
     formatLifespan,
+    formatTimeLeft,
   } from "#lib/components/trackers/age.svelte.js";
-  import {
-    PROGRESS_FILL,
-    VALUE_TONE,
-    alertLevel,
-    alertLevelPrefix,
-    trackerPillClasses,
-  } from "./tracker-pill-style.svelte";
+  import type { SensorReadings } from "#lib/stores/realtime-store.svelte.js";
+  import { serverTime } from "#lib/stores/server-clock.svelte.js";
+  import { reportedAge, withReportedAge } from "./reported-value.svelte";
+  import { alertLevelPrefix, trackerPillClasses } from "./tracker-pill-style.svelte";
+  import { alertLevel, SEVERITY_STYLES } from "#lib/utils/severity-style.js";
 
   interface TrackerPillProps {
     /** The tracker instance to display */
@@ -30,6 +29,8 @@
     definition?: TrackerDefinitionDto;
     /** Epoch milliseconds the reached level is judged against. */
     now: number;
+    /** What the CGM sensor last reported of itself, which only a sensor's tracker shows. */
+    sensorReadings?: SensorReadings;
     /** Additional CSS classes */
     class?: string;
     /** Callback when complete button is clicked */
@@ -45,6 +46,7 @@
     instance,
     definition,
     now,
+    sensorReadings,
     class: className,
     onComplete,
   }: TrackerPillProps = $props();
@@ -80,17 +82,44 @@
   // eslint-disable-next-line shadcn/require-static-classes -- this is the pill component, and PopoverTrigger renders unstyled.
   const pillClasses = $derived(trackerPillClasses(className));
 
-  const label = $derived(
-    instance.definitionName ?? definition?.name ?? "Tracker"
-  );
+  const label = $derived(instance.definitionName ?? definition?.name ?? "Tracker");
   const ageDisplay = $derived(formatAge(ageHours));
+
+  const category = $derived(instance.category ?? definition?.category ?? TrackerCategory.Custom);
+
+  const sensorRows = $derived.by(() => {
+    if (category !== TrackerCategory.Sensor || !sensorReadings) return [];
+    const { lifeLeftMinutes, lifeLeftMills, transmitterBatteryPercent, transmitterBatteryMills } =
+      sensorReadings;
+    const at = serverTime(now);
+    const rows: { label: string; value: string }[] = [];
+    if (lifeLeftMinutes !== null) {
+      rows.push({
+        label: "Reported by the sensor",
+        value: withReportedAge(
+          formatTimeLeft(lifeLeftMinutes / 60),
+          reportedAge(lifeLeftMills, at)
+        ),
+      });
+    }
+    if (transmitterBatteryPercent !== null) {
+      rows.push({
+        label: "Transmitter battery",
+        value: withReportedAge(
+          wholePercent(transmitterBatteryPercent),
+          reportedAge(transmitterBatteryMills, at)
+        ),
+      });
+    }
+    return rows;
+  });
 
   function handleComplete() {
     popoverOpen = false;
     onComplete?.(
       instance.id!,
       label,
-      instance.category ?? definition?.category ?? TrackerCategory.Custom,
+      category,
       (instance.definitionId ?? definition?.id ?? "").toString()
     );
   }
@@ -100,7 +129,8 @@
   <Popover.Trigger class={pillClasses} data-pill-trigger data-pill>
     {#if showProgress}
       <span
-        class="absolute bottom-0 left-3 h-px {PROGRESS_FILL[level]} w-[calc((100%-1.5rem)*var(--progress))] transition-all duration-500 ease-out"
+        class="absolute bottom-0 left-3 h-px {SEVERITY_STYLES[level]
+          .fill} w-[calc((100%-1.5rem)*var(--progress))] transition-all duration-500 ease-out"
         style:--progress={progressPercent / 100}
         aria-hidden="true"
       ></span>
@@ -112,7 +142,10 @@
       />
       {label}
     </span>
-    <span class="flex items-center gap-1 text-sm font-medium tabular-nums {VALUE_TONE[level]}" data-pill-value>
+    <span
+      class="flex items-center gap-1 text-sm font-medium tabular-nums {SEVERITY_STYLES[level].text}"
+      data-pill-value
+    >
       {#if alertPrefix}
         <TriangleAlert class="size-3.5" aria-hidden="true" />
         <span class="sr-only">{alertPrefix}</span>
@@ -120,12 +153,7 @@
       {ageDisplay}
     </span>
   </Popover.Trigger>
-  <Popover.Content
-    class="w-72 p-0"
-    align="center"
-    side="bottom"
-    data-testid="tracker-pill-popover"
-  >
+  <Popover.Content class="w-72 p-0" align="center" side="bottom" data-testid="tracker-pill-popover">
     <div class="px-4 py-3 border-b border-border">
       <h4 class="font-semibold text-sm flex items-center gap-2">
         <TrackerCategoryIcon
@@ -167,6 +195,12 @@
           </span>
         </div>
       {/if}
+      {#each sensorRows as row (row.label)}
+        <div class="flex justify-between items-center gap-2 text-sm">
+          <span class="text-muted-foreground">{row.label}</span>
+          <span class="text-right font-medium">{row.value}</span>
+        </div>
+      {/each}
       {#if instance.startNotes}
         <hr class="border-border my-2" />
         <div class="text-sm">
@@ -176,7 +210,8 @@
       {/if}
       {#if instance.startedAt}
         <div class="text-xs text-muted-foreground mt-2">
-          Started {new Date(instance.startedAt).toLocaleString(formatLocale(), {
+          Started
+          {new Date(instance.startedAt).toLocaleString(formatLocale(), {
             month: "short",
             day: "numeric",
             hour: "2-digit",
@@ -186,12 +221,7 @@
       {/if}
     </div>
     <div class="p-2 border-t border-border">
-      <Button
-        variant="outline"
-        size="sm"
-        class="w-full"
-        onclick={handleComplete}
-      >
+      <Button variant="outline" size="sm" class="w-full" onclick={handleComplete}>
         <Check class="h-4 w-4 mr-2" />
         Complete tracker
       </Button>

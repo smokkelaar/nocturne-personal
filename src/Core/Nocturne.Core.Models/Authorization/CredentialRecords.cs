@@ -41,7 +41,11 @@ public sealed record NewTotpCredential(
     string? Label,
     DateTime CreatedAt,
     long? LastUsedStep,
-    DateTime? LastUsedAt);
+    DateTime? LastUsedAt)
+{
+    /// <summary>The id the credential is stored under.</summary>
+    public Guid Id { get; init; } = Guid.CreateVersion7();
+}
 
 /// <summary>What verifying a code needs of a TOTP credential: the secret in clear and the last step consumed.</summary>
 public sealed record TotpCredentialSecret(Guid Id, byte[] SecretKey, long? LastUsedStep);
@@ -56,6 +60,14 @@ public sealed record NewTrustedDevice(
     string? DeviceDescription,
     DateTime CreatedAt,
     DateTime ExpiresAt);
+
+/// <summary>
+/// The sign-in a device is trusted on the strength of. The device is stored only while the subject still holds
+/// the authenticator and the session is still live.
+/// </summary>
+/// <param name="AuthenticatorId">The authenticator whose code was accepted.</param>
+/// <param name="SessionTokenHash">The hash of the refresh token the sign-in was issued.</param>
+public sealed record DeviceTrustBasis(Guid AuthenticatorId, string SessionTokenHash);
 
 /// <summary>A trusted device as stored; the token itself is held only by the device.</summary>
 public sealed record TrustedDeviceRecord(

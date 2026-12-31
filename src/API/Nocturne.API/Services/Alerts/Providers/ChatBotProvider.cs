@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Nocturne.API.Authorization;
@@ -43,7 +44,8 @@ namespace Nocturne.API.Services.Alerts.Providers;
 /// <para>
 /// The route answers 202 once it has accepted the dispatch and sends in the background, so a
 /// success here means the web app took the dispatch, not that the platform has the message.
-/// The bot records the delivery <c>delivered</c> or <c>failed</c> itself through the API.
+/// The bot records the delivery <c>delivered</c> or <c>failed</c> itself through the API, and
+/// <see cref="AlertSweepJob"/> fails one it never reported on after <see cref="ReportBound"/>.
 /// </para>
 /// </remarks>
 internal sealed class ChatBotProvider(
@@ -60,6 +62,22 @@ internal sealed class ChatBotProvider(
     /// built by hand to carry the service-auth headers.
     /// </summary>
     private static readonly JsonSerializerOptions DispatchJsonOptions = new(JsonSerializerDefaults.Web);
+
+    /// <summary>
+    /// How long a chat delivery may stay <c>pending</c> before <see cref="AlertSweepJob"/> fails it:
+    /// the bot records its own outcome, and a web app that stopped mid-send never does. A report
+    /// that comes later still replaces the failure (<see cref="AlertDeliveryService.MarkDeliveredAsync"/>).
+    /// </summary>
+    public static readonly TimeSpan ReportBound = TimeSpan.FromMinutes(5);
+
+    public const string NoReport =
+        "The chat bot did not report back within 5 minutes; the alert may not have been posted.";
+
+    /// <summary>
+    /// The most of a refusal's reason a delivery records. The route writes it, but the delivery row's
+    /// error column has no length, so the row never holds more than this of what the route sent.
+    /// </summary>
+    private const int RefusalReasonLimit = 200;
 
     /// <summary>
     /// The set of <see cref="ChannelType"/> values that this provider can deliver to.
@@ -83,6 +101,7 @@ internal sealed class ChatBotProvider(
     /// <param name="channelType">The target channel type (e.g. Discord DM, Telegram group).</param>
     /// <param name="destination">Platform-specific destination identifier (user/channel ID).</param>
     /// <param name="payload">The <see cref="AlertPayload"/> to deliver.</param>
+    /// <param name="recipient">What the recipient may change (<see cref="AlertChannelStates.RecipientOf"/>).</param>
     /// <param name="ct">Cancellation token.</param>
     /// <exception cref="InvalidOperationException">
     /// Thrown when <c>WEB_URL</c>, the instance key, or the tenant slug is unavailable. See the
@@ -92,7 +111,40 @@ internal sealed class ChatBotProvider(
     /// Thrown when the web app does not accept the dispatch within <see cref="AlertDeliveryClient.Timeout"/>. The
     /// caller's own cancellation is not a timeout and propagates as cancellation.
     /// </exception>
-    public async Task SendAsync(Guid deliveryId, ChannelType channelType, string destination, AlertPayload payload, CancellationToken ct)
+    public Task SendAsync(Guid deliveryId, ChannelType channelType, string destination, AlertPayload payload, ChatAlertRecipient recipient, CancellationToken ct) =>
+        PostAsync("dispatch", deliveryId, channelType, tenantSlug => new ChatAlertDispatch
+        {
+            DeliveryId = deliveryId,
+            ChannelType = channelType,
+            Destination = destination,
+            Payload = payload,
+            Recipient = recipient,
+            TenantSlug = tenantSlug,
+        }, ct);
+
+    /// <summary>
+    /// Sends a relay notice, with the site's <paramref name="display"/> for its time. It goes to a route of
+    /// its own, which a web app from before it answers 404 and so never shows as an alert. The bot reports
+    /// <paramref name="deliveryId"/> as it reports an alert's.
+    /// </summary>
+    /// <inheritdoc cref="SendAsync"/>
+    public Task SendNoticeAsync(
+        Guid deliveryId, ChannelType channelType, string destination, RelayNoticeMessage notice, ChatDisplay display, CancellationToken ct) =>
+        PostAsync("notice", deliveryId, channelType, tenantSlug => new ChatRelayNoticeDispatch
+        {
+            DeliveryId = deliveryId,
+            ChannelType = channelType,
+            Destination = destination,
+            Kind = notice.Kind,
+            Site = notice.Site,
+            Since = notice.Since,
+            TimeZone = display.TimeZone,
+            TimeFormat = display.TimeFormat,
+            TenantSlug = tenantSlug,
+        }, ct);
+
+    private async Task PostAsync<TBody>(
+        string route, Guid deliveryId, ChannelType channelType, Func<string, TBody> body, CancellationToken ct)
     {
         // Internal address only — see the remarks on this type for why the public
         // base URL is not an acceptable substitute.
@@ -122,36 +174,81 @@ internal sealed class ChatBotProvider(
         try
         {
             var client = httpClientFactory.CreateClient(HttpClientName);
-            var dispatchUrl = $"{webUrl.TrimEnd('/')}/api/v4/bot/dispatch";
+            var dispatchUrl = $"{webUrl.TrimEnd('/')}/api/v4/bot/{route}";
 
             using var request = new HttpRequestMessage(HttpMethod.Post, dispatchUrl)
             {
-                Content = JsonContent.Create(new
-                {
-                    DeliveryId = deliveryId,
-                    ChannelType = channelType,
-                    Destination = destination,
-                    Payload = payload,
-                    TenantSlug = tenantSlug,
-                }, options: DispatchJsonOptions),
+                Content = JsonContent.Create(body(tenantSlug), options: DispatchJsonOptions),
             };
 
             request.Headers.Add(ServiceNames.Headers.InstanceKey, instanceKeyDigest);
             request.Headers.Add(ServiceNames.Headers.InstanceService, ServiceNames.NocturneApi);
 
-            var response = await client.SendAsync(request, ct);
+            using var response = await client.SendAsync(request, ct);
 
-            response.EnsureSuccessStatusCode();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException(
+                    await RefusalAsync(response, ct), inner: null, response.StatusCode);
+            }
 
             logger.LogDebug(
-                "Chat bot alert dispatched for delivery {DeliveryId} via {ChannelType}",
-                deliveryId, channelType);
+                "Chat bot {Route} accepted for delivery {DeliveryId} via {ChannelType}",
+                route, deliveryId, channelType);
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {
             throw new TimeoutException(
                 $"The chat bot did not answer within {AlertDeliveryClient.Timeout.TotalSeconds} seconds",
                 ex);
+        }
+    }
+
+    /// <summary>
+    /// What a failure of <see cref="SendAsync"/> says about the message. The route sends only after its 202,
+    /// so an answer of its own means that nothing was sent; one from in front of it, or none, can follow a
+    /// dispatch it took. A request the route could not read, or a server that is not configured, stays so.
+    /// </summary>
+    internal static ChatSendFailure FailureOf(Exception failure) => failure switch
+    {
+        InvalidOperationException => ChatSendFailure.Refused,
+        HttpRequestException { StatusCode: HttpStatusCode.BadRequest } => ChatSendFailure.Refused,
+        HttpRequestException { StatusCode: HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout } => ChatSendFailure.Unknown,
+        HttpRequestException { StatusCode: not null } => ChatSendFailure.NotSent,
+        HttpRequestException
+        {
+            HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError
+                or HttpRequestError.SecureConnectionError
+        } => ChatSendFailure.NotSent,
+        _ => ChatSendFailure.Unknown,
+    };
+
+    /// <summary>
+    /// The status, with the reason the route gave in its <c>{ "error": "..." }</c> body when it gave one.
+    /// </summary>
+    private static async Task<string> RefusalAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        var status = (int)response.StatusCode;
+        return ReasonIn(await response.Content.ReadAsStringAsync(ct)) is { } reason
+            ? $"{status}: {ColumnText.Fit(reason, RefusalReasonLimit)}"
+            : $"{status} ({response.ReasonPhrase})";
+    }
+
+    private static string? ReasonIn(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            return document.RootElement is { ValueKind: JsonValueKind.Object } root
+                   && root.TryGetProperty("error", out var error)
+                   && error.ValueKind == JsonValueKind.String
+                   && error.GetString() is { Length: > 0 } reason
+                ? reason
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 }

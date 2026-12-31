@@ -6,22 +6,19 @@ namespace Nocturne.Core.Models.Configuration;
 /// </summary>
 public static class EnergyUnits
 {
-    public const string Kilojoules = "kJ";
-    public const string Kilocalories = "kcal";
-
-    internal static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { Kilojoules, Kilocalories };
+    internal static readonly HashSet<string> Allowed = UserDisplayPreferences.AllowedOf<EnergyUnitPreference>();
 
     /// <summary>
-    /// Regions whose food labels lead with kilojoules. Display languages carry no region, so an
-    /// empty region format never selects one.
+    /// The unit a person who follows their region is shown: kilojoules where food labels lead with
+    /// them. Display languages carry no region, so an empty region format never selects kilojoules.
     /// </summary>
-    private static readonly HashSet<string> KilojouleRegions = new(StringComparer.Ordinal) { "en-AU", "en-NZ", "en-ZA" };
-
-    /// <summary>The unit to display: the user's explicit choice, else the default for their region format.</summary>
-    public static string Resolve(string? energyUnit, string? regionFormat) =>
-        energyUnit is not null && Allowed.Contains(energyUnit)
-            ? energyUnit
-            : regionFormat is not null && KilojouleRegions.Contains(regionFormat)
-                ? Kilojoules
-                : Kilocalories;
+    public static EnergyUnitPreference OfRegion(RegionFormatPreference regionFormat) => regionFormat switch
+    {
+        RegionFormatPreference.EnAu or RegionFormatPreference.EnNz or RegionFormatPreference.EnZa =>
+            EnergyUnitPreference.Kilojoules,
+        _ => EnergyUnitPreference.Kilocalories,
+    };
 }
+
+/// <summary>A region format and the energy unit a person who follows it is shown.</summary>
+public sealed record RegionEnergyUnit(RegionFormatPreference RegionFormat, EnergyUnitPreference EnergyUnit);

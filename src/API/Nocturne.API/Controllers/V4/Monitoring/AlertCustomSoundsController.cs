@@ -1,7 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using OpenApi.Remote.Attributes;
 using Nocturne.API.Attributes;
 using Nocturne.API.Controllers.V4.Base;
 using Nocturne.API.Helpers;
@@ -31,20 +30,24 @@ namespace Nocturne.API.Controllers.V4.Monitoring;
 [DenyNoAccountViewer]
 public class AlertCustomSoundsController : ControllerBase
 {
+    /// <summary>The most sounds a site keeps.</summary>
+    internal const int MaxSounds = 100;
+
     private readonly INocturneDbContextFactory _contextFactory;
     private readonly ILogger<AlertCustomSoundsController> _logger;
+    private readonly TimeProvider _time;
 
     /// <summary>
     /// Initializes a new instance of <see cref="AlertCustomSoundsController"/>.
     /// </summary>
-    /// <param name="contextFactory">Tenant-scoped factory for creating <see cref="NocturneDbContext"/> instances.</param>
-    /// <param name="logger">Logger instance.</param>
     public AlertCustomSoundsController(
         INocturneDbContextFactory contextFactory,
-        ILogger<AlertCustomSoundsController> logger)
+        ILogger<AlertCustomSoundsController> logger,
+        TimeProvider time)
     {
         _contextFactory = contextFactory;
         _logger = logger;
+        _time = time;
     }
 
     /// <summary>
@@ -52,7 +55,6 @@ public class AlertCustomSoundsController : ControllerBase
     /// </summary>
     [HttpPost]
     [RequireScope(Scope.AlertsReadWrite)]
-    [RemoteCommand(Invalidates = ["GetSounds"])]
     [RequestSizeLimit(512_000)]
     [ProducesResponseType(typeof(AlertCustomSoundResponse), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -71,15 +73,18 @@ public class AlertCustomSoundsController : ControllerBase
 
         await using var db = await _contextFactory.CreateAsync(ct);
 
+        if (await db.AlertCustomSounds.CountAsync(ct) >= MaxSounds)
+            return this.BadRequestProblem($"A site keeps at most {MaxSounds} sounds. Delete one first.");
+
         var entity = new AlertCustomSoundEntity
         {
             Id = Guid.CreateVersion7(),
             TenantId = db.TenantId,
-            Name = file.FileName,
+            Name = SoundName(file.FileName),
             MimeType = mimeType,
             Data = data,
             FileSize = data.Length,
-            CreatedAt = DateTime.UtcNow,
+            CreatedAt = _time.GetUtcNow().UtcDateTime,
         };
 
         db.AlertCustomSounds.Add(entity);
@@ -97,12 +102,25 @@ public class AlertCustomSoundsController : ControllerBase
         return StatusCode(StatusCodes.Status201Created, response);
     }
 
+    /// <summary>The file name as the column can hold it: cut at its length, with the extension kept.</summary>
+    internal static string SoundName(string fileName)
+    {
+        var name = fileName.Replace("\0", "");
+        if (name.Length <= AlertCustomSoundEntity.MaxNameLength)
+            return name;
+
+        var extension = Path.GetExtension(name);
+        if (extension.Length > 8)
+            extension = "";
+        var stem = name[..(AlertCustomSoundEntity.MaxNameLength - extension.Length)];
+        return (char.IsHighSurrogate(stem[^1]) ? stem[..^1] : stem) + extension;
+    }
+
     /// <summary>
     /// List all custom sounds for the current tenant (metadata only, no audio data).
     /// </summary>
     [HttpGet]
     [RequireScope(Scope.AlertsRead)]
-    [RemoteQuery]
     [ProducesResponseType(typeof(List<AlertCustomSoundResponse>), StatusCodes.Status200OK)]
     public async Task<ActionResult<List<AlertCustomSoundResponse>>> GetSounds(CancellationToken ct)
     {
@@ -151,7 +169,6 @@ public class AlertCustomSoundsController : ControllerBase
     /// </summary>
     [HttpDelete("{id:guid}")]
     [RequireScope(Scope.AlertsReadWrite)]
-    [RemoteCommand(Invalidates = ["GetSounds"])]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult> DeleteSound(Guid id, CancellationToken ct)

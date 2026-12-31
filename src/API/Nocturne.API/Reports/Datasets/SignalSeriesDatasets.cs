@@ -5,10 +5,12 @@ using Nocturne.API.Controllers.V4.Base;
 using Nocturne.API.Services.Analytics;
 using Nocturne.Core.Clinical.LoopAnalysis;
 using Nocturne.Core.Constants;
+using Nocturne.Core.Contracts.Analytics;
 using Nocturne.Core.Contracts.Repositories;
 using Nocturne.Core.Contracts.V4.Repositories;
 using Nocturne.Core.Models;
 using Nocturne.Core.Models.Authorization;
+using Nocturne.Core.Models.Services;
 using Nocturne.Infrastructure.Data.Services;
 
 namespace Nocturne.API.Reports.Datasets;
@@ -169,8 +171,8 @@ internal sealed class SleepNightsDataset : ReportDataset<SleepNightsParameters>
             [
                 ReportFacts.Count("Sessions", sessions.Count).Of("night"),
                 .. figures.Where(f => f.Values.Count > 0).Take(ReportFacts.Max - 1)
-                    .Select(f => new ReportFact($"Mean {f.Words[..1].ToLowerInvariant()}{f.Words[1..]}", ReportFacts.Number(f.Values.Average(), f.Format),
-                        f.Unit.Length == 0 ? null : f.Unit, About: [f.Field])),
+                    .Select(f => ReportFacts.Figure($"Mean {f.Words[..1].ToLowerInvariant()}{f.Words[1..]}", f.Values.Average(),
+                        f.Unit.Length == 0 ? null : f.Unit, f.Format).Of(f.Field)),
             ],
             Sentence = sentence ?? lines[0],
             SentenceAbout = about,
@@ -278,7 +280,7 @@ internal sealed class SleepBiometricsDataset : ReportDataset<SleepBiometricsPara
         var lines = new List<string> { $"Body readings during sleep from {context}: {ReportFacts.Plural(samples.Count, "sample")}." };
         lines.AddRange(new[] { sentence }.OfType<string>().Concat(others.Select(o => o.Text)));
         var facts = figures.Where(f => f.Values.Count > 0)
-            .Select(f => new ReportFact($"Lowest {f.Words[..1].ToLowerInvariant()}{f.Words[1..]}", ReportFacts.Number(f.Values.Min(), f.Format), f.Unit, About: [f.Field]))
+            .Select(f => ReportFacts.Figure($"Lowest {f.Words[..1].ToLowerInvariant()}{f.Words[1..]}", f.Values.Min(), f.Unit, f.Format).Of(f.Field))
             .ToList();
         string? cutNote = cut
             ? $"Only the first {MaxSamples} samples are shown, to {ReportFacts.Instant(DateTimeOffset.FromUnixTimeMilliseconds(samples[^1].Mills), request.Clock)}."
@@ -336,7 +338,7 @@ internal sealed class LabHbA1cDataset : ReportDataset<LabHbA1cParameters>
     public override IReadOnlyList<ReportField> Fields { get; } =
     [
         new("day", "Day", ReportFieldKind.Day, null, "The local day it was measured: its midnight, Unix milliseconds."),
-        new("hba1c", "Lab HbA1c", ReportFieldKind.Percent, "%", "The HbA1c result, in percent (NGSP).", Color: ChartColor.GlucoseInRange, Aggregate: ReportAggregate.Last),
+        new("hba1c", "Lab HbA1c", ReportFieldKind.Number, ReportField.A1cUnit, "The HbA1c result, in percent (NGSP) or mmol/mol (IFCC).", Color: ChartColor.GlucoseInRange, Aggregate: ReportAggregate.Last),
     ];
 
     public override IReadOnlyList<ReportPanelKind> PanelKinds { get; } = [ReportPanelKind.Table];
@@ -353,6 +355,7 @@ internal sealed class LabHbA1cDataset : ReportDataset<LabHbA1cParameters>
     public override async Task<ReportDatasetOutput> RunAsync(LabHbA1cParameters parameters, ReportDatasetRequest request, CancellationToken cancellationToken)
     {
         var zone = await SignalRows.ZoneAsync(request, cancellationToken);
+        var mmolMol = request.A1cMmolMol;
         var (start, end) = StoredDays(request.From, request.To, zone);
         await using var db = await request.Services.GetRequiredService<INocturneDbContextFactory>().CreateAsync(cancellationToken);
         var results = await db.LabHbA1cResults.AsNoTracking()
@@ -372,9 +375,9 @@ internal sealed class LabHbA1cDataset : ReportDataset<LabHbA1cParameters>
 
         var rows = results.Select(r => SignalRows.Row(
             ("day", Midnight(DateOnly.FromDateTime(r.MeasuredAt), zone)),
-            ("hba1c", ScaledRounding.Round(r.ValuePercent, 1)))).ToList();
+            ("hba1c", ReportA1c.Value(r.ValuePercent, mmolMol)))).ToList();
         var latest = results[^1];
-        var sentence = $"Latest lab HbA1c: {ReportFacts.Number(latest.ValuePercent)}% on {request.Clock.Date(DateOnly.FromDateTime(latest.MeasuredAt))}, "
+        var sentence = $"Latest lab HbA1c: {ReportA1c.WithUnit(latest.ValuePercent, mmolMol)} on {request.Clock.Date(DateOnly.FromDateTime(latest.MeasuredAt))}, "
             + $"of {ReportFacts.Plural(results.Count, "result")} in this period.";
         string? cutNote = cut
             ? $"Only the first {Budget} results are shown, to {request.Clock.Date(DateOnly.FromDateTime(latest.MeasuredAt))}."
@@ -385,11 +388,11 @@ internal sealed class LabHbA1cDataset : ReportDataset<LabHbA1cParameters>
             CutNote = cutNote,
             Resolution = new ReportResolution(0, 0, stored, rows.Count, cut),
             Summary = sentence + (results.Count > 1
-                ? $"\nFrom {ReportFacts.Number(results.Min(r => r.ValuePercent))}% to {ReportFacts.Number(results.Max(r => r.ValuePercent))}%."
+                ? $"\nFrom {ReportA1c.WithUnit(results.Min(r => r.ValuePercent), mmolMol)} to {ReportA1c.WithUnit(results.Max(r => r.ValuePercent), mmolMol)}."
                 : "") + (cutNote is null ? "" : $"\n{cutNote}"),
             Facts =
             [
-                new ReportFact("Latest", ReportFacts.Number(latest.ValuePercent), "%", request.Clock.Date(DateOnly.FromDateTime(latest.MeasuredAt)), ["hba1c"]),
+                ReportA1c.Fact("Latest", latest.ValuePercent, mmolMol, ReportText.Words(request.Clock.Date(DateOnly.FromDateTime(latest.MeasuredAt)))).Of("hba1c"),
                 ReportFacts.Count("Results", results.Count).Of("hba1c"),
             ],
             Sentence = sentence,
@@ -411,6 +414,109 @@ internal sealed class LabHbA1cDataset : ReportDataset<LabHbA1cParameters>
     }
 
     internal static long Midnight(DateOnly day, TimeZoneInfo zone) => LocalSlotBinning.DayStartMills(day, zone);
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record EHbA1cParameters : ReportDatasetParameters
+{
+    public const string Name = "ehba1c";
+}
+
+/// <summary>
+/// The estimated HbA1c of each local day, as the eHbA1c report computes it (<see cref="IDataOverviewService.GetEHbA1cTimelineAsync"/>):
+/// a recency-weighted mean of the trailing 90 days of sensor and meter glucose, converted with the ADAG formula. A day
+/// whose window holds too few readings has no row.
+/// </summary>
+internal sealed class EHbA1cDataset : ReportDataset<EHbA1cParameters>
+{
+    public override string Label => "Estimated HbA1c";
+
+    public override string Description => "The estimated HbA1c of each day, from the glucose of the 90 days before it.";
+
+    public override string RequiredScope => Scope.GlucoseRead;
+
+    public override IReadOnlyList<ReportField> Fields { get; } =
+    [
+        new("day", "Day", ReportFieldKind.Day, null, "Local midnight at the start of the day, Unix milliseconds."),
+        new("ehba1c", "eHbA1c", ReportFieldKind.Number, ReportField.A1cUnit, "The estimated HbA1c, in percent (NGSP) or mmol/mol (IFCC).", Color: ChartColor.Chart4, Aggregate: ReportAggregate.Mean),
+        new("weightedMean", "Weighted mean glucose", ReportFieldKind.Number, ReportField.GlucoseUnit,
+            "The recency-weighted mean glucose of the 90 days the estimate reads.", Color: ChartColor.GlucoseInRange, Aggregate: ReportAggregate.Mean),
+        .. SensorRangeShareFields.Of("readings in the 90 days"),
+    ];
+
+    public override IReadOnlyList<ReportPanelKind> PanelKinds { get; } = [ReportPanelKind.Table];
+
+    public override IReadOnlyList<ReportMark> Marks { get; } = [ReportMark.Line, ReportMark.Points];
+
+    public override ReportLayerBindings? DefaultBindings(ReportMark mark) =>
+        mark is ReportMark.Line or ReportMark.Points ? new ReportLayerBindings { X = "day", Y = ["ehba1c"] } : null;
+
+    public override TimeSpan DefaultRange => TimeSpan.FromDays(V4ReadLimits.MaxAnalyticsSpanDays);
+
+    public override int PointBudget => V4ReadLimits.MaxAnalyticsSpanDays + 1;
+
+    public override async Task<ReportDatasetOutput> RunAsync(EHbA1cParameters parameters, ReportDatasetRequest request, CancellationToken cancellationToken)
+    {
+        if (request.HistoryClamped)
+            return SignalRows.Empty("Estimated HbA1c is unavailable with restricted glucose history.", "The estimate needs access to its trailing 90-day window.");
+        var zone = await SignalRows.ZoneAsync(request, cancellationToken);
+        var first = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(request.From, zone).DateTime);
+        var last = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(request.To.AddTicks(-1), zone).DateTime);
+        var overview = request.Services.GetRequiredService<IDataOverviewService>();
+
+        var mmolMol = request.A1cMmolMol;
+        var points = new List<(DateOnly Day, EHbA1cPoint Point)>();
+        for (var year = first.Year; year <= last.Year; year++)
+        {
+            var timeline = await overview.GetEHbA1cTimelineAsync(year, null, cancellationToken);
+            request.ReadLog.Record("glucose", timeline.SensorReadingCount);
+            request.ReadLog.Record("meter_glucose", timeline.MeterReadingCount);
+            if (timeline.TimeZoneUnavailableReason is not null)
+                return SignalRows.Empty("Set a valid profile time zone to show estimated HbA1c by local day.", "The profile time zone is unavailable.");
+            foreach (var point in timeline.Points)
+                if (DateOnly.TryParseExact(point.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)
+                    && day >= first && day <= last)
+                    points.Add((day, point));
+        }
+        points.Sort((a, b) => a.Day.CompareTo(b.Day));
+
+        var context = $"{ReportFacts.Window(request.From, request.To, request.Clock)}. {ReportFacts.Plural(points.Count, "day")} with an estimate.";
+        if (points.Count == 0)
+            return SignalRows.Empty("No estimated HbA1c in this period: each day needs at least 30 glucose readings in its trailing 90-day window.", context);
+
+        var rows = points.Select(p =>
+        {
+            var row = new Dictionary<string, object?>
+            {
+                ["day"] = LabHbA1cDataset.Midnight(p.Day, zone),
+                ["ehba1c"] = ReportA1c.Value(p.Point.EstimatedA1cPercent, mmolMol),
+                ["weightedMean"] = ReportGlucose.Scale(p.Point.WeightedAverageGlucoseMgdl, request.UseMmol),
+            };
+            SensorRangeShareFields.Put(row, p.Point.OutsideSensorRange);
+            return (IReadOnlyDictionary<string, object?>)row;
+        }).ToList();
+        var latest = points[^1];
+        var values = points.Select(p => p.Point.EstimatedA1cPercent).ToList();
+        var sentence = $"Latest estimated HbA1c: {ReportA1c.WithUnit(latest.Point.EstimatedA1cPercent, mmolMol)} on {request.Clock.Date(latest.Day)}."
+            + (SensorRangeShareFields.Note(latest.Point.OutsideSensorRange, "The mean behind it", "the readings") is { } note ? " " + note : "");
+        return new ReportDatasetOutput
+        {
+            Rows = rows,
+            Resolution = new ReportResolution(0, 0, rows.Count, rows.Count, false),
+            Summary = sentence + (points.Count > 1
+                ? $"\nFrom {ReportA1c.WithUnit(values.Min(), mmolMol)} to {ReportA1c.WithUnit(values.Max(), mmolMol)}."
+                : ""),
+            Facts =
+            [
+                ReportA1c.Fact("Latest", latest.Point.EstimatedA1cPercent, mmolMol, ReportText.Words(request.Clock.Date(latest.Day))).Of("ehba1c"),
+                ReportA1c.Fact("Lowest", values.Min(), mmolMol).Of("ehba1c"),
+                ReportA1c.Fact("Highest", values.Max(), mmolMol).Of("ehba1c"),
+            ],
+            Sentence = sentence,
+            SentenceAbout = ["ehba1c"],
+            Context = context,
+        };
+    }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -495,8 +601,8 @@ internal sealed class BodyWeightDataset : ReportDataset<BodyWeightParameters>
                 + (cutNote is null ? "" : $"\n{cutNote}"),
             Facts =
             [
-                new ReportFact("Latest", ReportFacts.Number(weights[^1]), "kg", About: ["weight"]),
-                new ReportFact("Change", $"{(change >= 0 ? "+" : "")}{ReportFacts.Number(change)}", "kg", since, ["weight"]),
+                ReportFacts.Figure("Latest", weights[^1], "kg").Of("weight"),
+                ReportFacts.Figure("Change", change, "kg", note: ReportText.Words(since), signed: true).Of("weight"),
             ],
             CompleteFrom = cut ? records[0].Mills : null,
             CutNote = cutNote,
@@ -538,7 +644,7 @@ internal sealed class SensorDetailDataset : ReportDataset<SensorDetailParameters
     public override IReadOnlyList<ReportField> Fields { get; } =
     [
         new("time", "Time", ReportFieldKind.Time, null, "When the sensor read it, Unix milliseconds."),
-        new("trendRate", "Glucose rate of change", ReportFieldKind.Number, ReportField.GlucoseUnit + "/min",
+        new("trendRate", "Glucose rate of change", ReportFieldKind.Number, ReportField.GlucoseRateUnit,
             "How fast glucose was changing, as the sensor reported it, per minute. Negative when it was falling.", Color: ChartColor.Chart4,
             Aggregate: ReportAggregate.Mean),
         new("noise", "Sensor noise", ReportFieldKind.Number, null, "The noise level the sensor reported, 0 (none) to 4 (heavy).",
@@ -579,8 +685,8 @@ internal sealed class SensorDetailDataset : ReportDataset<SensorDetailParameters
             var fastestFall = Rate(rates.Min(), request.UseMmol)!.Value;
             var fastestRise = Rate(rates.Max(), request.UseMmol)!.Value;
             sentences.Add(new($"Rate of change: from {ReportFacts.Number(fastestFall, "0.##")} to {ReportFacts.Number(fastestRise, "0.##")} {unit}.", ["trendRate"]));
-            facts.Add(new ReportFact("Fastest fall", ReportFacts.Number(fastestFall, "0.##"), unit, About: ["trendRate"]));
-            facts.Add(new ReportFact("Fastest rise", ReportFacts.Number(fastestRise, "0.##"), unit, About: ["trendRate"]));
+            facts.Add(ReportFacts.Figure("Fastest fall", fastestFall, unit, "0.##").Of("trendRate"));
+            facts.Add(ReportFacts.Figure("Fastest rise", fastestRise, unit, "0.##").Of("trendRate"));
         }
         if (readings.Any(r => r.Noise is not null))
         {
@@ -728,7 +834,7 @@ internal sealed class MeterGlucoseDataset : ReportDataset<MeterGlucoseParameters
             Rows = [new Dictionary<string, object?> { ["checksPerDay"] = perDay }],
             Summary = $"Meter readings from {window}.\n{sentence}",
             Facts = perDay is { } value
-                ? [new ReportFact("Meter checks per day", ReportFacts.Number(value), null, $"{ReportFacts.Plural(readings, "reading")} in {ReportFacts.Number(days)} days", ["checksPerDay"])]
+                ? [ReportFacts.Figure("Meter checks per day", value, note: ReportFacts.InDays(readings, "reading", days)).Of("checksPerDay")]
                 : [],
             Sentence = sentence,
             Context = $"{window}. {ReportFacts.Plural(readings, "meter reading")}.",

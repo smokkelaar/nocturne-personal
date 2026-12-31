@@ -1,3 +1,4 @@
+using Nocturne.Core.Models;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -34,7 +35,7 @@ public sealed class InstanceKeyChangeServiceTests : IDisposable
 
     private readonly ISecretEncryptionService _oldKey = Encryption("the-old-instance-key");
     private readonly ISecretEncryptionService _newKey = Encryption("the-new-instance-key");
-    private readonly ScanClock _clock = new(new DateTimeOffset(2026, 10, 27, 12, 0, 0, TimeSpan.Zero));
+    private readonly TimerObservingClock _clock = new(new DateTimeOffset(2026, 10, 27, 12, 0, 0, TimeSpan.Zero));
     // Never moves, so the snapshot never starts its unawaited refresh past the TTL, which would read the
     // shared connection while the test does.
     private readonly FakeTimeProvider _snapshotClock = new(new DateTimeOffset(2026, 10, 27, 12, 0, 0, TimeSpan.Zero));
@@ -44,6 +45,7 @@ public sealed class InstanceKeyChangeServiceTests : IDisposable
     private readonly List<(string UserId, string Type, string SourceId, NotificationArchiveReason Reason)> _archived = [];
     private readonly Dictionary<Guid, string[]> _owners = [];
     private readonly ListLogger<InstanceKeyChangeService> _log = new();
+    private readonly ListLogger<OwnerNotices> _noticeLog = new();
     private ISecretEncryptionService _key;
     private string? _failFor;
     private readonly ServiceProvider _provider;
@@ -115,7 +117,7 @@ public sealed class InstanceKeyChangeServiceTests : IDisposable
 
         var notice = _sent[0];
         notice.Actions.Select(a => a.ActionId).Should().Equal(
-            InstanceKeyChangeService.OpenConnectorsActionId, InstanceKeyChangeService.OpenAlertsActionId);
+            NotificationActionId.OpenConnectors.ToWireString(), NotificationActionId.OpenAlerts.ToWireString());
         ((IEnumerable<string>)notice.Metadata["Connectors"]).Should().ContainSingle()
             .Which.Should().Be(DisplayName("dexcom"));
         ((IEnumerable<UndecryptableAlertChannel>)notice.Metadata["AlertChannels"]).Should().Equal(
@@ -144,7 +146,7 @@ public sealed class InstanceKeyChangeServiceTests : IDisposable
 
         var affected = _database.ContextFactory.AsNocturneFactory(Affected);
         var found = await new UndecryptableSecretScanner(
-            affected, new ConnectorConfigurationRepository(affected), new AlertRuleRepository(affected, TimeProvider.System), _newKey).ScanTenantAsync(CancellationToken.None);
+            affected, new ConnectorConfigurationRepository(affected, time: TimeProvider.System), new AlertRuleRepository(affected, TimeProvider.System), _newKey).ScanTenantAsync(CancellationToken.None);
 
         found.AlertChannels.Select(c => (c.RuleName, c.Destination)).Should().Equal(
             ("Bare", ""), ("Mixed", "a.example.com"));
@@ -169,7 +171,7 @@ public sealed class InstanceKeyChangeServiceTests : IDisposable
 
         var affected = _database.ContextFactory.AsNocturneFactory(Affected);
         var found = await new UndecryptableSecretScanner(
-            affected, new ConnectorConfigurationRepository(affected), new AlertRuleRepository(affected, TimeProvider.System), _newKey).ScanTenantAsync(CancellationToken.None);
+            affected, new ConnectorConfigurationRepository(affected, time: TimeProvider.System), new AlertRuleRepository(affected, TimeProvider.System), _newKey).ScanTenantAsync(CancellationToken.None);
 
         found.Connectors.Select(c => c.ConnectorName).Should().Equal("nightscout");
     }
@@ -183,7 +185,7 @@ public sealed class InstanceKeyChangeServiceTests : IDisposable
         await CreateService().ReconcileAsync(generation, CancellationToken.None);
 
         _sent.Should().OnlyContain(s => s.Urgency == NotificationUrgency.Warn
-            && s.Actions.Single().ActionId == InstanceKeyChangeService.OpenConnectorsActionId);
+            && s.Actions.Single().ActionId == NotificationActionId.OpenConnectors.ToWireString());
     }
 
     [Fact]
@@ -214,11 +216,11 @@ public sealed class InstanceKeyChangeServiceTests : IDisposable
         await SeedPlatformAdminAsync();
         await SeedPlatformAdminAsync(inactive);
 
-        var admins = await CreateService().PlatformAdminsAsync(CancellationToken.None);
+        var admins = await Notices().PlatformAdminsAsync(CancellationToken.None);
 
-        admins.Should().ContainSingle().Which.Should().Match<InstanceKeyChangeService.PlatformAdmin>(a =>
+        admins.Should().ContainSingle().Which.Should().Match<OwnerNotices.PlatformAdmin>(a =>
             a.SubjectId == reachable && a.TenantId == Affected && a.Slug == "affected");
-        _log.Entries.Should().ContainSingle(e => e.Level == LogLevel.Warning)
+        _noticeLog.Entries.Should().ContainSingle(e => e.Level == LogLevel.Warning)
             .Which.Message.Should().StartWith("2 platform admins");
     }
 
@@ -393,11 +395,17 @@ public sealed class InstanceKeyChangeServiceTests : IDisposable
         return new InstanceKeyChangeService(
             _provider,
             new InstanceKeyCheck(root, _key),
-            new OwnerNoticeLedger(root),
+            Notices(),
             new ActiveTenantSnapshot(new TenantRepository(snapshotContexts ?? root), _snapshotClock, NullLogger<ActiveTenantSnapshot>.Instance),
-            new TenantMembershipRepository(root, AccountLinkRoutes.Off),
             _clock,
             _log);
+    }
+
+    private OwnerNotices Notices()
+    {
+        var root = _database.ContextFactory.AsNocturneFactory();
+        return new OwnerNotices(
+            _provider, new OwnerNoticeLedger(root), new TenantMembershipRepository(root, AccountLinkRoutes.Off), _noticeLog);
     }
 
     private static async Task RunAsync(InstanceKeyChangeService service)
@@ -412,11 +420,13 @@ public sealed class InstanceKeyChangeServiceTests : IDisposable
     /// </summary>
     private async Task StartAndAwaitPassAsync(InstanceKeyChangeService service)
     {
-        var scans = _clock.Scans;
+        var scans = Scans();
         await service.StartAsync(CancellationToken.None);
         await Eventually.UntilAsync(
-            "the service to finish a pass", () => _clock.Scans > scans || service.ExecuteTask!.IsCompleted);
+            "the service to finish a pass", () => Scans() > scans || service.ExecuteTask!.IsCompleted);
     }
+
+    private int Scans() => _clock.Created(timer => timer.DueTime == InstanceKeyChangeService.RescanInterval);
 
     /// <summary>Moves the clock a scan at a time, since a scan may not yet be waiting when it moves.</summary>
     private void AdvanceRescan() => _clock.Advance(InstanceKeyChangeService.RescanInterval);
@@ -529,22 +539,6 @@ public sealed class InstanceKeyChangeServiceTests : IDisposable
         _database.Dispose();
     }
 
-    /// <summary>Counts the scan waits the service starts, one for each pass that ends without clearing the change.</summary>
-    private sealed class ScanClock(DateTimeOffset start) : FakeTimeProvider(start)
-    {
-        private int _scans;
-
-        public int Scans => Volatile.Read(ref _scans);
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-            if (dueTime == InstanceKeyChangeService.RescanInterval)
-                Interlocked.Increment(ref _scans);
-            return timer;
-        }
-    }
-
     private sealed record Sent(
         Guid TenantId, string UserId, string Type, string SourceId, NotificationUrgency? Urgency,
         List<NotificationActionDto> Actions, Dictionary<string, object> Metadata);
@@ -553,7 +547,7 @@ public sealed class InstanceKeyChangeServiceTests : IDisposable
         : IInAppNotificationService
     {
         public Task<InAppNotificationDto> CreateNotificationAsync(
-            string userId, string type, string title, NotificationCategory? category = null,
+            string userId, InAppNotificationType type, string title, NotificationCategory? category = null,
             NotificationUrgency? urgency = null, string? icon = null, string? source = null, string? subtitle = null,
             string? sourceId = null, List<NotificationActionDto>? actions = null,
             ResolutionConditions? resolutionConditions = null, Dictionary<string, object>? metadata = null,
@@ -563,10 +557,10 @@ public sealed class InstanceKeyChangeServiceTests : IDisposable
                 throw new InvalidOperationException("send failed");
             lock (test._sent)
             {
-                test._sent.Add(new Sent(tenant.TenantId, userId, type, sourceId!, urgency, actions ?? [], metadata!));
+                test._sent.Add(new Sent(tenant.TenantId, userId, type.ToWireString(), sourceId!, urgency, actions ?? [], metadata!));
                 test._active.Add(new InAppNotification
                 {
-                    Id = Guid.NewGuid(), UserId = userId, Type = type, Source = InstanceKeyChangeService.Source,
+                    Id = Guid.NewGuid(), UserId = userId, Type = type.ToWireString(), Source = InstanceKeyChangeService.Source,
                     SourceId = sourceId,
                 });
             }
@@ -586,17 +580,17 @@ public sealed class InstanceKeyChangeServiceTests : IDisposable
         }
 
         public Task<bool> ArchiveBySourceAsync(
-            string userId, string type, string sourceId, NotificationArchiveReason reason,
+            string userId, InAppNotificationType type, string sourceId, NotificationArchiveReason reason,
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
         public Task<bool> ReplaceMetadataBySourceAsync(
-            string userId, string type, string sourceId, Dictionary<string, object> metadata,
+            string userId, InAppNotificationType type, string sourceId, Dictionary<string, object> metadata,
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
         public Task<bool> CreateNotificationUnlessActiveAsync(
-            string userId, string type, string title, string sourceId, NotificationCategory? category = null,
+            string userId, InAppNotificationType type, string title, string sourceId, NotificationCategory? category = null,
             string? source = null, string? subtitle = null, Dictionary<string, object>? metadata = null,
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
@@ -604,10 +598,9 @@ public sealed class InstanceKeyChangeServiceTests : IDisposable
         public Task<List<InAppNotificationDto>> GetActiveNotificationsAsync(string userId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
-        public Task<string?> GetNotificationTypeAsync(Guid notificationId, string userId, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-
-        public Task<NotificationActionResult> ExecuteActionAsync(Guid notificationId, string actionId, string userId, CancellationToken cancellationToken = default) =>
+        public Task<NotificationActionResult> ExecuteActionAsync(
+            Guid notificationId, string actionId, string userId, AlertAcknowledgementAuthority caller,
+            CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
         public Task<bool> MarkAsReadAsync(Guid notificationId, string userId, CancellationToken cancellationToken = default) =>
